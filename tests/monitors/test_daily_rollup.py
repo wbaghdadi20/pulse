@@ -235,7 +235,7 @@ def test_closed_team_periods_older_than_the_horizon_are_deleted_open_ones_kept(
     ]
 
 
-def test_ended_interval_periods_older_than_the_horizon_are_deleted_open_ones_kept(
+def test_old_interval_periods_go_but_a_monitors_first_and_its_open_one(
     settings,
 ):
     settings.PULSE_DAILY_ROLLUP_DAYS = 100
@@ -245,13 +245,32 @@ def test_ended_interval_periods_older_than_the_horizon_are_deleted_open_ones_kep
     MonitorIntervalPeriod.objects.bulk_create(
         [
             MonitorIntervalPeriod(
-                monitor_id=1, interval_s=60, since=long_ago, until=just_before
+                monitor_id=1,
+                interval_s=60,
+                since=long_ago,
+                until=long_ago + timedelta(days=1),
+                counts_from=long_ago,
             ),
             MonitorIntervalPeriod(
-                monitor_id=1, interval_s=300, since=just_before, until=start
+                monitor_id=1,
+                interval_s=120,
+                since=long_ago + timedelta(days=1),
+                until=just_before,
+                counts_from=long_ago,
             ),
-            MonitorIntervalPeriod(monitor_id=1, interval_s=600, since=start),
-            MonitorIntervalPeriod(monitor_id=2, interval_s=3600, since=long_ago),
+            MonitorIntervalPeriod(
+                monitor_id=1,
+                interval_s=300,
+                since=just_before,
+                until=start,
+                counts_from=long_ago,
+            ),
+            MonitorIntervalPeriod(
+                monitor_id=1, interval_s=600, since=start, counts_from=long_ago
+            ),
+            MonitorIntervalPeriod(
+                monitor_id=2, interval_s=3600, since=long_ago, counts_from=long_ago
+            ),
         ]
     )
 
@@ -260,6 +279,7 @@ def test_ended_interval_periods_older_than_the_horizon_are_deleted_open_ones_kep
     assert set(
         MonitorIntervalPeriod.objects.values_list("monitor_id", "interval_s")
     ) == {
+        (1, 60),  # its first
         (1, 300),
         (1, 600),
         (2, 3600),

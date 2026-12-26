@@ -15,6 +15,7 @@ from monitors.models import Check, CheckDay, CheckHour, Monitor, MonitorInterval
 from tests.conftest import create_monitor
 from tests.monitors.test_daily_figures import (
     alive_from,
+    counted_again,
     deleted_at,
     interval_changed_at,
     restored_at,
@@ -32,6 +33,7 @@ def monitor_at(interval_s: int, created: datetime = CREATED) -> Monitor:
     name = f"monitor {Monitor.objects.count()}"
     monitor = alive_from(create_monitor(name=name, interval_s=interval_s), created)
     MonitorIntervalPeriod.objects.filter(monitor_id=monitor.pk).update(since=UPGRADE)
+    counted_again()
     return monitor
 
 
@@ -128,6 +130,7 @@ def test_the_creation_hour_counts_from_one_grace_after_the_creation():
 def test_the_hour_of_the_deletion_counts_up_to_it():
     monitor = monitor_at(60)
     MonitorIntervalPeriod.objects.update(since=CREATED)
+    counted_again()
     deleted_at(monitor, at(TENTH + "12:30"))
     old_hour(monitor, TENTH + "12:00", 30)
     # v0.2.0 goes on checking a deleted monitor after a rollback.
@@ -175,6 +178,7 @@ def test_the_next_check_ends_what_a_slow_one_covers():
 def test_a_slow_check_covers_nothing_past_the_deletion():
     monitor = monitor_at(86_400)
     MonitorIntervalPeriod.objects.update(since=CREATED)
+    counted_again()
     deleted_at(monitor, at(TENTH + "12:30"))
     restored_at(monitor, at(TENTH + "15:00"))
     old_hour(monitor, TENTH + "11:00")
@@ -454,6 +458,7 @@ def test_hours_before_the_history_are_estimated_though_their_checks_are_kept():
     """The interval may have changed since, and nothing says so."""
     monitor = monitor_at(60)
     MonitorIntervalPeriod.objects.update(since=at(TENTH + "12:20"))
+    counted_again()
     never = create_monitor(name="deleted before the upgrade")
     MonitorIntervalPeriod.objects.filter(monitor_id=never.pk).update(
         since=at(TENTH + "09:00"), until=at(TENTH + "09:00")

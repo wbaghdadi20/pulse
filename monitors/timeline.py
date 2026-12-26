@@ -32,7 +32,7 @@ DOWN = CheckOutcome.DOWN.value
 INVALID = CheckOutcome.INVALID.value
 
 
-def _grace(interval_s: str) -> str:
+def grace(interval_s: str) -> str:
     return (
         f"least(interval '{MAX_GRACE.seconds} seconds',"
         f" make_interval(secs => {interval_s} / 2.0))"
@@ -44,14 +44,13 @@ def milliseconds(interval: str) -> str:
 
 
 # A monitor's first period starts at its creation: the history began later for the
-# monitors that existed before it. Periods that touch are one run (the interval
-# changed); a gap starts another. A run counts from one grace after its start, since
-# no check can come sooner.
-# Only the periods from the last one begun by periods_from are read: a client can add
-# hundreds of thousands to a monitor (OFFSET 0: by the index, monitor by monitor). The
-# run that one is in may have begun earlier: its start is then wrong, always before
-# periods_from.
-ALIVE = f"""
+# monitors that existed before it. Periods with the same counts_from are one run: the
+# interval changed, monitoring went on. A run counts from one grace after its start,
+# since no check can come sooner.
+# Only the periods from the last one begun by periods_from are read (OFFSET 0: by the
+# index, monitor by monitor). Those that began and ended inside one finished hour are
+# not here but in folded_hours (monitors/folding.py).
+ALIVE = """
     earliest AS MATERIALIZED (
         SELECT monitor_id, created_at, first_since, coalesce(
                    (SELECT max(since) FROM monitor_interval_periods
@@ -67,49 +66,31 @@ ALIVE = f"""
             OFFSET 0
         ) AS firsts
     ),
-    periods AS (
-        SELECT periods.monitor_id, periods.interval_s,
-               date_trunc('milliseconds', CASE
-                   WHEN periods.since = earliest.first_since
-                   THEN least(periods.since, earliest.created_at)
-                   ELSE periods.since
-               END) AS starts,
-               date_trunc('milliseconds', least(
-                   coalesce(periods.until, 'infinity'), %(until)s::timestamptz
-               )) AS ends,
-               lag(periods.until) OVER by_since IS DISTINCT FROM periods.since
-                   AS opens_a_run
-        FROM earliest
-        CROSS JOIN LATERAL (
-            SELECT * FROM monitor_interval_periods
-            WHERE monitor_id = earliest.monitor_id
-              AND since >= earliest.since
-              AND since < greatest(
-                  %(until)s::timestamptz, earliest.since + interval '1 microsecond'
-              )
-            OFFSET 0
-        ) AS periods
-        WINDOW by_since AS (
-            PARTITION BY periods.monitor_id ORDER BY periods.since, periods.id
-        )
-    ),
-    numbered AS (
-        SELECT *, count(*) FILTER (WHERE opens_a_run) OVER (
-                   PARTITION BY monitor_id ORDER BY starts, ends
-               ) AS run
-        FROM periods
-        WHERE starts < %(until)s::timestamptz
-    ),
     alive AS (
-        SELECT monitor_id, interval_s, starts, ends, run,
-               min(starts) OVER whole_run AS run_starts,
-               min(starts) OVER whole_run
-                   + first_value({_grace("interval_s")}) OVER (
-                       whole_run ORDER BY starts, ends
-                   ) AS counts_from,
-               max(ends) OVER whole_run AS run_ends
-        FROM numbered
-        WINDOW whole_run AS (PARTITION BY monitor_id, run)
+        SELECT *, max(ends) OVER (PARTITION BY monitor_id, counts_from) AS run_ends
+        FROM (
+            SELECT periods.monitor_id, periods.interval_s,
+                   date_trunc('milliseconds', CASE
+                       WHEN periods.since = earliest.first_since
+                       THEN least(periods.since, earliest.created_at)
+                       ELSE periods.since
+                   END) AS starts,
+                   date_trunc('milliseconds', least(
+                       coalesce(periods.until, 'infinity'), %(until)s::timestamptz
+                   )) AS ends,
+                   date_trunc('milliseconds', periods.counts_from) AS counts_from
+            FROM earliest
+            CROSS JOIN LATERAL (
+                SELECT * FROM monitor_interval_periods
+                WHERE monitor_id = earliest.monitor_id
+                  AND since >= earliest.since
+                  AND since < greatest(
+                      %(until)s::timestamptz, earliest.since + interval '1 microsecond'
+                  )
+                OFFSET 0
+            ) AS periods
+        ) AS periods
+        WHERE starts < %(until)s::timestamptz
     )"""
 
 # Each monitor's checks are two ranges of (monitor_id, checked_at): the newest before
@@ -179,7 +160,7 @@ MEASURED = f"""
                least(
                    next_started,
                    started + make_interval(secs => interval_s)
-                       + {_grace("interval_s")},
+                       + {grace("interval_s")},
                    run_ends
                ) AS ends
         FROM in_period
@@ -221,9 +202,19 @@ MEASURED = f"""
     )"""
 
 
-# Every period has its own grid of due checks, one interval apart from its start: those
-# of a stretch are the grid's points before its end less those before its start, so
-# they add up however time is cut.
+def monitored_ms(starts: str, ends: str) -> str:
+    """The time monitored in a stretch of each period in `alive`, summed."""
+    counted = milliseconds(f"{ends} - greatest({starts}, alive.counts_from)")
+    return f"sum(greatest(0, {counted}))::bigint"
+
+
+def checks_due(starts: str, ends: str) -> str:
+    """The checks due in the same stretch, summed. Every period has its own grid of
+    them, one interval apart from its start: the grid's points before the stretch's end
+    less those before its start, so they add up however time is cut."""
+    return f"sum({_due_before(ends)} - {_due_before(starts)})::int"
+
+
 def _due_before(moment: str) -> str:
     interval_ms = "(alive.interval_s * 1000::bigint)"
     since = milliseconds(f"{moment} - alive.starts")
@@ -231,15 +222,13 @@ def _due_before(moment: str) -> str:
 
 
 def monitored(unit: Literal["hour", "day"]) -> str:
-    """One row per monitor and hour (its `starts`) or day it was alive in."""
+    """Rows of monitor and hour (its `starts`) or day it was alive in: at most two of
+    each, the periods' and the folded hours'."""
     return f"""
     monitored AS (
         SELECT alive.monitor_id, units.starts,
-               sum(greatest(0, {
-        milliseconds("part.ends - greatest(part.starts, alive.counts_from)")
-    }))::bigint AS monitored_ms,
-               sum({_due_before("part.ends")}
-                   - {_due_before("part.starts")})::int AS checks_due
+               {monitored_ms("part.starts", "part.ends")} AS monitored_ms,
+               {checks_due("part.starts", "part.ends")} AS checks_due
         FROM alive
         CROSS JOIN LATERAL generate_series(
             date_trunc(
@@ -255,5 +244,17 @@ def monitored(unit: Literal["hour", "day"]) -> str:
                    least(alive.ends, units.starts + interval '1 {unit}') AS ends
         ) AS part
         WHERE part.starts < part.ends
+        GROUP BY 1, 2
+        UNION ALL
+        SELECT folded.monitor_id, date_trunc('{unit}', folded.hour, 'UTC'),
+               sum(folded.monitored_ms), sum(folded.checks_due)::int
+        FROM picked
+        CROSS JOIN LATERAL (
+            SELECT * FROM folded_hours
+            WHERE folded_hours.monitor_id = picked.id
+              AND folded_hours.hour >= %(start)s::timestamptz
+              AND folded_hours.hour < %(until)s::timestamptz
+            OFFSET 0
+        ) AS folded
         GROUP BY 1, 2
     )"""

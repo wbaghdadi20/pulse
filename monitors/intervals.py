@@ -1,20 +1,24 @@
 """When each monitor was monitored, and at which interval (docs/adr/0065). The
-trigger of migration 0037 writes the periods; this adds the one stop it cannot see."""
+trigger of migrations 0037 and 0043 writes the periods; this adds the one stop it
+cannot see."""
 
 from datetime import datetime
 
 from django.db import connection
 
+from . import timeline
 from .models import Monitor
 
-RESUME = """
+RESUME = f"""
 WITH ended AS (
     UPDATE monitor_interval_periods SET until = greatest(since, %(stopped)s)
     WHERE until IS NULL AND monitor_id = ANY(%(monitors)s)
     RETURNING monitor_id, interval_s, until
 )
-INSERT INTO monitor_interval_periods (monitor_id, interval_s, since)
-SELECT monitor_id, interval_s, greatest(until, %(resumed)s) FROM ended
+INSERT INTO monitor_interval_periods (monitor_id, interval_s, since, counts_from)
+SELECT monitor_id, interval_s, greatest(until, %(resumed)s),
+       greatest(until, %(resumed)s) + {timeline.grace("interval_s")}
+FROM ended
 """
 
 

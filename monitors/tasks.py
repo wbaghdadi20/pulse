@@ -15,7 +15,7 @@ from django.db.models.expressions import RawSQL
 
 from orgs.tenancy import current_organization, current_schema, in_each_organization
 
-from . import alerting, locks, progress, retention, rollup, services
+from . import alerting, folding, locks, progress, retention, rollup, services
 from .errors import MonitorNotFound
 from .models import MAX_TIMEOUT_S, Alert, Monitor
 
@@ -112,7 +112,8 @@ def _check(monitor_id: int) -> None:
 @shared_task
 def roll_up_checks() -> None:
     """Sum up the hours that are over and the days they complete, then delete the
-    checks, hours and days kept long enough (rollup.hourly). Beat calls this hourly.
+    checks, hours and days kept long enough (rollup.hourly), and fold the interval
+    changes of those hours (folding.fold). Beat calls this hourly.
     Safe to run twice, or twice at once: hours are upserted (retention.py), days
     inserted once (daily.py)."""
     done = [
@@ -138,6 +139,8 @@ def _roll_up() -> tuple[int, int, int, int, int] | None:
             org.public_id,
             retention.ROLL_UP_LOCK_TIMEOUT_MS,
         )
+        return None
+    folding.fold()
     return counts
 
 

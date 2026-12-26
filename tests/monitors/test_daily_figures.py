@@ -2,11 +2,13 @@
 time its checks stand for (test_time_read.py checks the time against random
 histories), and the team it was in for each hour. The same whether its checks are raw or rolled into hours."""
 
+import importlib
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
+from django.db import connection
 
 from monitors import daily, retention
 from monitors.models import (
@@ -33,11 +35,24 @@ def at(hour: int, minute: int = 0, day: int = 0) -> datetime:
     return MIDNIGHT + timedelta(days=day, hours=hour, minutes=minute)
 
 
+COUNTS_FROM = importlib.import_module(
+    "monitors.migrations.0043_folded_hours"
+).COUNTS_FROM
+
+
+def counted_again() -> None:
+    """The periods a test dated by hand count from what their dates say, as the
+    migration reads them."""
+    with connection.cursor() as cursor:
+        cursor.execute(COUNTS_FROM)
+
+
 def alive_from(monitor: Monitor, moment: datetime) -> Monitor:
     """Created at `moment`, its first team and interval periods starting then."""
     Monitor.all_objects.filter(pk=monitor.pk).update(created_at=moment)
     MonitorTeamPeriod.objects.filter(monitor_id=monitor.pk).update(since=moment)
     MonitorIntervalPeriod.objects.filter(monitor_id=monitor.pk).update(since=moment)
+    counted_again()
     return Monitor.all_objects.get(pk=monitor.pk)
 
 
@@ -45,6 +60,7 @@ def deleted_at(monitor: Monitor, moment: datetime) -> None:
     Monitor.all_objects.filter(pk=monitor.pk).update(
         deleted_at=moment, purge_after=moment + timedelta(days=7)
     )
+    counted_again()
 
 
 def moved(monitor: Monitor, team_id: int | None, moment: datetime) -> None:
@@ -63,6 +79,7 @@ def restored_at(monitor: Monitor, moment: datetime) -> None:
     MonitorIntervalPeriod.objects.filter(
         monitor_id=monitor.pk, until__isnull=True
     ).update(since=moment)
+    counted_again()
 
 
 def interval_changed_at(monitor: Monitor, seconds: int, moment: datetime) -> None:
@@ -73,6 +90,7 @@ def interval_changed_at(monitor: Monitor, seconds: int, moment: datetime) -> Non
     ).order_by("-since", "-pk")[:2][::-1]
     MonitorIntervalPeriod.objects.filter(pk=closed.pk).update(until=moment)
     MonitorIntervalPeriod.objects.filter(pk=opened.pk).update(since=moment)
+    counted_again()
 
 
 def checks_every_minute(

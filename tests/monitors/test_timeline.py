@@ -15,7 +15,7 @@ from hypothesis import given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
-from monitors import estimates, retention, timeline
+from monitors import estimates, folding, retention, timeline
 from monitors.models import (
     MAX_INTERVAL_S,
     Check,
@@ -26,6 +26,7 @@ from monitors.models import (
 from tests.conftest import create_monitor
 from tests.monitors.test_daily_figures import (
     alive_from,
+    counted_again,
     deleted_at,
     interval_changed_at,
     restored_at,
@@ -500,15 +501,16 @@ def grace(interval_s: int) -> int:
 
 
 def a_history(r: random.Random) -> tuple[int, list[Period], list[Seen]]:
-    """Up to five days, in ms from START: the hour's top it ends at, periods that
-    touch or leave a gap, and checks that are late, early or lost."""
+    """Up to five days, in ms from START: the hour's top it ends at, periods long and
+    short that touch or leave a gap, and checks that are late, early or lost."""
     now = r.randint(1, 5 * 24) * HOUR_MS
     since = r.randint(0, now // 2)
     periods: list[Period] = []
     checks: dict[int, Seen] = {}
     while since < now:
         interval = r.choice([10, 15, 60, 300, 3600, 5400, 7200, 86_400])
-        end = min(now, since + r.randint(1, 2 * DAY_MS))
+        # Some periods begin and end inside one hour, one after another.
+        end = min(now, since + r.randint(1, r.choice([2 * DAY_MS, HOUR_MS // 3])))
         periods.append((interval, since, None if end >= now else end))
         # A short interval over a long period would be thousands of checks: sparse.
         step = max(interval, 600) if end - since > DAY_MS // 8 else interval
@@ -518,7 +520,8 @@ def a_history(r: random.Random) -> tuple[int, list[Period], list[Seen]]:
                 outcome = r.choice(["up"] * 6 + ["down", "degraded", "invalid"])
                 checks[at_ms] = (at_ms, outcome, r.random() < 0.1)
             at_ms += step * 1000 + r.randint(-3000, 12_000)
-        since = end if r.random() < 0.6 else end + r.randint(1, DAY_MS)
+        gap = r.choice([DAY_MS, HOUR_MS // 3])
+        since = end if r.random() < 0.6 else end + r.randint(1, gap)
     return now, periods, sorted(checks.values())
 
 
@@ -576,8 +579,8 @@ def stored(monitor: Monitor) -> dict[datetime, tuple[int, int, int, int]]:
 
 
 MANY_CHANGES = """
-INSERT INTO monitor_interval_periods (monitor_id, interval_s, since, until)
-SELECT %s, 60 + n %% 2, since, lead(since) OVER (ORDER BY n)
+INSERT INTO monitor_interval_periods (monitor_id, interval_s, since, until, counts_from)
+SELECT %s, 60 + n %% 2, since, lead(since) OVER (ORDER BY n), min(since) OVER ()
 FROM (
     SELECT n, %s::timestamptz + n * %s::interval AS since
     FROM generate_series(0, 19999) AS n
@@ -592,9 +595,10 @@ SELECT 'other ' || n, 'http://target:8000/', 'GET', 60, 5, false, '2026-10-01Z',
 FROM generate_series(1, 500) AS n
 """
 CHANGES_OF_OTHERS = """
-INSERT INTO monitor_interval_periods (monitor_id, interval_s, since, until)
+INSERT INTO monitor_interval_periods (monitor_id, interval_s, since, until, counts_from)
 SELECT id, 60 + n %% 2, '2026-10-01Z'::timestamptz + n * interval '2 days',
-       CASE WHEN n < 19 THEN '2026-10-01Z'::timestamptz + (n + 1) * interval '2 days' END
+       CASE WHEN n < 19 THEN '2026-10-01Z'::timestamptz + (n + 1) * interval '2 days' END,
+       '2026-10-01Z'
 FROM monitors, generate_series(0, 19) AS n
 WHERE id <> %s
 """
@@ -677,12 +681,15 @@ def test_any_history_gives_the_same_hours_after_a_rollback_to_v0_2_0(seed):
     back, again = sorted(r.randint(0, now // HOUR_MS) for _ in range(2))
 
     retention.roll_up(moment(back * HOUR_MS) + retention.SETTLE)
+    folding.fold()
     retention.roll_up(moment(again * HOUR_MS) + retention.SETTLE)
     its_own = CheckHour.objects.filter(hour__gte=moment(back * HOUR_MS))
     its_own.filter(checks=0, invalid_checks=0).delete()
     its_own.update(judged_ms=None, down_ms=None, degraded_ms=None, maintenance_ms=None)
+    folding.fold()  # a run of this release that sums up nothing first
     retention.roll_up(moment(now) + retention.SETTLE)
     estimates.fill()
+    folding.fold()
 
     assert stored(monitor) == expected(now, periods, checks)
     assert not CheckHour.objects.filter(time_estimated=True).exists()
@@ -700,9 +707,11 @@ def with_history(periods: list[Period], checks: list[Seen]) -> Monitor:
             interval_s=interval,
             since=moment(since),
             until=None if until is None else moment(until),
+            counts_from=moment(since),
         )
         for interval, since, until in periods
     )
+    counted_again()
     Check.objects.bulk_create(
         Check(
             monitor=monitor,
