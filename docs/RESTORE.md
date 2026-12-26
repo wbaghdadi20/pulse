@@ -277,8 +277,15 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    table next to `pulse_before_restore`'s,
    then the access the dump gives back: every membership in it that was removed
    from `pulse_before_restore` since the dump (`carol@both.test, owner in acme`).
-   Those people can log in and reach those organizations again; remove them again
-   once Pulse runs. Refused while `api`, `worker` or `beat` runs or anything is
+   Those people can log in and reach those organizations again: once Pulse runs,
+   have each removed again (`DELETE /t/<slug>/members/<id>/`). **An account
+   deactivated since the dump is active again**, and one with no membership in the
+   dump is on no list. List the ones of the database before: `make psql`, then
+   `\c pulse_before_restore`, `SELECT email FROM users WHERE NOT is_active;` and
+   `\q`. Once Pulse runs, run `make deactivate-user EMAIL=<email> OPERATOR=<your
+   name>` for each; for one already deactivated in the dump it says so.
+   After a lost disk that database is empty: ask who was deactivated since the
+   dump. Refused while `api`, `worker` or `beat` runs or anything is
    connected to Pulse's database, or while a `pulse_before_restore` is left from a
    restore before (the refusal says which of A10 and A5's undo keeps which
    database). If the restore fails or is stopped, the old database is put back; if
@@ -411,7 +418,8 @@ dump.
    organization's row comes back, the plan lists each membership with its email and
    role, and says which accounts come back with the dump's password, and with their
    second factor when they had one: someone who left or was removed after the dump
-   gets access again. A line `second factors` then names the key that sealed them,
+   gets access again; one that had already ended when the dump was made is marked
+   `ended` and gives none. A line `second factors` then names the key that sealed them,
    by its key id (`sealed with key 3f9a0c1e`; two ids when the dump was made during a
    key change), and says that each opens only while `PULSE_SECRETS_KEY` or
    `PULSE_SECRETS_KEY_PREVIOUS` is that key; B8 checks it. A
@@ -465,8 +473,10 @@ dump.
    deleted it is in neither the dump nor Pulse's database, who deleted it is left
    empty ([ADR 0061](adr/0061-deleted-organizations.md)). If the row is still
    there, the shared tables are left as they are: a member
-   removed since stays removed, and a membership deleted along with the schema does
-   not come back. Rows already there are never changed: an account that changed its
+   removed since stays removed, and the restored monitors and teams no longer name
+   them; a membership deleted along with the schema does not come back. Who invited or
+   removed a member is left empty when that account is in neither the dump's members
+   nor Pulse's database. Rows already there are never changed: an account that changed its
    password since keeps the new one. Signups wait for its last moments (Pulse's
    clone lock), and answer 503 if that takes longer than
    `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s). Until B5, Pulse checks the organization on

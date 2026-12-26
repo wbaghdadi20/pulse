@@ -236,11 +236,11 @@ full unique index returns and fails while a deleted monitor shares its name with
 another: unapplying is for a planned stop, and the deleted duplicates are
 renamed first (README, "Releases").
 
-#### The rule for ending a membership (ticket 46)
+#### The rule for ending a membership
 
 A deleted monitor's `contact_id` must still name an active member or be null, as
-a live one's. When membership ending is built, it clears the person as contact
-of deleted monitors too, through `Monitor.all_objects`. `contact_problems()`
+a live one's. The end of a membership clears the person as contact of deleted
+monitors too, through `Monitor.all_objects` (built 2026-12-26, ADR 0014). `contact_problems()`
 already reads every monitor.
 
 ### Known limits
