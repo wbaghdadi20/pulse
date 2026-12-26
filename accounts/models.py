@@ -97,6 +97,8 @@ class Session(models.Model):
     revoked_at = models.DateTimeField(null=True, blank=True)
     # When a second factor was last proven in this session, on the database's clock.
     mfa_at = models.DateTimeField(null=True, blank=True)
+    # Wrong passwords at /reauth since the last right one.
+    failed_reauths = models.SmallIntegerField(db_default=0)
 
     class Meta:
         db_table = "sessions"
@@ -105,6 +107,11 @@ class Session(models.Model):
                 fields=["user"],
                 condition=Q(revoked_at__isnull=True),
                 name="ix_session_user_open",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(failed_reauths__gte=0), name="ck_session_failed_reauths"
             ),
         ]
 
@@ -164,6 +171,7 @@ class AccountEvent(models.Model):
         REFRESH_REUSED = "refresh_reused"
         REAUTH = "reauth"
         REAUTH_FAILED = "reauth_failed"
+        REAUTH_SESSION_ENDED = "reauth_session_ended"
         RECOVERY_ISSUED = "recovery_issued"
         RECOVERY_LOGIN = "recovery_login"
         PASSWORD_RESET = "password_reset"

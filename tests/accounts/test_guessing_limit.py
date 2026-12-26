@@ -1,6 +1,7 @@
 """Wrong passwords count per email on /login, from every address together, and per
 session on /reauth: over PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE, 429 until the
-minute ends, even with the right password. A wrong password on /login for an
+minute ends, even with the right password (10 in a row on /reauth end the session:
+test_wrong_reauths.py). A wrong password on /login for an
 existing account is a `login_failed` event."""
 
 import threading
@@ -141,22 +142,28 @@ def one_address_may_retry(settings) -> None:
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 60
 
 
-def test_the_eleventh_wrong_reauth_of_a_session_is_429(
-    bob, clock, one_address_may_retry
+@pytest.fixture
+def five_a_minute(settings) -> None:
+    """Below the 10 in a row that end the session."""
+    settings.PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE = 5
+
+
+def test_a_wrong_reauth_over_the_minutes_limit_is_429(
+    bob, clock, one_address_may_retry, five_a_minute
 ):
     issued = services.start_session(bob)
 
-    codes = [reauth(issued.access_token, f"guess {i}").status_code for i in range(11)]
+    codes = [reauth(issued.access_token, f"guess {i}").status_code for i in range(6)]
 
-    assert codes == [403] * 10 + [429]
-    assert actions_of(bob) == ["login"] + ["reauth_failed"] * 10
+    assert codes == [403] * 5 + [429]
+    assert actions_of(bob) == ["login"] + ["reauth_failed"] * 5
 
 
 def test_over_the_limit_reauth_is_429_even_with_the_right_password(
-    bob, clock, one_address_may_retry
+    bob, clock, one_address_may_retry, five_a_minute
 ):
     issued = services.start_session(bob)
-    for i in range(10):
+    for i in range(5):
         reauth(issued.access_token, f"guess {i}")
 
     response = reauth(issued.access_token, PASSWORD)
@@ -168,15 +175,17 @@ def test_over_the_limit_reauth_is_429_even_with_the_right_password(
     assert reauth(issued.access_token, PASSWORD).status_code == 200
 
 
-def test_a_refresh_keeps_the_count_of_its_session(bob, clock, one_address_may_retry):
+def test_a_refresh_keeps_the_count_of_its_session(
+    bob, clock, one_address_may_retry, five_a_minute
+):
     """A refresh keeps the session id, so it cannot buy more guesses."""
     login = services.start_session(bob)
-    first = [reauth(login.access_token, f"guess {i}").status_code for i in range(5)]
+    first = [reauth(login.access_token, f"guess {i}").status_code for i in range(3)]
     refreshed = services.refresh(login.refresh_token)
 
-    then = [reauth(refreshed.access_token, f"again {i}").status_code for i in range(6)]
+    then = [reauth(refreshed.access_token, f"again {i}").status_code for i in range(3)]
 
-    assert first + then == [403] * 10 + [429]
+    assert first + then == [403] * 5 + [429]
 
 
 def test_a_login_flood_on_the_email_does_not_stop_the_owner_confirming(bob, clock):

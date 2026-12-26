@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from django.conf import settings
 from django.contrib.auth import authenticate
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import F, Q, QuerySet
 from django.db.models.functions import Now
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
@@ -66,6 +66,7 @@ MAX_SESSIONS_WITH_THOSE_IN_USE = 20
 ENDED_SESSION_KEPT = timedelta(days=30)
 ACCOUNT_EVENT_KEPT = timedelta(days=90)
 RECENT_PASSWORD = timedelta(minutes=5)
+MAX_WRONG_REAUTHS_IN_A_ROW = 10
 
 log = logging.getLogger(__name__)
 # The clock of the wrong-password counts' minute; tests pin it.
@@ -461,13 +462,21 @@ def reauth(
 ) -> Reissued:
     """The password again, and for an account with a second factor a code
     (normalized), which also proves the session: the wrong password's 403 first,
-    then a missing code's 400, then a wrong code's 403."""
+    then a missing code's 400, then a wrong code's 403. Too many wrong passwords in
+    a row end the session, which commits: never call this inside a transaction of
+    the caller's."""
     now = now or timezone.now()
     attempt = _password_attempt(_session_key(claims.session_id))
+    session = _open_session(user.pk, claims.session_id, now)
+    # Guesses sent at once are all checked, some after another ended the session:
+    # then a right one and a wrong one answer the same.
     if not user.check_password(password):
-        record_event(user.pk, AccountEvent.Action.REAUTH_FAILED, address, now)
+        if not _count_wrong_reauth(user.pk, claims.session_id, address, now):
+            raise SessionEnded
         raise InvalidPassword
     _not_a_failure(attempt)
+    if not session.update(failed_reauths=0):
+        raise SessionEnded
     enrolled = mfa.is_enrolled(user.pk)
     if enrolled and code is None:
         raise CodeRequired
@@ -481,10 +490,7 @@ def reauth(
         if code_attempt is None or used is not None:
             # An ending that committed since the token was checked wins: no token.
             proven = {"mfa_at": Now()} if used is not None else {}
-            touched = Session.objects.filter(
-                session_is_open(claims.session_id, now), user_id=user.pk
-            ).update(last_used_at=now, **proven)
-            if not touched:
+            if not session.update(last_used_at=now, **proven):
                 raise SessionEnded
             record_event(user.pk, AccountEvent.Action.REAUTH, address, now)
             if used is mfa.Used.RECOVERY_CODE:
@@ -511,6 +517,36 @@ def reauth(
         mfa_time=typed if used is not None else None,
     )
     return Reissued(tokens.issue(confirmed, now), settings.PULSE_JWT_TTL_SECONDS)
+
+
+def _open_session(
+    user_id: int, session_id: uuid.UUID, now: datetime
+) -> QuerySet[Session]:
+    return Session.objects.filter(session_is_open(session_id, now), user_id=user_id)
+
+
+def _count_wrong_reauth(
+    user_id: int, session_id: uuid.UUID, address: str | None, now: datetime
+) -> bool:
+    """False when the session had ended meanwhile."""
+    session = _open_session(user_id, session_id, now)
+    with transaction.atomic():
+        counted = session.update(failed_reauths=F("failed_reauths") + 1)
+        ended = session.filter(failed_reauths__gte=MAX_WRONG_REAUTHS_IN_A_ROW).update(
+            revoked_at=now
+        )
+        record_event(user_id, AccountEvent.Action.REAUTH_FAILED, address, now)
+        if ended:
+            record_event(
+                user_id, AccountEvent.Action.REAUTH_SESSION_ENDED, address, now
+            )
+    if ended:
+        log.warning(
+            "%d wrong passwords in a row: session revoked",
+            MAX_WRONG_REAUTHS_IN_A_ROW,
+            extra={"user_id": user_id, "session_id": str(session_id)},
+        )
+    return bool(counted)
 
 
 def password_is_recent(access: Access, now: datetime | None = None) -> bool:

@@ -495,14 +495,17 @@ a 401 from its refresh and logs in again
   action again with it. For `DELETE /me/sessions/<id>` the check comes before
   the lookup: without a recent password any other id is that 403, with one the
   404 above. Each confirmation writes a `reauth` account event, each wrong
-  password a `reauth_failed` one.
+  password a `reauth_failed` one. The 10th wrong password in a row ends the
+  session it was typed in (`reauth_session_ended`): its next request answers 401,
+  and your other sessions go on. A right password starts the count again.
   [ADR 0030](docs/adr/0030-sessions.md).
 - **Your activity.** `GET /me/activity` lists your account events, newest first,
   20 a page by default and at most 100 (`?limit`, `?offset`): `login`,
   `login_failed` (a wrong password on `/login` for your email), `logout`,
   `refresh_reused` (a refresh token sent twice, which ended its session),
   `reauth` and `reauth_failed` (a wrong password on `/reauth`, from one of your
-  sessions), `recovery_issued` (the operator issued a recovery proof for your
+  sessions), `reauth_session_ended` (10 of them in a row, which ended that
+  session), `recovery_issued` (the operator issued a recovery proof for your
   email), `recovery_login` (a login with it, right after its `login`),
   `password_reset` (a new password set with a mailed link), and for a second
   factor `mfa_enrolled`, `mfa_replaced` (moved to a new phone), `mfa_removed`,
@@ -3476,7 +3479,8 @@ period; why, and what would repair the lost alert better:
   refresh it or log in again. Or its session ended: 30 days after the login, 7
   days after its last login, refresh or `/reauth`, or revoked because one of its
   refresh tokens was sent twice (a `refresh token reused` warning in the api's
-  log). Log in again.
+  log) or 10 wrong passwords in a row were typed on `/reauth` (`10 wrong passwords
+  in a row`). Log in again.
 - **429 Too Many Requests**: the rate limit. `Retry-After` says how many seconds
   are left in the minute. A 429 on `/login` with the right password, from an
   address that has not tried 5 times: someone has made 10 wrong guesses at that

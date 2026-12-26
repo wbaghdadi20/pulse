@@ -885,6 +885,7 @@ erDiagram
         timestamptz expires_at "created_at plus 30 days, never moved; it ends sooner 7 days after last_used_at"
         timestamptz revoked_at "nullable"
         timestamptz mfa_at "nullable: when a second factor was last proven, database clock"
+        smallint failed_reauths "wrong passwords at /reauth since the last right one"
     }
     MFA_FACTOR {
         bigint id PK
@@ -913,7 +914,7 @@ erDiagram
     ACCOUNT_EVENT {
         bigint id PK
         bigint user_id FK "cascade"
-        varchar action "login, login_failed, logout, refresh_reused, reauth, reauth_failed, recovery_issued, recovery_login, password_reset, mfa_enrolled, mfa_replaced, mfa_removed, mfa_code_required, mfa_code_failed, mfa_recovery_code_used, mfa_recovery_codes_replaced, mfa_reset_by_operator"
+        varchar action "login, login_failed, logout, refresh_reused, reauth, reauth_failed, reauth_session_ended, recovery_issued, recovery_login, password_reset, mfa_enrolled, mfa_replaced, mfa_removed, mfa_code_required, mfa_code_failed, mfa_recovery_code_used, mfa_recovery_codes_replaced, mfa_reset_by_operator"
         inet address "nullable"
         varchar request_id
         timestamptz at
@@ -1206,7 +1207,7 @@ erDiagram
 | `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`      | one role per person per organization; also the index behind "this user's membership here" |
 | `memberships` | `ck_membership_role` check `owner`, `admin` or `member`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner (sign-up makes the first; at least one is the services' to keep) |
 | `invites`   | `uq_invite_token_hash` unique `(token_hash)`, NULLs apart; `ck_invite_email_lowercase`; `ck_invite_role` check `owner`, `admin` or `member`; `ck_invite_mail_status` check `queued`, `sent`, `refused` or `not_sent`; `ck_invite_mail_round` check `>= 0`; `uq_invite_one_pending_owner` unique `(organization_id)` where role is `owner` and neither used nor revoked; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked; at most one pending invitation of a new organization's first owner, the operator's (ADR 0049) |
-| `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
+| `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL`; `ck_session_failed_reauths` check `>= 0` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
 | `refresh_tokens` | `uq_refresh_token_hash` unique `(token_hash)`; index on `(session_id)` | a refresh finds its token by hash; two rows can never share a token; a session's tokens |
 | `account_events` | `ix_account_event_user_at` on `(user_id, at desc)`                      | a person's events, newest first |
 | `mfa_factors` | `uq_mfa_factor_confirmed_per_user` unique `(user_id)` where `confirmed_at IS NOT NULL`; `uq_mfa_factor_pending_per_user` unique `(user_id)` where `confirmed_at IS NULL`; `ck_mfa_factor_last_step` check `>= 0` | at most one confirmed and one pending factor per account, which also index it by account; a replacement needs no new constraint (ADR 0056) |
@@ -1654,8 +1655,12 @@ answers 401 instead of opening a session.
 
 The token is checked as on every request. The session's counter,
 `rl:reauth:<sid>:<minute>`, is incremented (429 over 10); `check_password` runs
-argon2 against the caller's hash; a wrong one writes a `reauth_failed` event, is
-403 `invalid_password` and keeps its count; a right one gives it back. Wrong
+argon2 against the caller's hash; a wrong one adds 1 to the session's
+`failed_reauths`, writes a `reauth_failed` event, is 403 `invalid_password` and
+keeps its count of the minute; the 10th in a row also revokes the session and
+writes `reauth_session_ended`, in the same transaction. A right one gives the
+minute's count back and sets `failed_reauths` to 0. Either is a 401 if the session
+ended meanwhile. Wrong
 passwords at `/login` are counted elsewhere, per email, so they cannot block it.
 Then one transaction: `UPDATE sessions SET last_used_at = now` while the
 session is still open (else 401: it ended meanwhile), and `INSERT` the `reauth`
@@ -2797,7 +2802,7 @@ table after them lists every record.
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone; amended 2026-12-03: an organization restored alone comes back without its invites; amended 2026-12-14: off-site copies are ADR 0052's; amended 2026-12-15: an account restored with its organization brings its second factor and recovery codes |
-| [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache; amended: a session ends after 7 days without use |
+| [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache; amended: a session ends after 7 days without use, and after 10 wrong passwords in a row at `/reauth` |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams; amended 2026-12-03: creating, renaming and deleting teams, moving monitors; then a team's people, adding by email, leaving, the lock order and the caller's teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
@@ -2883,7 +2888,7 @@ request.
 | A stolen access token of a password login can end its owner's other sessions | for what is left of its 5 minutes it counts as a recent password; after that, or from a refresh, it can end only its own session | accepted: the window of every recent-password check (ADR 0030) |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep its ordinary logins waiting, the owner's too, for as long as they go on; open sessions keep working and can still confirm the password; an owner with none left asks the operator for a recovery proof | accepted: slow down, never lock; the operator's proof is the way in (ADR 0016) |
 | A wrong password on an existing account takes a little longer than on an unknown email | the `login_failed` INSERT, about 2 ms next to argon2's tens; signup's 409 already tells who has an account | accepted |
-| Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause, up to 10 a minute per email, and `reauth_failed`, up to 10 a minute per held session, grow the person's events and `/me/activity`'s count, up to about 1.3 million rows for an email failed at all day for 90 days | accepted: ADR 0030, amendment "Review follow-ups" |
+| Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause, up to 10 a minute per email, and `reauth_failed`, 10 in a row per held session before it ends, grow the person's events and `/me/activity`'s count, up to about 1.3 million rows for an email failed at all day for 90 days | accepted: ADR 0030, amendment "Review follow-ups" |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), the owner ends it (`DELETE /me/sessions/<id>`), or the session's end: 7 days after its last use, whoever's, and 30 days after the login at the latest | accepted: ADR 0030 |
 | The used refresh tokens of an open session are kept | a session refreshed every 15 minutes holds about 2,880 rows, about 0.85 MB, for at most 60 days, and one refreshed sooner holds more: nothing caps a session's rows but the general limit, 60 refreshes a minute per address; deleting them sooner would let a thief who took over a session keep it when its owner comes back later than that | accepted: ADR 0030, amendment "Review follow-ups" |
 | A client that refreshes twice at once, or loses a refresh's answer, logs itself out | strict reuse detection cannot tell it from a theft | accepted: ADR 0030 |

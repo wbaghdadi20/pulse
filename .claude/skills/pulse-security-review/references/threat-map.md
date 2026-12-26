@@ -142,7 +142,8 @@ for the same token (`mfa_time`, ADR 0056); `sessions.mfa_at` says whether a sess
 
 ## 7. Rate limits and guessing (ADR 0016; SECURITY.md 4)
 
-Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`, and wrong
+Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`, where 10 in a row
+end the session (`sessions.failed_reauths`, `test_wrong_reauths.py`), and wrong
 second-factor codes per account for the hour by every route together (`accounts.mfa.count_attempt`, fail closed);
 `X-Forwarded-For` ignored unless `PULSE_NUM_PROXIES` says a proxy is in front, and believed then only because the
 api is published on the host's loopback (ADR 0042); with Redis down the API answers 500, or 503 where the limit is counted inside `fail_closed`, rather than run unlimited.

@@ -105,7 +105,9 @@ Many addresses could guess one account's password: each had its own count.
   until the clock minute ends, the right password included.
 - **Wrong passwords on `/reauth` count per session**, under the same number: the
   key is the token's `sid`. Over it, that session's `/reauth` is a 429 until the
-  minute ends. They are not counted with `/login`'s (below).
+  minute ends. They are not counted with `/login`'s (below). (Since 2026-12-26 the
+  10th in a row also ends the session, whatever the minute:
+  [ADR 0030](0030-sessions.md), "Wrong passwords in a row".)
 - **Slow down, never lock.** Both counts are the same fixed window: nothing
   outlives the minute, so failures stop mattering a minute after they stop. The
   owner's open sessions are not touched.
