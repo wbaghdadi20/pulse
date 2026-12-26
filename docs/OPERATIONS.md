@@ -18,7 +18,7 @@ step 3). It leaves `shop` alone: `make up`, `down`, `migrate`, `deploy-check`,
 `check-secrets`, `operator-log`, `recovery-proof`, `recovery-proof-end`,
 `mfa-reset`, `create-organization`, `resend-owner-invite`,
 `drop-unclaimed-organization`, `send-test-email`, `purge`, `purge-dry-run`,
-`hold-slug`, `slug-holds`, and the backup, off-site copy and restore targets. The
+`restore-organization`, `hold-slug`, `slug-holds`, and the backup, off-site copy and restore targets. The
 development targets (`seed`, `test`, `openapi`, `release-check`, `psql`,
 `explain`, `rollup`, the load test's and the demo's) keep development's files; on a
 release host `demo-break` and `demo-fix` do nothing, since there is no `shop`, and
@@ -52,6 +52,7 @@ _Shortcuts_](DEVELOPMENT.md#shortcuts).
 | `make logs SERVICE={api\|worker\|deliveries\|scheduler\|beat\|postgres\|redis\|catcher\|flaky\|mailpit\|backup}` | Follows one service's log. Without `SERVICE`, `api` |
 | `make purge-dry-run` | `manage.py purge_dry_run` in the running `worker` container: one line per organization, monitor or destination past its `purge_after` and per slug past its hold, what the purge would do and the rows it would remove or strip. Reads only, takes no lock (_The purge_) |
 | `make purge` | `manage.py purge` in the running `worker` container: purges now what is past its `purge_after` and releases the slugs past their hold, as the night's run does, and prints the summary. No undo: restore from a backup ([RESTORE.md](RESTORE.md)). Run twice, the second purges nothing more |
+| `make restore-organization ORG_ID=<public id> REASON="<why>" OPERATOR=<your name>` | `manage.py restore_organization` in the running `api` container: says what restoring a deleted organization brings back and the time it was deleted at, and changes nothing. With `DELETED_AT=<that time> CONFIRM=yes`, restores it as its owner's restore does and writes `organization.restored` to the operator log; a refusal changes nothing and writes `organization.restore_refused` (_Restoring an organization its owner cannot_). `REASON` and `DELETED_AT` count only when typed on the command line. **No undo by an operator: only its owner can delete it again, if they can log in** |
 | `make hold-slug SLUG=<slug> REASON="<why>" OPERATOR=<your name>` | `manage.py hold_slug` in the running `api` container: holds the slug for ever on the organization that has it, whatever its state, so that no one else gets it after its purge, and writes `slug.held` to the operator log ([README, _Deleting and restoring an organization_](../README.md#deleting-and-restoring-an-organization)). `SLUG` and `REASON` count only when typed on the command line. Refused, changing nothing, for a malformed or reserved slug and for one no organization has. **No undo: lifting a hold is not built** |
 | `make slug-holds` | `manage.py slug_holds` in the running `api` container: one line per slug held and not released, with its public id, its organization's state (`active`, `deleted`, `purged`) and `for ever` or until when. Reads only |
 | `make backup` | One dump of the whole database now, into the `backups` volume ([README, _Backups_](../README.md#backups)) |
@@ -232,6 +233,73 @@ Pulse runs from.
 Where each record lives: the operator log keeps `mfa.reset` with your `OPERATOR`
 and login; the person's activity keeps `mfa_reset_by_operator` for 90 days
 (_Data retention_). No record holds the factor's secret or a recovery code.
+
+## Restoring an organization its owner cannot
+
+Until its `purge_after`, a deleted organization is restored by its owner, through the
+API ([README, _Deleting and restoring an organization_](../README.md#deleting-and-restoring-an-organization)).
+When the owner cannot (they left the customer, or lost their account), the operator
+does it here ([ADR 0061](adr/0061-deleted-organizations.md), amended 2026-12-26). Pulse
+does not check who asks: acksession does, before step 1. Not during a release roll.
+
+**Ask first whether the owner meant the deletion, and whether they can still log in.**
+The restore gives the organization back to that owner, whoever asked for it. One who
+can log in may do all an owner may: read everything, delete it again, transfer it. No
+command takes ownership from them. So, when they left the customer but can log in:
+
+- they agree: right after the restore they log in and hand it to an admin the customer
+  names (`POST /t/<slug>/ownership/`; [README, _People_](../README.md#people-invites-the-member-list-roles-and-ownership));
+- they do not, or do not answer: tell the customer, before step 3, that the restore does
+  not keep that person out. Each new deletion starts a new grace period, so what is
+  deleted again can be restored again.
+
+1. Print the plan, with the organization's public id (the `organization_id` of API
+   answers, payloads and logs; [DEBUGGING.md, _An organization's checks and alerts stopped_](../DEBUGGING.md#an-organizations-checks-and-alerts-stopped)
+   lists the deleted ones) and why. Changes nothing, records nothing.
+
+   ```bash
+   make restore-organization ORG_ID=6b366f07-b0bc-4f00-8ba2-c173898ba664 REASON="support request 4711" OPERATOR="Ops Carol"
+   ```
+
+   ```text
+   Would restore acme (6b366f07-b0bc-4f00-8ba2-c173898ba664) "Acme", owner "alice@example.com", 1 member.
+   Deleted (deleted): deleted_at=2026-12-26T11:02:40.091551+00:00
+   Restorable until 2027-01-25T11:02:40.091551+00:00.
+   0 deliveries still waiting would be skipped, never sent.
+   Nothing changed. To restore it, run this again with that deleted_at as DELETED_AT and CONFIRM=yes.
+   ```
+
+2. Check the slug, the name, the owner and the time of the deletion against the
+   request. The plan reserves nothing: `purge_after` keeps running. **It is the last
+   check before a step an operator cannot undo.**
+3. Restore it: the same command with the plan's `deleted_at`, in full. **No undo by an
+   operator.** Only its owner deletes it again, logged in, with their password and
+   second factor (`DELETE /t/<slug>/`), which starts a new grace period; when they
+   cannot log in, it stays.
+
+   ```bash
+   make restore-organization ORG_ID=6b366f07-b0bc-4f00-8ba2-c173898ba664 REASON="support request 4711" OPERATOR="Ops Carol" DELETED_AT=2026-12-26T11:02:40.091551+00:00 CONFIRM=yes
+   ```
+
+   It ends with `Restored acme (6b366f07-b0bc-4f00-8ba2-c173898ba664): 0 deliveries
+   skipped. Run 8c8e54e4-1b78-4641-b1fb-46a3419d790c.` Members, roles, teams, monitors,
+   history, destinations and keys are as they were, and checks resume at the next
+   tick. Run twice, the second says `is not deleted: nothing changed.` and succeeds.
+4. Confirm it: `make operator-log ORG=acme` prints `organization.restored` with your
+   name, your login, the reason and the run's id. Changes nothing. Pulse mails nobody:
+   tell the customer.
+
+`DELETED_AT` names one deletion. If the owner restored the organization and deleted it
+again since the plan, the command refuses instead of undoing the later deletion. What
+each refusal means: [DEBUGGING.md, _make restore-organization refuses_](../DEBUGGING.md#make-restore-organization-refuses).
+
+The run's id is a new one each time. A wrapper that logs who ran it can pass its own
+with `--operation-id <id>` (`OPERATION_ID=<id>` with make; 1 to 64 letters, digits, dots, colons, dashes or
+underscores): the operator event, the organization's audit entry and the log lines all
+carry it. Pulse records the name, the login and that id as given, and verifies none.
+A wrapper meant to **restrict** who runs it calls `manage.py restore_organization` in
+the `api` container with an argument list, never `make`: make runs a `$(shell ...)`
+written in any value it is given.
 
 ## Sending mail
 
@@ -671,7 +739,7 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 | `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
 | `destination.created`, `destination.updated`, `destination.deleted`, `destination.restored`, `destination.purged` | a destination made, changed, deleted, restored, or emptied or removed by the purge (by `system`); never its URL or secret |
 | `delivery.retried` | a failed or expired delivery sent again by hand |
-| `organization.deleted`, `organization.restored` | the owner deleted the organization, or restored it before its `purge_after` |
+| `organization.deleted`, `organization.restored` | the owner deleted the organization, or restored it before its `purge_after`; the operator restored it (by `system`, with `restored_by` `operator`, never the operator's name) |
 | `organization.created` | a signup, or the operator creating it (by `system`), in the new organization's log |
 
 Each entry says who acted (a person's email and account id, `key:<prefix>` for an
@@ -705,8 +773,10 @@ the token), an organization nobody joined dropped
 (`organization.dropped_unclaimed`), a recovery proof issued or ended (`recovery.issued`,
 `recovery.ended`), every session ended (`sessions.ended`), secrets sealed again
 under a new key (`secrets.reencrypted`, one per batch), a second factor reset
-(`mfa.reset`), an organization deleted or restored by its owner
-(`organization.deleted`, `organization.restored`), a slug held for ever (`slug.held`, with
+(`mfa.reset`), an organization deleted by its owner (`organization.deleted`) or
+restored by its owner, actor `api`, or by an operator, with the reason
+(`organization.restored`), an operator's restore refused, with its outcome
+(`organization.restore_refused`), a slug held for ever (`slug.held`, with
 its reason), an organization purged (`organization.purged`, actor `purge`, with its
 dates and the memberships and invites removed), an organization restored
 from a dump or its restore undone (`organization.restored_from_dump`,
