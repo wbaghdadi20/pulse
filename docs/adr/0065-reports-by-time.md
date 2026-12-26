@@ -1,11 +1,12 @@
 # 65. Reports by time
 
-- Status: accepted. Part 1, the interval history, built 2026-12-25; part 3, dated
-  targets, its recording built 2026-12-26. Both only record: no figure and no
-  verdict reads them yet. Part 2, figures by time, is not built.
+- Status: accepted. Part 1, the interval history, built 2026-12-25; part 2, the time
+  each check stands for, stored per hour, and part 3, dated targets, its recording,
+  built 2026-12-26. All three only record: no figure and no verdict reads them yet.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then
   contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft deletion),
+  [ADR 0024](0024-check-retention.md) (hourly sums),
   [ADR 0055](0055-reliability-reporting.md) (the reliability report; its part 1 is
   the model for this one), [ADR 0060](0060-availability-targets-and-error-budgets.md)
   (targets), [ADR 0061](0061-deleted-organizations.md) (deleted organizations).
@@ -143,6 +144,204 @@ organization's schema, with no foreign key: a period outlives its monitor's purg
   hold the monitor's row, or opens a period before the last one ended.
 - Postgres is replaced by a store without triggers, or the schema-per-organization
   model changes (ADR 0026): the services become the writer.
+
+## Part 2: the time each check stands for
+
+### Context
+
+Every figure counts checks, and coverage counts hours with a check in them. So:
+
+- **An interval change re-weights the past.** Two hours down at one check a minute,
+  then the interval set to 10 s for the rest of November: 99.936% by checks, 99.722%
+  by time.
+- **One check in 60 reads as full coverage**, since each hour has one.
+
+Raw checks go after a week. What an hour's checks stood for has to be stored with the
+hour, before anything can be computed from it.
+
+### Options
+
+#### How long a check stands for
+
+From its start until the next check's start, whatever that one found, and never longer
+than a bound. Simulated with the scheduler's own rule, the share of time covered:
+
+| Bound (interval `i`) | Healthy, worst of 13 intervals | 10% lost, 60 s | Every other lost, 60 s |
+| --- | --- | --- | --- |
+| `i` | **83.3%** (15 s) | 89.5% | 50.0% |
+| **`i` + a grace of min(10 s, `i`/2)** | 96.7% (12 s) | 91.2% | 58.3% |
+| `1.5 i` | 96.7% (12 s) | 94.2% | 75.0% |
+| `2 i` | 100% | 98.7% | **99.9%** |
+| the freshness limit, max(`3 i`, 180 s) | 100% | 99.9% | **100%** |
+
+The scheduler ticks every 10 s, so a healthy check can be that late: `i` alone
+punishes it. `2 i` and the freshness limit hide lost checks, and a bound in proportion
+to `i` forgives a daily monitor 12 hours.
+
+#### Where the time is stored
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Four nullable columns on `check_hours`** | one row, one statement, no join | a slow monitor gets a row for hours without a check |
+| A second table | `check_hours` stays as it is | double the index, a join in every read |
+| The whole slot on the check's own hour | no extra rows | a daily check gives one day 24 hours of the next |
+
+Milliseconds, because rounding each hour to a second can move a 99.999% figure.
+
+#### The hours v0.2.0 summed up before the upgrade
+
+They have counts, and neither the interval nor the gaps.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Estimate: the hour counts whole, shared by its checks** | 91 days of figures close to today's; 6 of 60 down is 6 minutes | lost checks in those hours do not show |
+| Compute the last week again from raw checks | a measured week | uses today's interval, so it is wrong for exactly the monitors whose interval changed |
+| Leave them unknown | nothing guessed | 91 days read as "not observed" |
+
+#### The hours v0.2.0 sums up after a rollback
+
+The interval history goes on under v0.2.0 (its trigger is in the database), and the raw
+checks are kept for a week.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Sum them up again from their raw checks**, and estimate only those whose checks are gone | measured like any other hour, lost checks included | the second upgrade's first run is longer |
+| Estimate them all | one path | hours with nine checks in ten lost read as fully observed, after targets exist to judge them by |
+
+#### How an estimate is told from a measure
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A boolean on the row, `time_estimated`** | every estimate is known by itself, whatever the reason | one column, dropped with the estimate |
+| "Before the monitor's first period" (part 1) | no column | not enough: after a rollback longer than the raw checks are kept, estimates come after it |
+
+#### Where the estimate runs
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **In the hourly job, 31 days of hours a run, oldest first** | the migration stays instant; hours v0.2.0 writes after a rollback are estimated at the next upgrade | three runs until all are done |
+| In the migration | done at once | a long migration, and nothing for a rollback's hours |
+
+### Decision
+
+**The slot.** A check started at `t`, when the interval was `i`, stands for the time
+from `t` until the first of: the next check's start; `t + i + min(10 s, i/2)`; the
+moment monitoring stopped.
+
+```text
+ interval 60 s, the check of 10:03 lost
+ 10:00       10:01        10:02               10:03:10      10:04
+ |--- up ----|--- down ---|--- up ---- + 10 s ---|  unknown  |--- up ---
+```
+
+| The check | Its slot is |
+| --- | --- |
+| made during maintenance, whatever it found | `maintenance_ms` |
+| `up`, `degraded`, `down` | `judged_ms`; the last two also in `degraded_ms`, `down_ms` |
+| `invalid` | in no column: unknown time |
+
+- `i` is the interval in force at `t` (part 1). A later change never lengthens or
+  shortens a slot.
+- Monitored time counts from one grace after a creation or a restore: the first check
+  cannot come sooner. A monitor older than the history counts from its creation.
+- A slot that crosses an hour is cut there, and each hour stores its own part. So an
+  hour in which no check started has a row, with `checks` 0, when an earlier check
+  stands for part of it. An hour with neither a check nor a slot has no row.
+- Times are cut to the millisecond first, so sums are exact: the same hours come out
+  however many runs summed them up.
+
+| Worked example | Judged | Down |
+| --- | --- | --- |
+| November at 60 s, 2 hours down | 43,200 min | 120 |
+| the same, at 10 s from the day after | 43,200 | 120 |
+| 12 h up at 60 s, then 12 h down at 15 min | 1,440 | 720 |
+| a day at 60 s with one check in 60 made | 28 | 0 |
+| one check lost in an hour at 60 s | 59.17 | 0 |
+| workers stopped from 10:20 to 10:50 | 30.17 of 60 | 0 |
+| a daily check at 18:00 fails | that day 1,440, the next 1,440 | that day 360, the next 1,080 |
+
+**Storing it.** `monitors/timeline.py` holds the rule as SQL. The roll-up's statement
+(ADR 0024) uses it, so counts and time come from one snapshot. It also reads the newest
+check before the first hour it sums up, whose slot may reach in. For that, raw checks
+of the 86,410 s before the first hour not summed up are kept (the longest interval and
+its grace), even with `PULSE_RAW_CHECK_DAYS=1`.
+
+**Measuring v0.2.0's hours after a rollback.** The roll-up begins again at the first
+hour without time that lies after the start of the interval history and after the last
+hour that lost checks: one whose rows count more checks than are left. So an hour's
+counts are never replaced by those of the few checks a delete left (ADR 0024). At the
+next upgrade every hour of a rollback shorter than `PULSE_RAW_CHECK_DAYS` is measured.
+
+**Estimating the others.** `monitors/estimates.py`, in the same transaction, after
+the roll-up. Each row it fills has `time_estimated` true: **no verdict may rest on
+one** (the parts that read the time must carry the mark into the day).
+
+- A row without time gets its hour whole, as far as the monitor was monitored in it,
+  shared by its checks.
+- For an interval over an hour, a check also covers the hours without a row after it,
+  up to one interval and never past the next check.
+- The interval is the shortest in force during the hour, or the first one known.
+- A day is not stored in `check_days` while one of its hours waits: a stored day never
+  changes.
+
+**Reading few periods.** Each change of an interval adds a period, and the rate limits
+let one organization's API keys make 864,000 a day (600 requests a minute). The rule
+reads only the periods from a day before the first hour summed up, by the index, and
+finds each check's period in one pass over both, sorted.
+
+| One monitor, one hour summed up | Takes |
+| --- | --- |
+| 860,000 changes over 400 days | 0.08 s |
+| 100,000 changes in the last day | 0.5 s |
+| 860,000 changes in the last day, about the most the limits allow | 4.6 s |
+
+Comparing each check with each period took 17 s for 860,000, and grew with the history.
+
+**The migration** (`monitors` 0041) is an expand step. v0.2.0 goes on writing its
+columns, and the four times stay null. `ck_check_hour_time` holds them together:
+all null, or `down_ms + degraded_ms <= judged_ms` and
+`judged_ms + maintenance_ms <= 3,600,000`.
+
+Measured on Postgres 16, 500 monitors at 60 s, 91 days of v0.2.0's own rows (1.09
+million), on a shared development machine:
+
+| | |
+| --- | --- |
+| Two hours summed up, counts and time | 0.3 s |
+| One estimate of 31 days (372,000 rows) | 3.2 to 5 s |
+| 48 hours summed up again after a rollback (1.4 million checks) | 6 s |
+| Looking for hours to estimate when there are none, twice a run | 0.3 s each |
+| `check_hours` before, after the estimate | 208 MB, 435 MB; later rows reuse the space |
+
+### Known limits
+
+- Intervals of 11 to 13 s lose up to 3.3% of their time on a healthy Pulse: the
+  scheduler's 10 s tick does skip them.
+- The bounds of a maintenance window are those of the checks made in it. A daily
+  monitor whose one check falls in a window has its whole slot in maintenance.
+- In an overload, late checks leave unknown time, so an outage at that moment weighs a
+  little less.
+- An estimated hour shows no lost check.
+- After a rollback longer than the raw checks are kept, the first hours measured can
+  miss the end of a slot whose check is gone: that time is unknown.
+- The estimate still compares each hour with each period of its monitor. That matters
+  only after such a rollback, for a monitor changed very many times during it.
+- When no hour of an organization has had a check for longer than
+  `PULSE_RAW_CHECK_DAYS`, the raw checks of its last day stay until checks run again.
+
+### Deferred
+
+| Not done | Why | When to revisit |
+| --- | --- | --- |
+| Removing the estimate, and making the columns `NOT NULL` (`time_estimated` can go once the last estimated hour has, 91 days later) | v0.2.0 can still write rows without them | the release after 0.3.0, when v0.2.0 is no longer the previous release |
+| A history of maintenance windows | each check's mark is enough at normal intervals | someone disputes the maintenance of a slow monitor |
+| Correcting v0.2.0's hours by guessing old intervals | no known installation with real data | one turns up |
+
+### When to revisit
+
+- The scheduler's tick changes: the grace is that tick.
+- `MAX_INTERVAL_S` grows: more raw checks must be kept.
+- The hourly job takes over 5 s for one organization when it has nothing to estimate.
 
 ## Part 3: from which day a target applies
 

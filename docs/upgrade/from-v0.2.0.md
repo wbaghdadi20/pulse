@@ -160,6 +160,11 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   managed Postgres, set the parameters yourself
   ([OPERATIONS.md → Postgres's own log](../OPERATIONS.md#postgress-own-log)).
 - **No planned stop**: every migration since v0.2.0 works with v0.2.0 running, which CI's `compat` job proves.
+- **The first three hourly runs after the upgrade take longer**, about 5 s more each for an organization of 500
+  monitors: they estimate the time v0.2.0's hourly sums stand for ([ADR 0065](../adr/0065-reports-by-time.md)).
+  `check_hours` roughly doubles on disk meanwhile and does not shrink; later rows reuse the space. No figure
+  changes. After a rollback and a second upgrade, the first run also sums up again the hours v0.2.0 did (6 s for
+  two days of 500 monitors).
 - **Rolling back to v0.2.0 keeps the new tables and columns**, and v0.2.0 ignores them. What v0.2.0 then does
   with soft-deleted monitors, deleted organizations, emptied destinations and slug holds, and why none of those
   migrations is unapplied, is in [README → Rolling back](../../README.md#rolling-back).

@@ -520,7 +520,7 @@ flowchart TB
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most eight<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; cache it,<br/>invalidate it"]
         thresholds["<b>monitors/thresholds.py</b><br/>degraded_latency: the slow-response<br/>threshold, the monitor's or else its team's"]
         uptime["<b>monitors/uptime.py</b><br/>The uptime, maintenance share<br/>and p95 aggregates; coverage, the hours<br/>with a fresh result (one statement);<br/>Window: where the last 7, 30 or 90 days are read from"]
-        rollup["<b>monitors/rollup.py, retention.py, daily.py</b><br/>The hourly job, one transaction per organization:<br/>hours, then complete days, summed up;<br/>then checks, hours and days deleted.<br/>daily.figures: a day's figures per monitor<br/>and team (one statement, the report's too)"]
+        rollup["<b>monitors/rollup.py, retention.py, daily.py</b><br/>The hourly job, one transaction per organization:<br/>hours, then complete days, summed up;<br/>then checks, hours and days deleted.<br/>timeline.py: the time each check stands for;<br/>estimates.py: v0.2.0's hours nothing can measure.<br/>daily.figures: a day's figures per monitor<br/>and team (one statement, the report's too)"]
         reliability["<b>monitors/reliability.py</b><br/>The reliability report: stored days from<br/>check_days, the others from daily.figures;<br/>incidents to the team of their opening;<br/>means of monitors, a fixed number of queries"]
         breakdown["<b>monitors/breakdown.py</b><br/>A monitor's checks by outcome, status<br/>class and code, and cause, over the<br/>window uptime reads; per UTC day"]
         verdict["<b>monitors/verdict.py</b><br/>[Pure function]<br/>judge: up, degraded or down, and the cause;<br/>during_maintenance: the check's mark"]
@@ -1113,6 +1113,8 @@ erDiagram
         jsonb status_counts "status code to count"
         jsonb error_counts "error_type to count"
         int invalid_checks "in no other column, which count judged checks"
+        int judged_ms "the time its checks stand for, with down_ms, degraded_ms and maintenance_ms; null for v0.2.0's hours until the next run"
+        boolean time_estimated "shared out by the counts, not measured"
     }
     CHECK_DAY {
         bigint id PK
@@ -1230,6 +1232,7 @@ erDiagram
 | `checks`    | `ck_check_outcome` check `up`, `degraded`, `down` or `invalid`; `ck_check_status_code` check null or 100 to 999 | no writer stores another outcome, or a code no answer can carry |
 | `check_hours` | `uq_check_hour_monitor_hour` unique `(monitor_id, hour)`                   | summing an hour up twice replaces its row; also the index behind a monitor's hours |
 | `check_hours` | index on `(hour)`                                                          | "how far has the roll-up got": the newest hour |
+| `check_hours` | `ck_check_hour_time` check on `judged_ms`, `down_ms`, `degraded_ms`, `maintenance_ms` | all four null (summed up by v0.2.0, neither measured nor estimated yet), or none negative, down and slow within judged, judged and maintenance within the hour (ADR 0065) |
 | `check_days` | `uq_check_day` unique `(monitor_id, day, team_id)`, nulls not distinct; `check_days_day_idx` on `(day)` | a day is stored once, however often the roll-up runs or races (`ON CONFLICT DO NOTHING`); a report's period, and "how far has the daily roll-up got" (ADR 0055) |
 | `monitor_team_periods` | `uq_monitor_team_open` unique `(monitor_id)` where `until IS NULL`; `ck_monitor_team_period` check `until` null or `>= since`; `team_periods_monitor_since_idx` on `(monitor_id, since)`; triggers `monitor_team_created` and `monitor_team_changed` on `monitors` | one current team per monitor, whoever writes `monitors.team_id` (the previous release and a psql prompt included); "which team was it in at this moment" (ADR 0055) |
 | `monitor_interval_periods` | `ex_monitor_interval_overlap` exclusion (GiST) on the monitor and `tstzrange(since, until)`; `ck_monitor_interval_period` check `until` null or `>= since`; `interval_periods_since_idx` on `(monitor_id, since)`; triggers `monitor_interval_created`, `monitor_interval_changed` and `monitor_interval_removed` on `monitors` | a monitor's periods never overlap and at most one is open, whoever writes `monitors.interval_s` or `deleted_at` or removes the row (the previous release and a psql prompt included) (ADR 0065) |
@@ -1267,7 +1270,12 @@ tokens; a person has at most 10 open, besides those used in the last access-toke
 lifetime, and never more than 20. A check is kept
 for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend on
 the number of monitors and not on how long Pulse has run
-([ADR 0024](docs/adr/0024-check-retention.md)).
+([ADR 0024](docs/adr/0024-check-retention.md)). An hour's sums hold counts, and the
+milliseconds its checks stand for: judged, down, slow, in maintenance. A check stands
+for the time until the next one, at most its interval and a grace of 10 s or half the
+interval, and its slot is cut at each hour; so an hour can have a row with no check of
+its own. No figure reads the time yet
+([ADR 0065](docs/adr/0065-reports-by-time.md), part 2).
 
 A monitor's team history (`monitor_team_periods`, in the organization's schema)
 is written only by Postgres: after a monitor is inserted, and after its `team_id`
@@ -2331,10 +2339,12 @@ sequenceDiagram
 
     B->>W: roll_up_checks, from public
     W->>DB: BEGIN; lock_timeout 1 s
-    W->>DB: INSERT INTO check_hours, every settled hour not summed up yet
+    W->>DB: INSERT INTO check_hours, every settled hour not summed up yet: counts, and the time its checks stand for
+    Note over W,DB: after a rollback, again from the first hour v0.2.0 summed up that still has its checks
+    W->>DB: UPSERT check_hours, the time of the other rows v0.2.0 wrote, estimated and marked (the oldest 31 days)
     W->>DB: newest check_days.day, then the oldest monitor alive since
-    W->>DB: INSERT INTO check_days, the next complete days (31 at most), ON CONFLICT DO NOTHING
-    W->>DB: DELETE checks kept long enough, check_hours past 91 days
+    W->>DB: INSERT INTO check_days, the next complete days (31 at most, none with an hour left to estimate), ON CONFLICT DO NOTHING
+    W->>DB: DELETE checks kept long enough and not needed by the next run, check_hours past 91 days
     W->>DB: DELETE check_days, ended team and interval periods, incident summaries, purged monitors and target versions no day kept needs, past PULSE_DAILY_ROLLUP_DAYS
     W->>DB: COMMIT
     Note over W: one log line: hours and days summed up, checks, hours and days deleted
@@ -2820,7 +2830,7 @@ table after them lists every record.
 | [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Accepted, built in steps: the README is a front page of at most 15 KB with a map of the docs by reader; every other section has one home by its reader (`docs/guide/`, `docs/API.md`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/BACKUPS.md`, `docs/HEALTH.md`, `docs/DEPLOY.md`, `docs/DEVELOPMENT.md`, `docs/RELEASES.md`), moved unchanged once its facts are right; the README keeps a _Moved sections_ table for good, for the names released code prints |
-| [0065](docs/adr/0065-reports-by-time.md) | Accepted, part 1 and the recording of part 3 built. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones; no figure reads it yet. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report still judges by the target set now |
+| [0065](docs/adr/0065-reports-by-time.md) | Accepted, parts 1 and 2 and the recording of part 3 built. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones. Part 2: the time each check stands for (until the next one, at most its interval and a grace), in milliseconds per hour on `check_hours`, written by the roll-up; v0.2.0's hours measured again from their raw checks after a rollback, the others estimated from their counts and marked (`time_estimated`), 31 days a run. No figure reads either yet. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report still judges by the target set now |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2865,6 +2875,7 @@ request.
 | A team deleted since a period | its part is listed with `name` null and counts in the organization; `team=<its id>` answers 400 | accepted: ADR 0055 |
 | The daily roll-up runs in the hourly job's transaction | 31 days of 500 monitors took 5 s on a development laptop | ADR 0055, "When to revisit": more than 10 s a run |
 | A monitor's team history starts at the migration that added it | a monitor moved before the upgrade counts its earlier time in its current team | accepted: ADR 0055 |
+| The time of hours v0.2.0 summed up before the upgrade is estimated | each counts whole, shared by its checks: a check lost then does not show; `time_estimated` marks the row | accepted: ADR 0065; no figure reads it yet |
 | A monitor's interval history starts at the migration that added it | what its interval was before is not known; no figure reads the history yet | accepted: ADR 0065 |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |

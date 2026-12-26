@@ -1,7 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
-  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement); amended 2026-12-25 (a percentile is the nearest rank everywhere); amended 2026-12-25 (an open incident keeps the checks that can end it)
+  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement); amended 2026-12-25 (a percentile is the nearest rank everywhere); amended 2026-12-25 (an open incident keeps the checks that can end it); amended 2026-12-26 (an hour keeps the time its checks stand for, ADR 0065)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -293,3 +293,20 @@ it leaves M.
 
 When to revisit: the hourly delete takes more than 5 s in an organization
 (`roll_up_checks` in the worker's log), with thousands of incidents open.
+
+## Amended 2026-12-26: an hour keeps the time its checks stand for ([ADR 0065](0065-reports-by-time.md), part 2)
+
+- Each hourly row also has `judged_ms`, `down_ms`, `degraded_ms` and `maintenance_ms`,
+  written by the same statement. No figure reads them yet.
+- **A row can have `checks` 0** in an hour that an earlier check stands for: the hour
+  after a monitor's last check, or up to 24 rows a day at an interval over an hour.
+- **Raw checks are kept a little longer than "Deleting" says**: also those of the
+  86,410 s before the first hour not summed up, which the next run reads. On a Pulse
+  that runs this matters only with `PULSE_RAW_CHECK_DAYS=1`, by ten seconds. In an
+  organization where nothing was checked for a week, the last day's checks stay. One
+  DELETE holds this and the rule for open incidents above.
+- **After a rollback, hours are summed up again**: those v0.2.0 summed up, to measure
+  their time. Only from the first hour on that still has every check its rows count, so
+  the few checks kept for an open incident never replace an hour's sums.
+
+Options, the rule and the numbers: ADR 0065. When to revisit: its signals.

@@ -29,6 +29,9 @@ large tables, in every organization's schema. Everything else is small.
    The reliability report (`monitors/reliability.py`) reads stored days from `check_days` and computes the others with
    `daily.figures`, never a third way: a day reads the same either way. Its queries are fixed in number whatever the
    monitors (`test_the_queries_do_not_grow_with_monitors`).
+   The time each check stands for (`monitors/timeline.py`, ADR 0065) is one set of CTEs too, `ALIVE` and `MEASURED`
+   over a `picked` and a `cut`: the roll-up stores it per hour, and a query that needs it live builds on them. An hourly
+   row can have `checks = 0` (an earlier check stands for that hour): a count over hours adds up, it never counts rows.
 6. **Idempotent upserts** use `INSERT ... ON CONFLICT (...) DO UPDATE` on a unique constraint (`retention.roll_up`);
    a row stored once and never changed uses `ON CONFLICT ON CONSTRAINT <name> DO NOTHING` (`daily.roll_up_days`).
 7. **Many rows at once**: `core.db.delete_at_once(qs)` (one DELETE, database cascades, no signals), `QuerySet.update`

@@ -314,7 +314,13 @@ monitor's breakdown_). Hours
 rolled up before they existed have `{}` in them; only development and load-test
 databases have such hours. The hourly rows are kept for 91 days, one
 more than the longest window the status page and the uptime endpoint read, so neither
-table grows with time. Each of the two deletions is one `DELETE`: no row passes
+table grows with time. Each row also holds the milliseconds of the hour its checks
+stand for (`judged_ms`, `down_ms`, `degraded_ms`, `maintenance_ms`,
+[ADR 0065](adr/0065-reports-by-time.md)), and whether that time was estimated
+(`time_estimated`). An hour that only an earlier check stands for has a row with
+`checks` 0. No figure reads them yet.
+
+Each of the two deletions is one `DELETE`: no row passes
 through the worker, and a week of checks of 500 monitors goes in under a second.
 
 Each complete day is then summed up once more, into one row of `check_days`
@@ -346,6 +352,11 @@ The first run after the upgrade starts `PULSE_DAILY_ROLLUP_DAYS` days back, at t
 first day a monitor existed if later, and stores 31 days per run, so 400 days take
 13 hourly runs. Days whose hourly rows were already gone are stored as days without
 checks. 31 days of 500 monitors took 5 s on a development laptop.
+
+The first three runs after an upgrade from v0.2.0 also estimate the time of the hours it
+had summed up, 31 days a run, about 5 s each for 500 monitors. `check_hours` roughly
+doubles on disk while they do (208 MB became 435 MB for 500 monitors), and later rows
+reuse the space.
 
 Beat queues the job at ten past every hour (`monitors.tasks.roll_up_checks`), and
 a worker runs it. To see what it did, search the worker's log for its one line
