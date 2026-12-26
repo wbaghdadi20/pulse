@@ -163,7 +163,8 @@ def change_destination(
             if field in data:
                 setattr(row, field, data[field])
         resealed = checked is not None and (
-            checked.config != row.config or checked.credentials != _opened_or_none(row)
+            checked.config != before["config"]
+            or checked.credentials != _opened_or_none(row)
         )
         if checked is not None and resealed:
             row.config = checked.config
@@ -189,7 +190,13 @@ def change_destination(
             Audited.DESTINATION_UPDATED,
             Target.destination(row),
             before,
-            after,
+            # An email destination has none: its new address is in `config`.
+            after
+            | (
+                {"credentials_changed": True}
+                if resealed and row.credentials_ciphertext is not None
+                else {}
+            ),
         )
         skipped = []
         if (before["status"], after["status"]) == (
@@ -262,7 +269,7 @@ def _refuse_while_open(row: Destination) -> None:
 
 def _opened_or_none(row: Destination) -> dict[str, Any] | None:
     """The row's credentials as they are now, read under its lock: whether a new
-    URL differs is decided on the URL itself, not its shown fingerprint. None when
+    URL differs is decided on the URL itself, not on what is shown of it. None when
     no key opens them, which any new value replaces."""
     try:
         return destination_secrets.credentials_of(row)
@@ -271,7 +278,11 @@ def _opened_or_none(row: Destination) -> dict[str, Any] | None:
 
 
 def _audited(destination: Destination) -> dict[str, Any]:
-    return {field: getattr(destination, field) for field in AUDITED_FIELDS}
+    shown = STRATEGIES[destination.type].shown(destination.config)
+    return {
+        **{field: getattr(destination, field) for field in AUDITED_FIELDS},
+        "config": shown,
+    }
 
 
 @contextmanager
@@ -289,8 +300,8 @@ def _name_taken_as_conflict(name: str) -> Iterator[None]:
 def _log_after_commit(
     action: str, destination: Destination, skipped: list[int] | None = None
 ) -> None:
-    """Never a URL, an address or a secret: the id, the type and, for a URL, its
-    fingerprint; the deliveries it skipped, by id."""
+    """Never a URL, an address, a secret or anything made from one: the id, the type
+    and the deliveries it skipped, by id."""
     fields: dict[str, Any] = {
         "action": action,
         "destination_id": destination.pk,
@@ -298,8 +309,6 @@ def _log_after_commit(
     }
     if skipped:
         fields["skipped_deliveries"] = skipped
-    if "url_fingerprint" in destination.config:
-        fields["url_fingerprint"] = destination.config["url_fingerprint"]
     on_commit(
         lambda: log.info(
             "%s: destination %s (%s)",

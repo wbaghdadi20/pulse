@@ -4,7 +4,7 @@ import pytest
 
 from core.errors import InvalidInputError
 from notifications.secrets import SECRET_PREFIX
-from notifications.strategies import STRATEGIES, fingerprint
+from notifications.strategies import STRATEGIES
 
 webhook, slack, email = STRATEGIES["webhook"], STRATEGIES["slack"], STRATEGIES["email"]
 SLACK_URL = "https://hooks.slack.com/services/T0123/B0456/abc"
@@ -27,10 +27,7 @@ def test_a_webhook_keeps_its_url_and_a_new_secret_sealed_and_shows_only_the_host
     assert checked.secret is not None
     assert checked.secret.startswith(SECRET_PREFIX)
     assert checked.credentials == {"url": url, "secret": checked.secret}
-    assert checked.config == {
-        "url": "https://hooks.example.com/…",
-        "url_fingerprint": fingerprint(url),
-    }
+    assert checked.config == {"url": "https://hooks.example.com/…"}
 
 
 def test_a_changed_webhook_url_keeps_its_secret_and_shows_none():
@@ -58,10 +55,6 @@ def test_a_changed_webhook_url_keeps_its_secret_and_shows_none():
 )
 def test_the_shown_url_is_scheme_host_and_a_port_that_is_not_the_default(url, shown):
     assert webhook.validate({"url": url}, None).config["url"] == shown
-
-
-def test_the_fingerprint_is_the_first_8_hex_of_the_urls_sha256():
-    assert fingerprint("https://a.example/") == "befde498"
 
 
 @pytest.mark.parametrize(
@@ -145,10 +138,7 @@ def test_a_slack_url_is_sealed_and_shown_without_its_token():
 
     assert checked.credentials == {"url": SLACK_URL}
     assert checked.secret is None
-    assert checked.config == {
-        "url": "https://hooks.slack.com/services/T0123/B0456/…",
-        "url_fingerprint": fingerprint(SLACK_URL),
-    }
+    assert checked.config == {"url": "https://hooks.slack.com/services/T0123/B0456/…"}
 
 
 @pytest.mark.parametrize(

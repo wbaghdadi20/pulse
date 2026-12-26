@@ -9505,7 +9505,6 @@ paths:
                       type: webhook
                       url: https://hooks.example.com/…
                       to: null
-                      url_fingerprint: befde498
                       status: active
                       status_reason: ''
                       secret_created_at: '2026-12-14T09:00:00Z'
@@ -9527,7 +9526,6 @@ paths:
                       type: slack
                       url: https://hooks.slack.example/services/T0123/B0456/…
                       to: null
-                      url_fingerprint: 3f9a01c2
                       status: active
                       status_reason: ''
                       secret_created_at: null
@@ -9549,7 +9547,6 @@ paths:
                       type: email
                       url: null
                       to: ops@acme.example
-                      url_fingerprint: null
                       status: active
                       status_reason: ''
                       secret_created_at: null
@@ -9746,7 +9743,6 @@ paths:
                     type: webhook
                     url: https://hooks.example.com/…
                     to: null
-                    url_fingerprint: befde498
                     status: active
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
@@ -9772,7 +9768,6 @@ paths:
                     type: slack
                     url: https://hooks.slack.example/services/T0123/B0456/…
                     to: null
-                    url_fingerprint: 3f9a01c2
                     status: active
                     status_reason: ''
                     secret_created_at: null
@@ -9798,7 +9793,6 @@ paths:
                     type: email
                     url: null
                     to: ops@acme.example
-                    url_fingerprint: null
                     status: active
                     status_reason: ''
                     secret_created_at: null
@@ -10035,7 +10029,6 @@ paths:
                       type: webhook
                       url: https://hooks.example.com/…
                       to: null
-                      url_fingerprint: befde498
                       status: active
                       status_reason: ''
                       secret_created_at: '2026-12-14T09:00:00Z'
@@ -10218,7 +10211,6 @@ paths:
                     type: webhook
                     url: https://hooks.example.com/…
                     to: null
-                    url_fingerprint: befde498
                     status: active
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
@@ -10419,7 +10411,6 @@ paths:
                     type: webhook
                     url: https://hooks.example.com/…
                     to: null
-                    url_fingerprint: befde498
                     status: inactive
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
@@ -11051,7 +11042,6 @@ paths:
                     type: webhook
                     url: https://hooks.example.com/…
                     to: null
-                    url_fingerprint: befde498
                     status: active
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
@@ -12691,12 +12681,6 @@ components:
           readOnly: true
           nullable: true
           description: 'Email: the address. null for the other types.'
-        url_fingerprint:
-          type: string
-          readOnly: true
-          nullable: true
-          description: 8 hex characters that tell two URLs apart without showing them.
-            null for email.
         status:
           allOf:
           - $ref: '#/components/schemas/DestinationStatusEnum'
@@ -12753,7 +12737,6 @@ components:
       - to
       - type
       - url
-      - url_fingerprint
     DeletedDestinationPage:
       type: object
       properties:
@@ -13417,12 +13400,6 @@ components:
           readOnly: true
           nullable: true
           description: 'Email: the address. null for the other types.'
-        url_fingerprint:
-          type: string
-          readOnly: true
-          nullable: true
-          description: 8 hex characters that tell two URLs apart without showing them.
-            null for email.
         status:
           allOf:
           - $ref: '#/components/schemas/DestinationStatusEnum'
@@ -13466,7 +13443,6 @@ components:
       - to
       - type
       - url
-      - url_fingerprint
     DestinationChangeConflict:
       anyOf:
       - $ref: '#/components/schemas/Error'
@@ -14654,12 +14630,6 @@ components:
           readOnly: true
           nullable: true
           description: 'Email: the address. null for the other types.'
-        url_fingerprint:
-          type: string
-          readOnly: true
-          nullable: true
-          description: 8 hex characters that tell two URLs apart without showing them.
-            null for email.
         status:
           allOf:
           - $ref: '#/components/schemas/DestinationStatusEnum'
@@ -14710,7 +14680,6 @@ components:
       - to
       - type
       - url
-      - url_fingerprint
     NewInvite:
       type: object
       description: |-

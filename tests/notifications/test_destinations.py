@@ -3,6 +3,7 @@ detail, deleted/ and restore/. The route lists (tests/orgs/test_every_route.py,
 test_route_actions.py) hold every route against every caller; this file holds what
 each answer says."""
 
+import hashlib
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -19,10 +20,10 @@ from audit.models import AuditEvent
 from core import encryption
 from notifications.models import Destination
 from notifications.secrets import SECRET_PREFIX, credentials_of
-from notifications.strategies import fingerprint
 from orgs.models import Membership
 from teams.models import TeamRole
 from tests.conftest import (
+    SAME_SHORT_SHA256,
     TenantClient,
     client_with_key,
     create_api_key,
@@ -75,6 +76,15 @@ def create(client: TenantClient, **body: Any):
     )
 
 
+def digests_in(texts: list[str], *urls: str) -> list[str]:
+    """The URLs whose SHA-256, or the first 8 characters of it, is in a text."""
+    return [
+        url
+        for url in urls
+        if any(hashlib.sha256(url.encode()).hexdigest()[:8] in text for text in texts)
+    ]
+
+
 def entries() -> list[AuditEvent]:
     return list(AuditEvent.objects.filter(target_type="destination").order_by("id"))
 
@@ -100,7 +110,6 @@ def test_the_owner_and_admins_create_each_type(api, admin, mail_on, who):
         "type": "email",
         "url": None,
         "to": "oncall@acme.test",
-        "url_fingerprint": None,
         "status": "active",
         "status_reason": "",
         "secret_created_at": None,
@@ -127,7 +136,7 @@ def test_the_list_and_the_detail_show_what_may_be_shown(admin):
     assert listed.json() == {"next": None, "results": [shown]}
     assert detail.json() == shown
     assert shown["url"] == "https://hooks.example.com/…"
-    assert shown["url_fingerprint"] == fingerprint(WEBHOOK_URL)
+    assert "url_fingerprint" not in shown
 
 
 def test_an_empty_list_and_a_bad_cursor(admin):
@@ -306,7 +315,7 @@ def test_a_webhook_secret_is_answered_once_and_the_url_never_again(
     ]
     assert secrets_in(seen, "abc123secret", "xyz", secret) == []
     assert "secret" not in later[1].json()
-    assert any(fingerprint(WEBHOOK_URL) in line for line in logged(caplog))
+    assert digests_in(seen, WEBHOOK_URL, f"{WEBHOOK_URL}&more") == []
 
 
 def test_a_slack_url_shows_its_team_and_channel_never_its_token(
@@ -324,7 +333,7 @@ def test_a_slack_url_shows_its_team_and_channel_never_its_token(
     row = Destination.objects.get(pk=shown["id"])
     seen = [str(row.config), *logged(caplog), *(str(e.changes) for e in entries())]
     assert secrets_in(seen, "abcSlackToken") == []
-    assert any(fingerprint(SLACK_URL) in line for line in logged(caplog))
+    assert digests_in(seen, SLACK_URL) == []
 
 
 # --- C-T4: addresses that may not receive alerts -------------------------------------
@@ -495,7 +504,7 @@ def test_with_a_recent_password_the_url_changes_and_the_secret_stays(admin):
     )
 
     assert response.status_code == 200
-    assert response.json()["url_fingerprint"] == fingerprint(new_url)
+    assert response.json()["url"] == "https://hooks.example.com/…"
     assert "secret" not in response.json()
     row = Destination.objects.get(pk=made["id"])
     assert credentials_of(row) == {"url": new_url, "secret": made["secret"]}
@@ -672,13 +681,10 @@ def test_each_change_writes_one_entry_with_only_what_changed(admin):
     assert {e.actor_role for e in entries()} == {"admin"}
     assert created.action == "destination.created"
     assert created.changes["config"] == {
-        "after": {
-            "url": "https://hooks.example.com/…",
-            "url_fingerprint": fingerprint(WEBHOOK_URL),
-        }
+        "after": {"url": "https://hooks.example.com/…"}
     }
     assert renamed.changes == {"name": {"before": "On-call", "after": "Pager"}}
-    assert list(moved.changes) == ["config"]
+    assert moved.changes == {"credentials_changed": {"after": True}}
     assert (deleted.action, restored.action) == (
         "destination.deleted",
         "destination.restored",
@@ -766,25 +772,81 @@ def test_a_slack_url_no_key_opens_is_replaced_by_a_new_one(admin, settings):
     assert credentials_of(row) == {"url": new_url}
 
 
-def test_a_new_url_is_kept_even_when_its_shown_part_matches_the_old_one(
-    admin, monkeypatch
+@pytest.mark.parametrize(
+    ("type_", "old", "new"),
+    [
+        ("webhook", *SAME_SHORT_SHA256),
+        ("slack", SLACK_URL, "https://hooks.slack.com/services/T0123/B0456/other"),
+    ],
+)
+def test_a_new_url_shown_as_the_old_one_is_kept_and_recorded_once(
+    admin, type_, old, new
 ):
-    """Two URLs of one host whose 32-bit fingerprints collide."""
-    monkeypatch.setattr("notifications.strategies.fingerprint", lambda url: "0" * 8)
-    made = create(admin, url="https://hooks.example.com/old").json()
+    made = create(admin, type=type_, url=old).json()
+    place = f"/destinations/{made['id']}/"
 
-    response = admin.patch(
+    changed = admin.patch(place, {"url": new}, format="json")
+    again = admin.patch(place, {"url": new}, format="json")
+
+    assert (changed.status_code, again.status_code) == (200, 200)
+    opened = credentials_of(Destination.objects.get(pk=made["id"]))
+    assert opened is not None and opened["url"] == new
+    _, *updates = entries()
+    assert [(e.action, e.changes) for e in updates] == [
+        ("destination.updated", {"credentials_changed": {"after": True}})
+    ]
+
+
+def test_a_fingerprint_a_row_still_holds_is_not_recorded(admin):
+    """A build from before notifications 0009, still running, can write one."""
+    made = create(admin, url=WEBHOOK_URL).json()
+    place = f"/destinations/{made['id']}/"
+    row = Destination.objects.filter(pk=made["id"])
+    row.update(config={"url": "https://hooks.example.com/…", "url_fingerprint": "x"})
+
+    admin.patch(place, {"url": WEBHOOK_URL}, format="json")
+    assert len(entries()) == 1
+    admin.delete(place)
+
+    assert entries()[-1].changes["config"] == {
+        "before": {"url": "https://hooks.example.com/…"}
+    }
+
+
+def test_a_url_moved_to_another_host_records_both_hosts(admin):
+    made = create(admin, url=WEBHOOK_URL).json()
+
+    admin.patch(
         f"/destinations/{made['id']}/",
-        {"url": "https://hooks.example.com/new"},
+        {"url": "https://alerts.example.net/new-token"},
         format="json",
     )
 
-    assert response.status_code == 200
-    row = Destination.objects.get(pk=made["id"])
-    assert credentials_of(row) == {
-        "url": "https://hooks.example.com/new",
-        "secret": made["secret"],
+    assert entries()[-1].changes == {
+        "config": {
+            "before": {"url": "https://hooks.example.com/…"},
+            "after": {"url": "https://alerts.example.net/…"},
+        },
+        "credentials_changed": {"after": True},
     }
+
+
+def test_a_new_address_records_the_address_and_no_credentials(admin, mail_on):
+    made = create(admin, type="email", to="ops@acme.test").json()
+    place = f"/destinations/{made['id']}/"
+
+    admin.patch(place, {"to": "oncall@acme.test"}, format="json")
+    admin.patch(place, {"to": "oncall@acme.test"}, format="json")
+
+    _, *updates = entries()
+    assert [e.changes for e in updates] == [
+        {
+            "config": {
+                "before": {"to": "ops@acme.test"},
+                "after": {"to": "oncall@acme.test"},
+            }
+        }
+    ]
 
 
 def test_restore_asks_the_password_only_of_a_post(stale_admin):
