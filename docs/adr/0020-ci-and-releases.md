@@ -252,3 +252,22 @@ The same steps run, on the same Postgres and Redis images. GitHub requires `ci` 
 needs both.
 
 When to revisit: `compose` becomes the longest job.
+
+## Amended 2026-12-26 (the tests in two parts, `ci` as their gate)
+
+After the change above the tests were still the longest wait: 467 s (median of 27 runs) on the four cores of one
+runner, all busy. `ci` split into `checks` (secrets, audit, lint, types, schema), `tests` twice, and `ci`, which passes
+only when they all did.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Two parts and a gate named `ci` (chosen)** | the required name stays; a lint or type error shows in about 90 s | three jobs more per run, of the 20 GitHub runs at once for this account |
+| Three parts or more | shorter still | each part repeats about 45 s of setup, and `compose` and `backup` are longer than a third part would be |
+| The parts as required checks of their own | no gate job | each change of their number needs an administrator, and a part not listed blocks nothing |
+| A larger runner | no split | paid |
+
+- A test's part comes from a hash of its name, not from a stored list or timings: a new test always has one, and
+  `tests/test_ci_workflow.py` proves that the parts hold each test once.
+- `ci` runs always: GitHub counts a skipped required check as passed.
+
+When to revisit: the parts are again the longest job, or runs often wait for a runner.

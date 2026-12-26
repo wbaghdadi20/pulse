@@ -364,10 +364,12 @@ workflow_): new advisories arrive against pins that did not change
 ([ADR 0020](adr/0020-ci-and-releases.md),
 [ADR 0043](adr/0043-supply-chain-checks.md)). GitHub e-mails a scheduled
 run's failure to whoever last changed its `cron` line.
-Five jobs run side by side: `ci`, `compose`, `compat`, `catcher` and `backup`. The
+Five checks are required: `ci`, `compose`, `compat`, `catcher` and `backup`. `ci` is green
+only when the job `checks` and both parts of the job `tests` are; everything else runs side by side.
+`checks` answers first, in about a minute and a half. The
 weekly scan of what production runs is a workflow of its own, `image-scan.yml`
 (_The weekly image scan_, below).
-The job `ci`, in this order, stopping at the first failure:
+The job `checks`, in this order, stopping at the first failure, then `tests`:
 
 | Step                         | Runs                                                                 |
 | ---------------------------- | -------------------------------------------------------------------- |
@@ -380,7 +382,8 @@ The job `ci`, in this order, stopping at the first failure:
 | Types (mypy)                 | `mypy`                                                               |
 | Migrations match the models  | `manage.py makemigrations --check --dry-run`                         |
 | API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
-| Tests (pytest)               | `pytest -n auto --cov`, with `HYPOTHESIS_PROFILE=ci`                 |
+| Tests (pytest), in `tests`   | `pytest -n auto --cov --part 1/2` and `--part 2/2`, each on a runner of its own, with `HYPOTHESIS_PROFILE=ci`. Every test is in exactly one part, by its name (`tests/conftest.py`) |
+| Coverage of all parts, in `ci` | after checking that `checks` and `tests` succeeded: `coverage combine`, then `coverage report` |
 
 Called by the release workflow, `ci.yml` is given the two candidate images as
 inputs (`image` and `backup_image`, each `name@sha256:<digest>`). Then the jobs

@@ -42,35 +42,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ci:
+  # What needs no test database, so that a mistake it finds shows first.
+  checks:
     runs-on: ubuntu-latest
     permissions:
       contents: read
 
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: pulse
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:7
-        ports: ["6379:6379"]
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    # The steps run on the runner, where a service container is on localhost,
-    # not under its name as in Compose. None of these values is a secret: the
-    # database and Redis exist for this run only.
+    # The settings refuse to load without them. None is a secret, and nothing here
+    # connects to a database or Redis.
     env:
       DJANGO_SECRET_KEY: ci-only-not-a-secret
       DJANGO_ALLOWED_HOSTS: localhost
@@ -81,8 +60,6 @@ jobs:
       CELERY_BROKER_URL: redis://localhost:6379/0
       PULSE_REDIS_URL: redis://localhost:6379/1
       PULSE_JWT_SECRET: ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef
-      # The thorough profile in tests/conftest.py: 2000 examples per property.
-      HYPOTHESIS_PROFILE: ci
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,8 +132,119 @@ jobs:
           python manage.py spectacular --file "$RUNNER_TEMP/openapi.yaml" --validate --fail-on-warn
           diff -u docs/openapi.yaml "$RUNNER_TEMP/openapi.yaml"
 
+  # The tests, each in exactly one part (--part, tests/conftest.py), a runner per part.
+  tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      # One part's failure does not hide the other's.
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: pulse
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # The steps run on the runner, where a service container is on localhost,
+    # not under its name as in Compose. None of these values is a secret: the
+    # database and Redis exist for this run only.
+    env:
+      DJANGO_SECRET_KEY: ci-only-not-a-secret
+      DJANGO_ALLOWED_HOSTS: localhost
+      POSTGRES_DB: pulse
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST: localhost
+      CELERY_BROKER_URL: redis://localhost:6379/0
+      PULSE_REDIS_URL: redis://localhost:6379/1
+      PULSE_JWT_SECRET: ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef
+      # The thorough profile in tests/conftest.py: 2000 examples per property.
+      HYPOTHESIS_PROFILE: ci
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A key of this run's own: a key published in the repository fails the start
+      # checks with DEBUG off (pulse.E033).
+      - name: Secrets key
+        run: echo "PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
       - name: Tests (pytest)
-        run: pytest -n auto --cov
+        env:
+          COVERAGE_FILE: coverage-part-${{ matrix.part }}
+        run: pytest -n auto --cov --cov-report= --part ${{ matrix.part }}/${{ strategy.job-total }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-part-${{ matrix.part }}
+          path: coverage-part-${{ matrix.part }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # The check GitHub requires. Always: a job skipped because one it needs failed counts
+  # as passed there.
+  ci:
+    if: always()
+    needs: [checks, tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: The checks and every part of the tests passed
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          TESTS: ${{ needs.tests.result }}
+        run: |
+          echo "checks: $CHECKS, tests: $TESTS"
+          test "$CHECKS $TESTS" = "success success"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-part-*
+          path: parts
+          merge-multiple: true
+
+      - name: Coverage of all parts
+        run: |
+          pip install --quiet "$(grep '^coverage==' requirements-dev.txt)"
+          coverage combine parts
+          coverage report
 
   # The production stack as a host runs it: compose.yaml and compose.release.yaml
   # through deploy/release, by digest, with an .env made from .env.production.example
