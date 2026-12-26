@@ -7,11 +7,12 @@ Hypothesis shrinks the input to the smallest sequence that still breaks it.
 How many examples run is set by the profile in tests/conftest.py.
 """
 
-from hypothesis import event, given
+from hypothesis import assume, event, given
 from hypothesis import strategies as st
 
 from core.system_checks import MAX_THRESHOLD
-from monitors.incidents import Action, decide
+from monitors.incidents import Action, Pattern, decide, opening, rule_for
+from monitors.models import MAX_INTERVAL_S
 
 OK, FAIL = True, False
 
@@ -78,4 +79,70 @@ def test_only_the_last_max_n_m_results_matter(results, n, m, incident_open):
     window = results[-max(n, m) :]
     assert decide(window, incident_open, fail_threshold=n, ok_threshold=m) == decide(
         results, incident_open, fail_threshold=n, ok_threshold=m
+    )
+
+
+# --- how an incident opens, and the numbers behind it -------------------------------
+
+DAY_S = 86_400
+intervals = st.integers(min_value=10, max_value=MAX_INTERVAL_S)
+raw_days = st.integers(min_value=1, max_value=365)
+long_sequences = st.lists(st.booleans(), max_size=90)
+
+
+@given(interval_s=intervals, days=raw_days, n=thresholds, m=thresholds)
+def test_every_rule_fits_the_checks_kept(interval_s, days, n, m):
+    """For every pair of thresholds pulse.E014 accepts, a monitor of any interval can
+    open and end each pattern on the raw checks it has."""
+    assume(max(n, m) <= days)
+    rule = rule_for(interval_s, days, n, m)
+    kept = days * DAY_S // interval_s
+
+    assert n <= rule.share <= rule.window <= kept
+    assert m <= rule.steady_passes <= kept
+
+
+@given(
+    interval_s=intervals,
+    days=st.integers(min_value=7, max_value=365),
+    n=st.integers(min_value=1, max_value=7),
+    m=st.integers(min_value=1, max_value=7),
+)
+def test_keeping_more_than_seven_days_changes_no_rule(interval_s, days, n, m):
+    assert rule_for(interval_s, days, n, m) == rule_for(interval_s, 7, n, m)
+
+
+@given(results=long_sequences, interval_s=intervals, n=thresholds, repeat=st.booleans())
+def test_a_run_of_failures_opens_exactly_when_decide_says(
+    results, interval_s, n, repeat
+):
+    rule = rule_for(interval_s, 10, n, 2)
+    pattern = opening(results, results, repeat, rule)
+    event(str(pattern))
+    in_a_row = decide(results, False, fail_threshold=n, ok_threshold=2) is Action.OPEN
+
+    assert in_a_row == (pattern in (Pattern.OUTAGE, Pattern.REPEAT))
+    if in_a_row:
+        assert (pattern is Pattern.REPEAT) == repeat
+
+
+@given(results=long_sequences, interval_s=intervals, n=thresholds)
+def test_an_intermittent_opening_has_a_failed_newest_check_and_its_share(
+    results, interval_s, n
+):
+    rule = rule_for(interval_s, 10, n, 2)
+    if opening(results, results, False, rule) is Pattern.INTERMITTENT:
+        assert results[-1] is FAIL
+        assert results[-rule.window :].count(FAIL) >= rule.share
+
+
+@given(results=long_sequences, interval_s=intervals, n=thresholds, repeat=st.booleans())
+def test_no_result_older_than_the_window_changes_an_opening(
+    results, interval_s, n, repeat
+):
+    rule = rule_for(interval_s, 10, n, 2)
+    window = results[-rule.window :]
+
+    assert opening(results, results, repeat, rule) == opening(
+        window, window, repeat, rule
     )
