@@ -47,6 +47,7 @@ def reread_window(monitor: Monitor) -> dict[str, Incident] | None:
         )
         found[f"{kind}_id"] = Subquery(open_one.values("pk")[:1])
         found[f"{kind}_opened_at"] = Subquery(open_one.values("opened_at")[:1])
+        found[f"{kind}_cause"] = Subquery(open_one.values("cause")[:1])
     row: Mapping[str, Any] | None = (
         Monitor.objects.filter(pk=monitor.pk)
         .values("maintenance_until", "maintenance_started_at", "restored_at")
@@ -64,6 +65,7 @@ def reread_window(monitor: Monitor) -> dict[str, Incident] | None:
             monitor=monitor,
             kind=kind,
             opened_at=row[f"{kind}_opened_at"],
+            cause=row[f"{kind}_cause"],
         )
         for kind in Incident.Kind
         if row[f"{kind}_id"] is not None
