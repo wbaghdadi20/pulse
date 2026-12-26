@@ -9,6 +9,7 @@ import pytest
 
 from notifications import services
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
+from notifications.secrets import credentials_of
 from tests.notifications.test_destinations import client_of, person
 
 pytestmark = pytest.mark.django_db
@@ -81,11 +82,12 @@ def test_a_new_url_while_incidents_are_open_is_a_409_naming_how_many(
         destination, 2, status=DeliveryStatus.FAILED, attempts=5, reason="send_failed"
     )
 
+    credentials = credentials_of(destination)
+
     response = admin.patch(f"/destinations/{destination.pk}/", NEW_URL, format="json")
 
     assert (response.status_code, response.json()) == (409, open_conflict(2))
-    destination.refresh_from_db()
-    assert destination.config["url_fingerprint"] != "changed"
+    assert credentials_of(Destination.objects.get(pk=destination.pk)) == credentials
 
 
 def test_confirmed_the_new_url_is_taken(admin, destination):

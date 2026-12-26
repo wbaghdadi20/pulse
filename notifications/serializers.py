@@ -105,8 +105,6 @@ _HELP = {
     "url": "Webhook and Slack: the scheme and host, and for Slack its first two "
     "parts, then `…`. The rest is never shown again. null for email.",
     "to": "Email: the address. null for the other types.",
-    "url_fingerprint": "8 hex characters that tell two URLs apart without showing "
-    "them. null for email.",
     "status_reason": "Why Pulse made it inactive, when it did; blank otherwise.",
     "secret_created_at": "When its signing secret was made; null unless a webhook.",
 }
@@ -180,12 +178,6 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
     to = serializers.CharField(
         source="config.to", read_only=True, allow_null=True, help_text=_HELP["to"]
     )
-    url_fingerprint = serializers.CharField(
-        source="config.url_fingerprint",
-        read_only=True,
-        allow_null=True,
-        help_text=_HELP["url_fingerprint"],
-    )
     last_ping = serializers.SerializerMethodField(
         help_text="The last test sent to it (POST .../ping/); null before the first."
     )
@@ -204,7 +196,6 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
             "type",
             "url",
             "to",
-            "url_fingerprint",
             "status",
             "status_reason",
             "secret_created_at",

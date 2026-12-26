@@ -62,7 +62,6 @@ from monitors.models import Monitor
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
 from notifications.secrets import seal_credentials
-from notifications.strategies import fingerprint
 from orgs import invites, lookup, middleware, purge, releases, schemas, template
 from orgs import services as orgs
 from orgs.models import DeleteReason, Membership, Organization
@@ -91,6 +90,11 @@ MONITOR_PAYLOAD = {
     "interval_s": 30,
     "team_id": None,
 }
+# Two URLs of one host whose SHA-256s begin with the same 8 hex characters (3cf7e7c7).
+SAME_SHORT_SHA256 = (
+    "https://hooks.example.com/x?token=t122609",
+    "https://hooks.example.com/x?token=t142142",
+)
 OWNER_EMAIL = "owner@example.com"
 PUBLIC_SINCE = datetime(2000, 1, 1, tzinfo=UTC)
 TENANT_SLUGS = ("acme", "globex")
@@ -691,10 +695,7 @@ def create_destination(
         scope=Scope.ORGANIZATION,
         name=name,
         type=DestinationType.WEBHOOK,
-        config={
-            "url": "https://hooks.example.com/…",
-            "url_fingerprint": fingerprint(url),
-        },
+        config={"url": "https://hooks.example.com/…"},
         secret_created_at=timezone.now(),
     )
     seal_credentials(destination, {"url": url, "secret": "whsec_test"})

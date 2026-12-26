@@ -1267,8 +1267,8 @@ alerted.
   `{"name": "On-call", "type": "webhook", "url": "https://hooks.example.com/T0/abc"}`.
   The answer (201) holds `secret`, `whsec_` and 43 characters, this once: the
   receiver checks each alert's signature with it. Afterwards the URL shows as
-  `https://hooks.example.com/…` with a `url_fingerprint`; the full URL and the
-  secret are kept encrypted ([docs/CONFIGURATION.md, _The secrets key_](docs/CONFIGURATION.md#the-secrets-key)).
+  `https://hooks.example.com/…`, so name two webhooks of one host apart; the full
+  URL and the secret are kept encrypted ([docs/CONFIGURATION.md, _The secrets key_](docs/CONFIGURATION.md#the-secrets-key)).
 - **A Slack channel.** `{"name": "#ops", "type": "slack", "url": "<the incoming webhook URL>"}`.
   In Slack: create an app at api.slack.com/apps, turn on **Incoming Webhooks**,
   press **Add New Webhook to Workspace**, pick the channel, and copy the URL

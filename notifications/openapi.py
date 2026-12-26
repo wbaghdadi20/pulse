@@ -84,7 +84,6 @@ WEBHOOK = {
     "type": "webhook",
     "url": "https://hooks.example.com/…",
     "to": None,
-    "url_fingerprint": "befde498",
     "status": "active",
     "status_reason": "",
     "secret_created_at": "2026-12-14T09:00:00Z",
@@ -109,7 +108,6 @@ SLACK = {
     "name": "#ops",
     "type": "slack",
     "url": "https://hooks.slack.example/services/T0123/B0456/…",
-    "url_fingerprint": "3f9a01c2",
     "secret_created_at": None,
     "last_ping": {
         "at": "2026-12-14T09:00:01Z",
@@ -132,7 +130,6 @@ EMAIL = {
     "type": "email",
     "url": None,
     "to": "ops@acme.example",
-    "url_fingerprint": None,
     "secret_created_at": None,
     "last_ping": None,
     "health": {"state": "untested", "since": None, "observed_at": None, "reason": None},

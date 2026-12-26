@@ -51,7 +51,7 @@ from inside its own network, with the same SSRF risk as a monitor's URL.
 
 1. **Webhook URLs encrypted like Slack's** (chosen, owner's review 2026-12-10): a
    token in a path or a query is protected in dumps and backups. Cost: admins see
-   only the scheme, host and port and a fingerprint, and every send decrypts.
+   only the scheme, host and port, and every send decrypts.
 2. **In clear, with query values masked when shown.** A token in the path stays
    readable in every dump.
 3. **Only the query encrypted.** Half a protection, two shapes to handle.
@@ -141,8 +141,7 @@ allow every name made of its letters.
   (`organization`, `personal`, `resource`; only `organization` is served until
   personal and monitor destinations), `membership_id` for a personal one (no
   foreign key across schemas), `name`, `type` (`webhook`, `slack`, `email`),
-  `config` (only what may be shown: the shown URL and its fingerprint, or the
-  address), `status` and `status_reason`, `credentials_ciphertext` and `key_id`,
+  `config` (only what may be shown: the shown URL or the address), `status` and `status_reason`, `credentials_ciphertext` and `key_id`,
   `secret_created_at`, `created_at`, `deleted_at` and `purge_after`. The database
   holds the rules: `uq_destination_org_name` and `uq_destination_personal_name`
   (partial, live rows only), `ck_destination_personal_membership`,
@@ -200,9 +199,10 @@ rows are listed or found.
   alphanumeric parts after it, no query.
 - **Shown, never again.** A webhook's URL shows as its scheme, host and a
   non-default port (`https://hooks.example.com/…`) and a Slack URL as its team and
-  channel; both with an 8-hex fingerprint, so two can be told apart. The
+  channel; two of one host or channel are told apart by their names, which are
+  unique (amended 2026-12-25). The
   webhook's signing secret is answered once, in the `201`, with
-  `Cache-Control: no-store`; logs carry the id, the type and the fingerprint only.
+  `Cache-Control: no-store`; logs carry the id and the type only.
   `secret` is in every `201`, `null` for Slack and email: every answer field is
   required (`answer_fields_required`), so present-and-null is the shape the
   schema can state.
@@ -223,8 +223,8 @@ rows are listed or found.
   would break its receiver unannounced. A Slack destination keeps nothing of its
   old credentials, so a new URL repairs it. Name and status still change, and
   `make check-secrets` names such rows. Whether a URL changed is decided on the
-  URL itself, opened under the row's lock, not on its shown fingerprint, which
-  two URLs of one host can share.
+  URL itself, opened under the row's lock, not on what is shown of it, which
+  every URL of one host shares.
 - **Delete** stamps `deleted_at` on the database's clock and `purge_after` that
   plus `PULSE_GRACE_DAYS` (7, at most 90; one grace period for every soft
   delete, ADR 0048). **Restore** works until `purge_after`,
@@ -233,7 +233,8 @@ rows are listed or found.
   two changes at once are decided by that index and the row lock
   (`FOR NO KEY UPDATE`), and the loser reads the winner's result.
 - **Audit.** Each change writes `destination.created`, `.updated`, `.deleted` or
-  `.restored` with `name`, `type`, `status` and `config` only; a `PATCH` that
+  `.restored` with `name`, `type`, `status` and `config` only, and an update that
+  replaced sealed credentials with `credentials_changed` too; a `PATCH` that
   changes nothing writes nothing and saves nothing.
 - **Paging.** By id after the last seen (`?after=`, `?limit=`, ADR 0011).
 
@@ -251,7 +252,7 @@ rows are listed or found.
 ## Consequences
 
 - A dump holds ciphertext for every webhook URL, webhook secret and Slack URL;
-  the shown host, the fingerprints and email addresses stay readable.
+  the shown host, Slack's team and channel ids and email addresses stay readable.
 - The key is kept apart from the dumps (docs/CONFIGURATION.md, "The secrets key"); a restore
   needs it (docs/RESTORE.md).
 - A key change is: the new key current, the old one previous, a restart,
@@ -266,8 +267,8 @@ rows are listed or found.
 - Losing every copy of the key makes every webhook and Slack destination
   unusable: they must be entered again, with new webhook secrets for their
   receivers.
-- `url_fingerprint` is 32 bits of an unsalted SHA-256: it tells two URLs apart and
-  does not hide a URL that can be guessed (the host is shown anyway).
+- Nothing Pulse shows says which of two URLs of one host a destination holds: its
+  name does, or a test sent to it (`POST .../ping/`).
 - `make restore-check` uses one fixed database name: two runs at once collide, as
   before; the second step adds nothing to that.
 - An admin can make Pulse mail any address, within the mail limits (SECURITY.md).
@@ -309,3 +310,22 @@ rows are listed or found.
   `?confirm=true`: their endings would go to the new address, or nowhere.
 - Deleting a destination, or setting it `inactive`, skips its pending deliveries
   in the same transaction; restoring or reactivating it brings none back.
+
+## Amended 2026-12-25: no URL fingerprint
+
+A destination was shown, logged and audited with `url_fingerprint`, the first 8 hex
+characters of its URL's SHA-256. Whoever reads one can test guesses of a short token
+against it offline.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Keep it | tells two URLs of one host apart | a guessable token can be confirmed, wherever the value was copied |
+| Key it (HMAC) | the same, not testable without the key | a key to keep, and every value changes with it |
+| **Remove it (chosen)** | nothing to guess; no key | two webhooks of one host are told apart by name only |
+
+Names are unique among an organization's live destinations, so they already tell two
+apart. The field is in no release (v0.2.0 has no destinations), so removing it needs no
+deprecation (ADR 0041). `notifications.0009` takes it out of the stored `config`.
+
+When to revisit: customers cannot tell which URL a destination holds and a test
+message does not settle it.

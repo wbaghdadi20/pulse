@@ -25,7 +25,6 @@ from notifications.models import (
     Scope,
 )
 from notifications.secrets import seal_credentials
-from notifications.strategies import fingerprint
 from tests.core import test_mail_smtp
 from tests.notifications.conftest import START, due, notify
 
@@ -43,10 +42,7 @@ def slack_destination(name: str = "#ops", url: str = SLACK_URL) -> Destination:
         scope=Scope.ORGANIZATION,
         name=name,
         type=DestinationType.SLACK,
-        config={
-            "url": "https://hooks.slack.com/services/T0ACME/B0OPS/…",
-            "url_fingerprint": fingerprint(url),
-        },
+        config={"url": "https://hooks.slack.com/services/T0ACME/B0OPS/…"},
     )
     seal_credentials(destination, {"url": url})
     destination.save()
