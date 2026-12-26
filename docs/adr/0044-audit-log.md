@@ -189,7 +189,7 @@ and a person's own account (logins, sessions: `account_events`) are not audited.
   team-role read and, for team changes, the new row lock).
 - An organization whose schema lacks `audit_events` answers 500 to every change
   until `make migrate` completes; reads keep working (DEBUGGING.md).
-- Entries hold the origin of monitor URLs (amended 2026-12-18), invitee emails and
+- Entries hold the origin of monitor URLs (amended 2026-12-25), invitee emails and
   the actor's email:
   readers of the log (ticket 60) see them, and an API key reads none of the emails
   ([ADR 0039](0039-limits-as-data-and-api-keys.md): a key never reads people's
@@ -320,26 +320,43 @@ in 17 s, about six minutes per million.
 
 v0.2.0 has no audit table, so no release running beside the migration writes the old
 form. An installation built from untagged `main` since 2026-12-10 is the exception: its
-previous build keeps writing the old form until the roll ends, and the migration,
-already recorded, does not run again. Its operator runs this read-only query in each
-organization's schema once the roll has ended (`make psql`, then
-`SET search_path TO org_<id>;`):
+previous build keeps writing the old form until the roll ends, in entries and, as a
+`url_fingerprint`, in `destinations.config` (emptied of it by `notifications.0009`,
+[ADR 0046](0046-destinations.md)). Both migrations, already recorded, do not run again.
+Nothing shows, logs or records a fingerprint left in `destinations.config`, but it stays
+in the row and its dumps. The operator runs these two read-only queries in each
+organization's schema, deleted organizations not yet purged included, once the roll has
+ended (`make psql`, then `SET search_path TO org_<id>;`):
 
 ```sql
 SELECT id, action, at FROM audit_events
 WHERE (action IN ('monitor.created', 'monitor.updated', 'monitor.deleted')
        AND jsonb_path_exists(changes, '$.url.* ? (!(@ like_regex "^([a-z]+://[^/?#@]+/)?…$"))'))
    OR (action LIKE 'destination.%' AND jsonb_path_exists(changes, '$.config.*.url_fingerprint'));
+
+SELECT id FROM destinations WHERE config ? 'url_fingerprint';
 ```
 
-If it lists rows, apply the migration again in that schema, from the directory of the
-installation's compose files: `docker compose exec api python manage.py migrate_schemas
-audit 0001_initial --schema=org_<id>` (the reverse changes nothing), then
-`make migrate`. Rotate the token their URLs held (below). This must happen before the
-log becomes append-only (ticket 60), whose trigger would refuse the `UPDATE`.
+For each query that lists rows, make its migration run again in that schema, from the
+directory of the installation's compose files. The first command is for entries, the
+second for destinations; undoing either migration changes no data:
+
+```bash
+docker compose exec api python manage.py migrate_schemas audit 0001_initial --schema=org_<id>
+docker compose exec api python manage.py migrate_schemas notifications 0008_destination_health --schema=org_<id>
+```
+
+Then `make migrate`. Use them only while `audit.0002` and `notifications.0009` are the
+newest migrations of their apps: each command undoes every later one too. Rotate the
+token the entries' URLs held (below). The entries' part must happen before the log
+becomes append-only (ticket 60), whose trigger would refuse the `UPDATE`.
 
 Kept, as they are useful evidence and not credentials:
 
+- **The whole host**, as Pulse cannot tell a secret in it from a name: a token some
+  services put in a subdomain, or all of a mistyped URL with no `/` or `?`
+  (`https://api.example.com&api_key=x`). An accepted limit of option (e): every member
+  reads the monitor's URL anyway, and such a token is rotated like any other (below).
 - **Assertions** (`{key: expected value}`): Pulse sends no credentials with a check,
   so an expected value is what the URL answers to any request that has the URL.
 - **Names, an incident's `cause`, an operator's slug-hold `reason`**: labels every
