@@ -329,3 +329,22 @@ deprecation (ADR 0041). `notifications.0009` takes it out of the stored `config`
 
 When to revisit: customers cannot tell which URL a destination holds and a test
 message does not settle it.
+
+## Amended 2026-12-26: a person's and a monitor's destinations use the same services
+
+A destination of a person or of a monitor differs from the organization's in three things:
+which rows a call may find, who may act, and what else is written when one is made. The
+rest is one set of rules: how a URL is judged, the secret, the open-incidents confirmation,
+the locks, the audit entry.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **The services take a `Place` that answers those three (chosen; `notifications/places.py`)** | One copy of the rules on secrets and confirmations; `notifications` needs to know no monitor | One more argument |
+| The services copied per layer | Each layer is read on its own | Three copies of the rules on secrets, which drift apart |
+| One function that checks roles for each layer | No new type | Decides by role outside `orgs.policy` (ADR 0035) |
+
+- **Without a place, a call is about the organization's destinations.** Forgetting it
+  refuses a member and finds nothing for an admin; it never reaches further.
+- **A place that names no person or no monitor cannot be made**: it would find
+  everyone's.
+- Only the organization's place exists so far. The other two come with their endpoints.

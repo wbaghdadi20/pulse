@@ -1,7 +1,8 @@
-"""An organization's destinations: listing, making, changing, deleting and restoring
-them. A URL is judged, and a sealed one opened, before any
-transaction: a lookup is slow, and no row lock waits on it. Names are decided by
-uq_destination_org_name. Why, and what is never kept in clear: docs/adr/0046.
+"""Destinations: listing, making, changing, deleting and restoring them, in the place a
+call names, the organization when it names none (places.py). A URL is judged, and a
+sealed one opened, before any transaction: a lookup is slow, and no row lock waits on
+it. Names are decided by NAME_CONSTRAINTS. Why, and what is never kept in clear:
+docs/adr/0046.
 
 And notifying them: `notify` and `notify_ending`, inside the producer's transaction;
 the deliveries are sent after it commits (docs/adr/0054)."""
@@ -24,8 +25,7 @@ from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import database_clock, violated_constraint
 from core.encryption import CannotDecrypt
-from orgs import policy
-from orgs.policy import Action, Actor, Use
+from orgs.policy import Actor, Use
 from orgs.tenancy import on_commit
 
 from . import deliveries, ping
@@ -46,8 +46,8 @@ from .models import (
     DestinationType,
     Notification,
     Reason,
-    Scope,
 )
+from .places import ORGANIZATION, Place
 from .strategies import STRATEGIES, Checked
 
 log = logging.getLogger(__name__)
@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 # What an audit entry keeps of a destination: `config` is what may be shown, never
 # the sealed credentials or their key id.
 AUDITED_FIELDS = ("name", "type", "status", "config")
+NAME_CONSTRAINTS = {"uq_destination_org_name", "uq_destination_personal_name"}
 CHANGED_FIELDS = ("name", "status", "config", "credentials_ciphertext", "key_id")
 
 
@@ -81,36 +82,39 @@ class Rotated:
     previous_valid_until: datetime | None
 
 
-def _alive() -> QuerySet[Destination]:
-    return Destination.objects.alive().filter(scope=Scope.ORGANIZATION)
+def _alive(place: Place) -> QuerySet[Destination]:
+    return Destination.objects.alive().filter(place.rows)
 
 
-def _restorable() -> QuerySet[Destination]:
-    return Destination.objects.deleted_restorable().filter(scope=Scope.ORGANIZATION)
+def _restorable(place: Place) -> QuerySet[Destination]:
+    return Destination.objects.deleted_restorable().filter(place.rows)
 
 
-def list_destinations() -> QuerySet[Destination]:
-    return _alive().order_by("id")
+def list_destinations(*, place: Place = ORGANIZATION) -> QuerySet[Destination]:
+    return _alive(place).order_by("id")
 
 
-def list_deleted() -> QuerySet[Destination]:
+def list_deleted(*, place: Place = ORGANIZATION) -> QuerySet[Destination]:
     """The deleted ones that can still be restored."""
-    return _restorable().order_by("id")
+    return _restorable(place).order_by("id")
 
 
-def destination_by_id(pk: int) -> Destination:
-    found = _alive().filter(pk=pk).first()
+def destination_by_id(pk: int, *, place: Place = ORGANIZATION) -> Destination:
+    found = _alive(place).filter(pk=pk).first()
     if found is None:
         raise DestinationNotFound(pk)
     return found
 
 
-def create_destination(actor: Actor, data: Mapping[str, Any]) -> Created:
+def create_destination(
+    actor: Actor, data: Mapping[str, Any], *, place: Place = ORGANIZATION
+) -> Created:
     """`data` holds `name`, `type` and the type's fields."""
-    policy.require(actor, Action.MANAGE_DESTINATIONS)
+    place.authorize(actor)
     checked = STRATEGIES[data["type"]].validate(data, None)
     destination = Destination(
-        scope=Scope.ORGANIZATION,
+        scope=place.scope,
+        membership_id=place.membership_id,
         name=data["name"],
         type=data["type"],
         config=checked.config,
@@ -123,6 +127,7 @@ def create_destination(actor: Actor, data: Mapping[str, Any]) -> Created:
         with _name_taken_as_conflict(destination.name):
             destination.save(force_insert=True)
         destination.refresh_from_db()
+        place.arrived(destination)
         audit.record(
             actor,
             Audited.DESTINATION_CREATED,
@@ -141,25 +146,24 @@ def change_destination(
     *,
     recent_password: bool,
     confirm: bool = False,
+    place: Place = ORGANIZATION,
 ) -> None:
     """`data` holds any of `name`, `status` and the type's field. A new URL or
     address, after it is judged, and switching an inactive one back on ask for a
     recent password: each adds a live receiver. A new URL or address also asks for
     `confirm` while the destination has open incidents. A webhook keeps its secret.
     Switched off, its pending deliveries are skipped."""
-    policy.require(actor, Action.MANAGE_DESTINATIONS)
-    current = destination_by_id(pk)
+    place.authorize(actor)
+    current = destination_by_id(pk, place=place)
     if "type" in data:
         raise TypeCannotChange()
     target = _new_target(current, data)
     if target is not None:
-        policy.require_recent_password(
-            Action.MANAGE_DESTINATIONS, Use.CHANGE_TARGET, recent=recent_password
-        )
-    _require_to_switch_on(current, data, recent_password)
+        place.require_recent_password(Use.CHANGE_TARGET, recent=recent_password)
+    _require_to_switch_on(place, current, data, recent_password)
     with transaction.atomic():
-        row = _locked(_alive(), pk)
-        _require_to_switch_on(row, data, recent_password)
+        row = _locked(_alive(place), pk)
+        _require_to_switch_on(place, row, data, recent_password)
         before = _audited(row)
         retargeted = _apply(row, data, target)
         after = _audited(row)
@@ -195,7 +199,10 @@ def _new_target(current: Destination, data: Mapping[str, Any]) -> Checked | None
 
 
 def _require_to_switch_on(
-    destination: Destination, data: Mapping[str, Any], recent_password: bool
+    place: Place,
+    destination: Destination,
+    data: Mapping[str, Any],
+    recent_password: bool,
 ) -> None:
     """Asked before the lock and again on the locked row: it may have been switched
     off meanwhile."""
@@ -203,9 +210,7 @@ def _require_to_switch_on(
         data.get("status") == DestinationStatus.ACTIVE
         and destination.status == DestinationStatus.INACTIVE
     ):
-        policy.require_recent_password(
-            Action.MANAGE_DESTINATIONS, Use.SWITCH_ON, recent=recent_password
-        )
+        place.require_recent_password(Use.SWITCH_ON, recent=recent_password)
 
 
 def _apply(row: Destination, data: Mapping[str, Any], target: Checked | None) -> bool:
@@ -245,14 +250,16 @@ def _skip_if_switched_off(row: Destination, status_before: str) -> list[int]:
     return deliveries.skip_pending(row.deliveries.all(), Reason.DESTINATION_INACTIVE)
 
 
-def rotate_secret(actor: Actor, pk: int, mode: RotationMode) -> Rotated:
+def rotate_secret(
+    actor: Actor, pk: int, mode: RotationMode, *, place: Place = ORGANIZATION
+) -> Rotated:
     """A new signing secret for a webhook. `planned`: requests carry a signature with
     each secret for OVERLAP, so the receiver switches without refusing one.
     `immediate`, for a leak: no attempt claimed after this commits is signed with the
     old one. Either destroys a previous secret still there."""
-    policy.require(actor, Action.MANAGE_DESTINATIONS)
+    place.authorize(actor)
     with transaction.atomic():
-        row = _locked(_alive(), pk)
+        row = _locked(_alive(place), pk)
         if row.type != DestinationType.WEBHOOK:
             raise NoSecretToRotate()
         credentials = _opened(row)
@@ -287,13 +294,15 @@ def rotate_secret(actor: Actor, pk: int, mode: RotationMode) -> Rotated:
     return Rotated(secret, row.previous_secret_valid_until)
 
 
-def delete_destination(actor: Actor, pk: int, *, confirm: bool = False) -> None:
+def delete_destination(
+    actor: Actor, pk: int, *, confirm: bool = False, place: Place = ORGANIZATION
+) -> None:
     """Restorable for PULSE_GRACE_DAYS, on the database's clock. While it has open
     incidents, only with `confirm`. Its pending deliveries are skipped; restoring it
     brings none back."""
-    policy.require(actor, Action.MANAGE_DESTINATIONS)
+    place.authorize(actor)
     with transaction.atomic():
-        row = _locked(_alive(), pk)
+        row = _locked(_alive(place), pk)
         if not confirm:
             _refuse_while_open(row)
         row.deleted_at = database_clock()
@@ -311,15 +320,18 @@ def delete_destination(actor: Actor, pk: int, *, confirm: bool = False) -> None:
         _log_after_commit("destination_deleted", row, skipped)
 
 
-def restore_destination(actor: Actor, pk: int) -> Destination:
+def restore_destination(
+    actor: Actor, pk: int, *, place: Place = ORGANIZATION
+) -> Destination:
     """As it was when deleted, an inactive one inactive. Past its purge_after it is
     gone for this, whether or not a purge has run."""
-    policy.require(actor, Action.MANAGE_DESTINATIONS)
+    place.authorize(actor)
     with transaction.atomic():
-        row = _locked(_restorable(), pk)
+        row = _locked(_restorable(place), pk)
         row.deleted_at = row.purge_after = None
         with _name_taken_as_conflict(row.name):
             row.save(update_fields=["deleted_at", "purge_after"])
+        place.arrived(row)
         audit.record(
             actor,
             Audited.DESTINATION_RESTORED,
@@ -380,7 +392,7 @@ def _name_taken_as_conflict(name: str) -> Iterator[None]:
         with transaction.atomic():
             yield
     except IntegrityError as exc:
-        if violated_constraint(exc) == "uq_destination_org_name":
+        if violated_constraint(exc) in NAME_CONSTRAINTS:
             raise DestinationNameTaken(name) from exc
         raise
 

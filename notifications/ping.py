@@ -17,16 +17,17 @@ from core import ratelimit
 from core.db import database_clock
 from core.errors import TooManyAttemptsError
 from core.mail import one_line
-from orgs import lookup, policy
+from orgs import lookup
 from orgs.limits import limits_of
 from orgs.models import Organization
-from orgs.policy import Action, Actor
+from orgs.policy import Actor
 from orgs.tenancy import current_schema, on_commit
 
 from . import deliveries
 from .errors import DestinationInactive
 from .messages import Message
 from .models import Destination, DestinationStatus, Reason
+from .places import ORGANIZATION, Place
 from .strategies import DeliveryRef, Outcome
 
 log = logging.getLogger(__name__)
@@ -36,10 +37,12 @@ HOUR_S = 3600
 counts_clock: Callable[[], float] = time.time
 
 
-def request_ping(actor: Actor, destination: Destination) -> uuid.UUID:
+def request_ping(
+    actor: Actor, destination: Destination, *, place: Place = ORGANIZATION
+) -> uuid.UUID:
     """Queue a ping of a live, active destination after the commit; its id. Counted
     per destination, a minute's first, then the hour's."""
-    policy.require(actor, Action.MANAGE_DESTINATIONS)
+    place.authorize(actor)
     if destination.status != DestinationStatus.ACTIVE:
         raise DestinationInactive(destination.pk)
     _count(destination)

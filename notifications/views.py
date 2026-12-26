@@ -1,6 +1,8 @@
 """Destinations and their deliveries are the owner's and the admins': the role's 403 comes before any lookup or
 body, and every answer is no-store."""
 
+from functools import cached_property
+
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -14,6 +16,7 @@ from orgs.views import ActionsByMethod
 
 from . import log, openapi, ping, resend, services
 from .models import DeliveryStatus
+from .places import ORGANIZATION, Place
 from .serializers import (
     ConfirmSerializer,
     DeletedDestinationSerializer,
@@ -33,7 +36,16 @@ NO_STORE = {"Cache-Control": "no-store"}
 MANAGE = Action.MANAGE_DESTINATIONS
 
 
-class DestinationListView(ActionsByMethod):
+class DestinationsView(ActionsByMethod):
+    """A route about destinations. One for a person's or a monitor's own names its
+    place, and in `actions` what that place asks for."""
+
+    @cached_property
+    def place(self) -> Place:
+        return ORGANIZATION
+
+
+class DestinationListView(DestinationsView):
     """/t/<slug>/destinations/ : the organization's destinations, and making one,
     which needs a recent password before the body is read."""
 
@@ -44,7 +56,7 @@ class DestinationListView(ActionsByMethod):
     def get(self, request: Request) -> Response:
         paginator = AfterIdPagination()
         page = paginator.paginate_queryset(
-            services.list_destinations(), request, view=self
+            services.list_destinations(place=self.place), request, view=self
         )
         response = paginator.get_paginated_response(
             DestinationSerializer(page, many=True).data
@@ -57,7 +69,7 @@ class DestinationListView(ActionsByMethod):
         serializer = DestinationCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         made = services.create_destination(
-            current_actor(request), serializer.validated_data
+            current_actor(request), serializer.validated_data, place=self.place
         )
         return Response(
             NewDestinationSerializer(
@@ -68,7 +80,7 @@ class DestinationListView(ActionsByMethod):
         )
 
 
-class DeletedDestinationListView(ActionsByMethod):
+class DeletedDestinationListView(DestinationsView):
     """/t/<slug>/destinations/deleted/ : the deleted ones that can be restored."""
 
     actions = {"GET": MANAGE, "HEAD": MANAGE}
@@ -76,7 +88,9 @@ class DeletedDestinationListView(ActionsByMethod):
     @openapi.destinations_deleted
     def get(self, request: Request) -> Response:
         paginator = AfterIdPagination()
-        page = paginator.paginate_queryset(services.list_deleted(), request, view=self)
+        page = paginator.paginate_queryset(
+            services.list_deleted(place=self.place), request, view=self
+        )
         response = paginator.get_paginated_response(
             DeletedDestinationSerializer(page, many=True).data
         )
@@ -84,7 +98,7 @@ class DeletedDestinationListView(ActionsByMethod):
         return response
 
 
-class DestinationDetailView(ActionsByMethod):
+class DestinationDetailView(DestinationsView):
     """/t/<slug>/destinations/<pk>/ : one destination. Deleting it needs a recent
     password, asked before the lookup as other sensitive deletes do."""
 
@@ -93,12 +107,12 @@ class DestinationDetailView(ActionsByMethod):
 
     @openapi.destinations_retrieve
     def get(self, request: Request, pk: int) -> Response:
-        destination = services.destination_by_id(pk)
+        destination = services.destination_by_id(pk, place=self.place)
         return Response(DestinationSerializer(destination).data, headers=NO_STORE)
 
     @openapi.destinations_update
     def patch(self, request: Request, pk: int) -> Response:
-        destination = services.destination_by_id(pk)
+        destination = services.destination_by_id(pk, place=self.place)
         serializer = DestinationChangeSerializer(
             data=request.data, context={"type": destination.type}
         )
@@ -109,17 +123,20 @@ class DestinationDetailView(ActionsByMethod):
             serializer.validated_data,
             recent_password=accounts.password_is_recent(current_access(request)),
             confirm=_confirmed(request),
+            place=self.place,
         )
         return Response(
-            DestinationSerializer(services.destination_by_id(pk)).data,
+            DestinationSerializer(
+                services.destination_by_id(pk, place=self.place)
+            ).data,
             headers=NO_STORE,
         )
 
     @openapi.destinations_destroy
     def delete(self, request: Request, pk: int) -> Response:
-        services.destination_by_id(pk)
+        services.destination_by_id(pk, place=self.place)
         services.delete_destination(
-            current_actor(request), pk, confirm=_confirmed(request)
+            current_actor(request), pk, confirm=_confirmed(request), place=self.place
         )
         return Response(status=status.HTTP_204_NO_CONTENT, headers=NO_STORE)
 
@@ -131,19 +148,19 @@ def _confirmed(request: Request) -> bool:
     return confirm
 
 
-class DestinationPingView(ActionsByMethod):
+class DestinationPingView(DestinationsView):
     """/t/<slug>/destinations/<pk>/ping/ : send it a test now, in the worker."""
 
     actions = {"POST": MANAGE}
 
     @openapi.destinations_ping
     def post(self, request: Request, pk: int) -> Response:
-        destination = services.destination_by_id(pk)
-        ping.request_ping(current_actor(request), destination)
+        destination = services.destination_by_id(pk, place=self.place)
+        ping.request_ping(current_actor(request), destination, place=self.place)
         return Response(status=status.HTTP_202_ACCEPTED, headers=NO_STORE)
 
 
-class DestinationRotateView(ActionsByMethod):
+class DestinationRotateView(DestinationsView):
     """/t/<slug>/destinations/<pk>/rotate/ : a webhook's new signing secret. Needs a
     recent password, asked before the lookup."""
 
@@ -152,18 +169,19 @@ class DestinationRotateView(ActionsByMethod):
 
     @openapi.destinations_rotate
     def post(self, request: Request, pk: int) -> Response:
-        services.destination_by_id(pk)
+        services.destination_by_id(pk, place=self.place)
         serializer = RotateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         rotated = services.rotate_secret(
             current_actor(request),
             pk,
             services.RotationMode(serializer.validated_data["mode"]),
+            place=self.place,
         )
         return Response(RotatedSerializer(rotated).data, headers=NO_STORE)
 
 
-class DestinationRestoreView(ActionsByMethod):
+class DestinationRestoreView(DestinationsView):
     """/t/<slug>/destinations/<pk>/restore/ : back, as it was when deleted. Needs a
     recent password, asked before the lookup."""
 
@@ -172,7 +190,9 @@ class DestinationRestoreView(ActionsByMethod):
 
     @openapi.destinations_restore
     def post(self, request: Request, pk: int) -> Response:
-        restored = services.restore_destination(current_actor(request), pk)
+        restored = services.restore_destination(
+            current_actor(request), pk, place=self.place
+        )
         return Response(DestinationSerializer(restored).data, headers=NO_STORE)
 
 
