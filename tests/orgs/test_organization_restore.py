@@ -4,7 +4,7 @@ not Alice's to restore, gets one 404 (docs/adr/0061)."""
 
 import logging
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from django.db.models import Model
@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from apikeys.models import ApiKey
 from core.db import database_clock
-from monitors.models import Check, Incident, Monitor
+from monitors.models import Check, Incident, Monitor, MonitorIntervalPeriod
 from monitors.services import claim_due_monitors
 from notifications.models import (
     AttemptOutcome,
@@ -302,3 +302,85 @@ def test_one_line_says_who_restored_which_organization(acme, alice, caplog):
     assert line.actor_id == alice.user_id
     assert line.organization_id == str(acme.public_id)
     assert line.organization == "acme"
+
+
+def monitored_since(monitor: Monitor, moment: datetime) -> None:
+    MonitorIntervalPeriod.objects.filter(monitor_id=monitor.pk).update(since=moment)
+
+
+def interval_periods(monitor: Monitor) -> list[tuple[int, datetime, datetime | None]]:
+    return list(
+        MonitorIntervalPeriod.objects.filter(monitor_id=monitor.pk)
+        .order_by("since", "pk")
+        .values_list("interval_s", "since", "until")
+    )
+
+
+def test_the_days_it_was_deleted_are_left_out_of_what_its_monitors_were_due(
+    acme, alice, globex
+):
+    """Nothing checks a deleted organization's monitors: once restored, those days
+    are a gap in each history, not days without checks (docs/adr/0065)."""
+    now = database_clock()
+    started, stopped = now - timedelta(days=60), now - timedelta(days=20)
+    shop = create_monitor(alice, name="Shop", interval_s=60)
+    erp = create_monitor(alice, name="ERP", interval_s=3600)
+    for monitor in (shop, erp):
+        monitored_since(monitor, started)
+    with globex:
+        theirs = create_monitor(None)
+        untouched = interval_periods(theirs)
+    org = deleted_by(alice)
+    Organization.objects.filter(pk=org.pk).update(deleted_at=stopped)
+
+    assert restore(alice).status_code == 200
+
+    resumed = database_clock()
+    for monitor, seconds in ((shop, 60), (erp, 3600)):
+        before, after = interval_periods(monitor)
+        assert before == (seconds, started, stopped)
+        assert (after[0], after[2]) == (seconds, None)
+        assert now <= after[1] <= resumed
+    with globex:
+        assert interval_periods(theirs) == untouched
+
+
+def test_a_monitor_deleted_before_its_organization_stays_unmonitored(acme, alice):
+    now = database_clock()
+    started, stopped = now - timedelta(days=60), now - timedelta(days=20)
+    monitor = create_monitor(alice, interval_s=60)
+    monitored_since(monitor, started)
+    Monitor.objects.filter(pk=monitor.pk).update(
+        deleted_at=stopped, purge_after=now + timedelta(days=1)
+    )
+    deleted_by(alice)
+
+    assert restore(alice).status_code == 200
+
+    assert interval_periods(monitor) == [(60, started, stopped)]
+
+
+def test_a_history_begun_while_it_was_deleted_gains_no_time_before_it(acme, alice):
+    """As the migration leaves a deleted organization's monitors."""
+    monitor = create_monitor(alice, interval_s=60)
+    ((_, began, _),) = interval_periods(monitor)
+    org = deleted_by(alice)
+    Organization.objects.filter(pk=org.pk).update(deleted_at=began - timedelta(days=20))
+
+    assert restore(alice).status_code == 200
+
+    before, after = interval_periods(monitor)
+    assert before == (60, began, began)
+    assert after[1] > began
+    assert after[2] is None
+
+
+def test_a_refused_restore_leaves_the_interval_history_as_it_was(acme, alice, bob):
+    monitor = create_monitor(alice, interval_s=60)
+    kept = interval_periods(monitor)
+    deleted_by(alice)
+
+    assert restore(bob).status_code == 404
+    assert restore(alice, minutes_since_login=6).status_code == 403
+
+    assert interval_periods(monitor) == kept
