@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.utils import timezone
 
 from core.db import violated_constraint
@@ -480,6 +480,40 @@ def test_an_hour_is_never_summed_up_again_from_the_few_checks_left_of_it():
 
     assert estimated() == ["10T10", "10T11"]
     assert set(CheckHour.objects.values_list("checks", flat=True)) == {30}
+
+
+def test_an_hour_that_lost_only_invalid_checks_is_not_summed_up_again():
+    monitor = alive_from(create_monitor(interval_s=60), at("2026-11-01"))
+    for minute in (10, 20):
+        one(monitor, f"{TENTH}10:{minute}", "invalid")
+    one(monitor, TENTH + "10:30")
+    one(monitor, TENTH + "11:30")
+    back_on_v0_2_0(TENTH + "10:00", TENTH + "12:00")
+    Check.objects.filter(outcome="invalid").delete()
+
+    roll_up(TENTH + "13:00")
+    estimates.fill()
+
+    assert estimated() == ["10T10"]
+    assert CheckHour.objects.get(hour=at(TENTH + "10:00")).invalid_checks == 2
+
+
+def test_an_estimated_hour_that_is_measured_later_loses_its_mark():
+    monitor = alive_from(create_monitor(interval_s=60), at("2026-11-01"))
+    half_the_checks(monitor, range(10, 11))
+    old_hour(monitor, TENTH + "10:00", 30)
+    CheckHour.objects.update(
+        judged_ms=1, down_ms=0, degraded_ms=0, maintenance_ms=0, time_estimated=True
+    )
+    ten = at(TENTH + "10:00")
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            retention.ROLL_UP, {"start": ten, "until": ten + timedelta(hours=1)}
+        )
+
+    assert hours(monitor) == {"10T10": Time(judged=30 * 70)}
+    assert estimated() == []
 
 
 def test_after_a_rollback_a_slow_check_from_before_it_covers_v0_2_0s_hours():

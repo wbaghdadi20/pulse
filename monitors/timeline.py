@@ -94,9 +94,6 @@ ALIVE = f"""
     ),
     alive AS (
         SELECT monitor_id, interval_s, starts, ends, run,
-               row_number() OVER (
-                   PARTITION BY monitor_id ORDER BY starts, ends
-               ) AS nth,
                min(starts) OVER whole_run AS run_starts,
                min(starts) OVER whole_run
                    + first_value({_grace("interval_s")}) OVER (
@@ -111,8 +108,10 @@ ALIVE = f"""
 # raw_from, whose slot may reach past it, and all from there on. OFFSET 0 keeps
 # Postgres from pulling the LATERAL up into a scan of the whole table. A check dated
 # outside every period stands for nothing, and still ends the slot before it.
-# in_period counts the periods begun by each check, to join it to the last of them:
-# comparing each check with each period took minutes for a monitor with very many.
+# in_period gives each check the last period begun by it: `nth` numbers a period and the
+# checks after it alike, and max() finds the one row that has the period's values. Not a
+# join: whatever its condition, Postgres can choose to compare every check of a monitor
+# with every period, which took minutes for one with very many.
 MEASURED = f"""
     seen AS (
         SELECT picked.id AS monitor_id, found.*
@@ -144,30 +143,39 @@ MEASURED = f"""
     ),
     in_period AS (
         SELECT monitor_id, started, next_started, outcome, during_maintenance,
-               count(*) FILTER (WHERE outcome IS NULL) OVER (
-                   PARTITION BY monitor_id ORDER BY started, outcome IS NOT NULL
-               ) AS nth
+               max(interval_s) OVER its_period AS interval_s,
+               max(ends) OVER its_period AS ends,
+               max(counts_from) OVER its_period AS counts_from,
+               max(run_ends) OVER its_period AS run_ends
         FROM (
-            SELECT monitor_id, started, next_started, outcome, during_maintenance
-            FROM in_order
-            UNION ALL
-            SELECT monitor_id, starts, NULL, NULL, NULL FROM alive
-        ) AS checks_and_periods
+            SELECT *, count(ends) OVER (
+                       PARTITION BY monitor_id
+                       ORDER BY started, outcome IS NOT NULL, ends
+                   ) AS nth
+            FROM (
+                SELECT monitor_id, started, next_started, outcome, during_maintenance,
+                       NULL::int AS interval_s, NULL::timestamptz AS ends,
+                       NULL::timestamptz AS counts_from, NULL::timestamptz AS run_ends
+                FROM in_order
+                UNION ALL
+                SELECT monitor_id, starts, NULL, NULL, NULL,
+                       interval_s, ends, counts_from, run_ends
+                FROM alive
+            ) AS checks_and_periods
+        ) AS numbered
+        WINDOW its_period AS (PARTITION BY monitor_id, nth)
     ),
     check_slots AS (
-        SELECT in_period.monitor_id, in_period.outcome, in_period.during_maintenance,
-               greatest(
-                   in_period.started, alive.counts_from, (SELECT raw_from FROM cut)
-               ) AS starts,
+        SELECT monitor_id, outcome, during_maintenance,
+               greatest(started, counts_from, (SELECT raw_from FROM cut)) AS starts,
                least(
-                   in_period.next_started,
-                   in_period.started + make_interval(secs => alive.interval_s)
-                       + {_grace("alive.interval_s")},
-                   alive.run_ends
+                   next_started,
+                   started + make_interval(secs => interval_s)
+                       + {_grace("interval_s")},
+                   run_ends
                ) AS ends
         FROM in_period
-        JOIN alive USING (monitor_id, nth)
-        WHERE in_period.outcome IS NOT NULL AND in_period.started < alive.ends
+        WHERE outcome IS NOT NULL AND started < ends
     ),
     pieces AS (
         SELECT check_slots.monitor_id, hours.hour, check_slots.outcome,
