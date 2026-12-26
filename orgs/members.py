@@ -171,6 +171,17 @@ def again(actor: policy.Actor) -> tuple[policy.Actor, int | None]:
     return policy.Actor.of(fresh, actor.factor), fresh.user_id
 
 
+def in_turn(
+    actor: policy.Actor, action: policy.Action
+) -> tuple[Organization, policy.Actor]:
+    """The organization, locked: what is counted after this holds until the commit.
+    And the actor read again, still allowed `action`."""
+    org = lock_this_organization()
+    actor, _ = again(actor)
+    policy.require(actor, action)
+    return org, actor
+
+
 def key_ids_of(actor: policy.Actor) -> dict[str, int]:
     """What a log line adds for a change made with an API key."""
     return {} if actor.key_id is None else {"api_key_id": actor.key_id}

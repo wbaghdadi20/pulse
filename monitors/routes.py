@@ -128,7 +128,7 @@ def create_route(actor: Actor, data: Mapping[str, Any]) -> AlertRoute:
     """`data` holds `destination_id` and any filter, `enabled` included."""
     policy.require(actor, Action.MANAGE_ROUTES)
     with transaction.atomic():
-        org, actor = _in_turn(actor)
+        org, actor = members.in_turn(actor, Action.MANAGE_ROUTES)
         _hold_what_is_named(data)
         route = _insert(org, actor, AlertRoute(layer=RouteLayer.ORGANIZATION, **data))
     return route
@@ -139,7 +139,7 @@ def change_route(actor: Actor, pk: int, changes: Mapping[str, Any]) -> None:
     its `monitor_id` said again, null for every monitor."""
     policy.require(actor, Action.MANAGE_ROUTES)
     with transaction.atomic():
-        _, actor = _in_turn(actor)
+        _, actor = members.in_turn(actor, Action.MANAGE_ROUTES)
         _hold_what_is_named(changes)
         route = _locked_route(pk)
         before = _audited(route)
@@ -160,7 +160,7 @@ def delete_route(actor: Actor, pk: int) -> None:
     """The last one naming a purged destination frees its row for the next purge."""
     policy.require(actor, Action.MANAGE_ROUTES)
     with transaction.atomic():
-        _, actor = _in_turn(actor)
+        _, actor = members.in_turn(actor, Action.MANAGE_ROUTES)
         route = _locked_route(pk)
         _delete(route, actor)
         _log_after_commit("route_deleted", route)
@@ -176,15 +176,6 @@ def destination_created(actor: Actor, destination: Destination, first: bool) -> 
     _insert(
         org, actor, AlertRoute(layer=RouteLayer.ORGANIZATION, destination=destination)
     )
-
-
-def _in_turn(actor: Actor) -> tuple[Organization, Actor]:
-    """The organization, locked: what is counted after this holds until the commit.
-    And the actor read again, still allowed."""
-    org = members.lock_this_organization()
-    actor, _ = members.again(actor)
-    policy.require(actor, Action.MANAGE_ROUTES)
-    return org, actor
 
 
 def _insert(org: Organization, actor: Actor, route: AlertRoute) -> AlertRoute:

@@ -185,6 +185,7 @@ EXEMPT: dict[str, str] = {
     "orgs.members.active_membership": READS,
     "orgs.members.add_member": BY_CALLER,
     "orgs.members.again": LOCKS,
+    "orgs.members.in_turn": LOCKS,
     "orgs.members.key_ids_of": READS,
     "orgs.members.lock_organization": LOCKS,
     "orgs.members.lock_organization_if_any": LOCKS,

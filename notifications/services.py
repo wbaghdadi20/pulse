@@ -26,7 +26,6 @@ from core.db import database_clock, violated_constraint
 from core.encryption import CannotDecrypt
 from orgs import members, policy
 from orgs.limits import require_below
-from orgs.models import Organization
 from orgs.policy import Action, Actor
 from orgs.tenancy import on_commit
 
@@ -117,7 +116,7 @@ def create_destination(actor: Actor, data: Mapping[str, Any]) -> Created:
     if checked.credentials is not None:
         destination_secrets.seal_credentials(destination, checked.credentials)
     with transaction.atomic():
-        org, actor = _in_turn(actor)
+        org, actor = members.in_turn(actor, Action.MANAGE_DESTINATIONS)
         others = _alive().count()
         require_below(org, "max_organization_destinations", others)
         if destination.type == DestinationType.WEBHOOK:
@@ -271,7 +270,7 @@ def restore_destination(actor: Actor, pk: int) -> Destination:
     gone for this, whether or not a purge has run."""
     policy.require(actor, Action.MANAGE_DESTINATIONS)
     with transaction.atomic():
-        org, actor = _in_turn(actor)
+        org, actor = members.in_turn(actor, Action.MANAGE_DESTINATIONS)
         row = _locked(_restorable(), pk)
         require_below(org, "max_organization_destinations", _alive().count())
         row.deleted_at = row.purge_after = None
@@ -286,15 +285,6 @@ def restore_destination(actor: Actor, pk: int) -> Destination:
         _log_after_commit("destination_restored", row)
         restored = destination_by_id(pk)
     return restored
-
-
-def _in_turn(actor: Actor) -> tuple[Organization, Actor]:
-    """The organization, locked: what is counted after this holds until the commit.
-    And the actor read again, still allowed."""
-    org = members.lock_this_organization()
-    actor, _ = members.again(actor)
-    policy.require(actor, Action.MANAGE_DESTINATIONS)
-    return org, actor
 
 
 def _locked(found: QuerySet[Destination], pk: int) -> Destination:
