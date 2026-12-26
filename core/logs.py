@@ -154,5 +154,8 @@ def logging_config(level: str) -> dict[str, Any]:
             # At INFO httpx logs every request with its full URL. A monitor's URL
             # is its owner's, and may carry a key in the query string.
             "httpx": {"level": "WARNING"},
+            # Under httpx, at DEBUG: the host called and the answer's headers, cookies
+            # and a redirect's URL included.
+            "httpcore": {"level": "WARNING"},
         },
     }
