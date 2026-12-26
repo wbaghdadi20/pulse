@@ -3456,7 +3456,7 @@ A release is a version tag on `main`. Pushing the tag runs
 | `version` | checks that the tag is the API version the docs show; nothing is pushed when it fails |
 | `build` | builds the two images, `pulse` (api, worker, deliveries, scheduler and beat) and `pulse-backup` (the backup service), and pushes each to GitHub's registry by its digest only, with no tag |
 | `ci` | every check of a pull request ([docs/DEVELOPMENT.md, _Continuous integration_](docs/DEVELOPMENT.md#continuous-integration)), on the tagged commit, with those two images pulled by digest instead of built: the bytes tested are the bytes that ship |
-| `promote` | adds the tags `<tag>` and `latest` (not on a pre-release) to the same two digests, `ghcr.io/<owner>/pulse` and `ghcr.io/<owner>/pulse-backup`, reads each tag back, and lists the digests in the run's summary under _Images_ |
+| `promote` | gives the same two digests, `ghcr.io/<owner>/pulse` and `ghcr.io/<owner>/pulse-backup`, the tag `<tag>`, then moves `latest` to them, unless this is a pre-release or `latest` names a newer release. It reads every tag of both images before it writes one, and refuses, with nothing changed, when `<tag>` names another digest, a tag cannot be read, or the version `latest` names is unclear. Then it reads each tag back, and lists the digests in the run's summary under _Images_ (`.github/promote_images.py`) |
 | `notes` | publishes the release page: the upgrade notes written on `main`, those two digests and the changelog, with the digests attached as `release-images.txt` (_Cutting one_, step 4) |
 
 A failed check leaves the candidates untagged in the registry, where nothing pulls
@@ -3473,9 +3473,9 @@ can edit the check out on a branch or tag an older commit without it. Only tag a
 commit on `main` (_Cutting one_); who may push tags is who may publish.
 
 Release runs never overlap: a run waits for the one before it. GitHub keeps one
-waiting run at most, so a third run started meanwhile cancels the waiting one;
-nothing of a cancelled run is tagged, and it is started again from its page (_Re-run
-all jobs_).
+waiting run at most, so a third run started meanwhile cancels the waiting one. Start
+the cancelled run again from its page: _Re-run all jobs_ if `promote` never started in
+any of its attempts, otherwise _Re-run failed jobs_ (_Cutting one_, step 3).
 
 Each published image carries an SPDX SBOM (every package in it, with its version)
 and SLSA provenance (the commit, the Dockerfile and the workflow that built it),
@@ -3577,19 +3577,43 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
    ```
 
    `git tag -a` makes an annotated tag (`-m` is its message), and pushing it
-   starts the release. Undo, only if the release failed before publishing:
-   `git push origin --delete v0.2.0 && git tag --delete v0.2.0`. "Before
-   publishing" means before the job `promote` ran: until then no tag names the
-   images.
-3. If the job `version` fails with `The tag v0.2.0 is not v0.1.0, ...`, step 1
-   was skipped. Nothing was pushed, because `build` waits for it: delete
-   the tag (undo of step 2), do step 1, then step 2 again. If `ci` fails,
-   nothing was tagged: fix the cause in a pull request, delete the tag, and tag
-   the new `main`. If only `promote` failed (the registry, a token), run that job
-   again from the run's page (_Re-run failed jobs_): it tags the digests `ci`
-   tested, and tagging them twice gives the same result. If only `notes` failed
-   (GitHub's API), the same: until it succeeds the release is unpublished, and a
-   published one is left as it is.
+   starts the release. Undo, before the push only: `git tag --delete v0.2.0`. A
+   pushed `v*` tag stays: GitHub refuses to move or delete it, for everyone (a
+   ruleset of the repository), and only its admins can create one.
+3. If a job fails, read its message first:
+
+   | What happened | Do |
+   | --- | --- |
+   | a job failed for a passing reason (the registry, a token, GitHub's API, a flaky test) | _Re-run failed jobs_ on the run's page. It keeps the digests `build` pushed, so `promote` adds the tags that are missing and `notes` publishes the page, however far the first attempt got |
+   | `version` fails: `The tag v0.2.0 is not v0.1.0, ...` (step 1 was skipped), or the commit is not on `main` | the number is spent (below) |
+   | `ci` fails because of the code | the number is spent: fix the cause in the pull request that sets the next one |
+   | `promote` fails: `<image>:v0.2.0 names sha256:..., this run built sha256:...`: the version was built twice. Nothing was changed | the release page exists: the release stands, leave the red run. No page: the number is spent |
+   | `promote` fails: `<image>:latest names sha256:..., whose version is ...`: someone moved `latest` by hand. Nothing was changed | point `latest` at the newest release (below), then _Re-run failed jobs_ |
+   | `promote` fails: `... someone else wrote it during this run` | find who writes to the packages, then _Re-run failed jobs_: it judges every tag again and ends in one of the rows above, or completes |
+   | _Re-run failed jobs_ is no longer offered (30 days after the run) and there is no page | the number is spent |
+
+   Never _Re-run all jobs_ once `promote` has started in any attempt: it builds again,
+   a second build has other digests, and the number is spent. Never run v0.2.0's
+   release again (run 48690279953, possible until about 2027-01-10): its older workflow
+   moves `v0.2.0` and `latest` without a check.
+
+   **A spent number.** On a branch of `main`, add the tag to
+   `.github/withdrawn_releases.txt` with the reason after a `#`, and open a pull
+   request; then release the next version from step 1, `PREVIOUS_RELEASE` still the
+   last release that was published. Until the tag is listed, `compat` is red on every
+   branch that contains the tagged commit: it takes the tag for the last release and
+   finds no images for it. (A pre-release's tag blocks nothing: `compat` skips those.)
+
+   **Pointing `latest` back.** On any machine with Docker, logged in to ghcr.io with a
+   token that may write the packages, for `pulse` and again for `pulse-backup`:
+
+   ```bash
+   docker buildx imagetools create --tag ghcr.io/<owner>/pulse:latest ghcr.io/<owner>/pulse:v0.2.0
+   ```
+
+   It copies nothing: `latest` names the digest `v0.2.0` does, the newest release here.
+   Undo: the same command with the digest the message showed
+   (`ghcr.io/<owner>/pulse@sha256:...`) in place of the version's tag.
 4. Read the release page. Once `promote` has tagged the images, the job `notes`
    publishes it, in this order: _Before upgrading_ and _Highlights_ from the
    upgrade notes at the tag, _Images_ (the two digests `promote` tagged, as in the

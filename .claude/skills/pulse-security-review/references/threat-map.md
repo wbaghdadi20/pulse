@@ -203,7 +203,8 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
 - **Held by**: `tests/test_supply_chain.py` (actions by commit, base images by digest, Dependabot covers every
   manifest, dated exceptions, the audit reads both files, the release's attestations), `tests/test_release_workflow.py`
   (only `build` and `promote` write packages, candidates pulled by digest only, `promote` only on a tag, `build` on a
-  dispatch from `main` only), CI's pip-audit and Grype steps; `tests/test_image_scan.py` for the weekly
+  dispatch from `main` only), `tests/test_promote_images.py` (a version's tag never moves, both images judged before
+  a write, a registry error never read as "no tag"), CI's pip-audit and Grype steps; `tests/test_image_scan.py` for the weekly
   `image-scan.yml` (a scan that did not finish never green, `report` the repository's only `issues: write`, no
   `pull_request` trigger, values from images inert in issues and in the log, the release's own `compose.yaml`).
 - **Look for**: an action by tag, or a commit whose `# vX.Y.Z` comment is not that release; a `FROM` or compose

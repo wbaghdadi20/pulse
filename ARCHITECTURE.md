@@ -364,7 +364,7 @@ flowchart LR
     version["<b>version</b><br/>[release.yml]<br/>the tag is the API version"]
     build["<b>build</b><br/>[release.yml, packages: write]<br/>pulse and pulse-backup,<br/>pushed by digest, untagged,<br/>with an SBOM and provenance"]
     rci["<b>ci</b><br/>[release.yml calls ci.yml, packages: read]<br/>every CI job and compat<br/>on the pulled digests"]
-    promote["<b>promote</b><br/>[release.yml, packages: write]<br/>tags the tested digests,<br/>prints them in the summary"]
+    promote["<b>promote</b><br/>[release.yml, packages: write]<br/>tags the tested digests,<br/>never moves a version's tag,<br/>prints them in the summary"]
     notes["<b>notes</b><br/>[release.yml, contents: write]<br/>release page: docs/upgrade notes,<br/>digests, changelog;<br/>release-images.txt"]
     releases[("<b>GitHub release</b><br/>[immutable once published]<br/>vX.Y.Z page and its asset")]
     registry[("<b>ghcr.io/#lt;owner#gt;</b><br/>[Container registry]<br/>pulse and pulse-backup<br/>:vX.Y.Z and :latest")]

@@ -4,7 +4,8 @@
   production overlay and `docs/DEPLOY.md`. D10 is a step at handover, not built here. Amended 2026-12-18:
   `release.yml` publishes the release page and its digests; a release host runs only the images whose digests the
   release published, which replaces D4; the weekly scan moves to `image-scan.yml` and reports through issues; each
-  image's name comes from its release's record, so no file names the repository's account (all below).
+  image's name comes from its release's record, so no file names the repository's account. Amended 2026-12-25: a
+  version's tag never moves (all below).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -62,7 +63,7 @@ platform, what carries over and what changes, with no recommendation between the
 inputs `image` and `backup_image`, full `name@sha256:` references), and `promote`
 (`docker buildx imagetools create` per image, the tags from the same `metadata-action` semver rule as before, so a
 pre-release never moves `latest`; each tag read back and compared with the tested digest; the digests written to
-the run's summary). Only `build` and `promote` hold `packages: write`; `ci`, which runs the tests and third-party
+the run's summary; since 2026-12-25 it judges every tag first, last amendment below). Only `build` and `promote` hold `packages: write`; `ci`, which runs the tests and third-party
 scanners, reads only. `concurrency: release` with no cancelling: two tags promote one after the other. The called
 `ci.yml` takes its group from the caller's `github.ref`, so a release's run gets the suffix `-candidates`: a rehearsal
 dispatched on `main` would otherwise wait in `main`'s CI group, where a newer waiting run cancels the older one.
@@ -481,3 +482,63 @@ When to revisit: the repository turns private (then `deploy/release` sends a rea
 images move to a registry outside GitHub for every release (then `release.yml` publishes there and the record names
 it, with nothing else to change); or a release must be pulled from somewhere its record does not name, other than a
 mirror.
+
+## Amended 2026-12-25: a version's tag never moves
+
+`promote` wrote its tags without reading them, and `notes` refused a changed release only afterwards. _Re-run all
+jobs_ on a finished release builds again, and a second build has other digests: `promote` moved `vX.Y.Z` and `latest`
+on both images to it, then `notes` failed. Every host then refused that version, because the tag no longer named the
+digest in its `release-images.txt`. A published release could no longer be installed.
+
+`promote` now runs `.github/promote_images.py`. It reads every tag of both images before it writes one:
+
+| Tag | Names nothing | Names this run's digest | Names another digest |
+| --- | --- | --- | --- |
+| `vX.Y.Z`, `vX.Y.Z-rc.N` | written | left | refused, nothing changed on either image |
+| `latest` (full releases only) | written | left | moved if that image is an older full release; left if a newer one; refused if its version cannot be told or is this one |
+
+- **Order**: the version's tag on both images, then `latest` on both. `latest` never names a release that is half
+  tagged.
+- **Partial runs**: a run that died anywhere is completed by _Re-run failed jobs_, which hands over the same digests.
+- **A registry error is never "no tag"**: only buildx's exact `ERROR: <tag>: not found` is. A refused login, a rate
+  limit, a 5xx or any wording a later buildx might use stops the job before a write.
+- **`latest`'s version** is the image's `org.opencontainers.image.version` label, which `metadata-action` sets from the
+  git tag. Before, running an old release's `promote` again moved `latest` back to it.
+- **The tags** come from the git tag in the script, no longer from `metadata-action`: the same rule as
+  `release_notes.py`, tested without a registry (`tests/test_promote_images.py`).
+
+What a rebuilt version should do:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Move the tag (before) | a re-run is green | a published version changes, and hosts refuse it |
+| Keep the tag's digest and publish that instead | _Re-run all jobs_ completes a release | what is published is not what this run tested; two builds under one git tag |
+| **Refuse, with nothing changed** (chosen) | a tag means one digest for ever; the published release stays installable | a version whose first run died between `promote` and `notes`, and was then rebuilt, is spent: the next number is released |
+
+Two runs at once: `concurrency: release` is what keeps them apart. A writer outside this workflow (a person with
+package write) is another matter, because the registry has no "write only if unchanged". What `promote` sees of one:
+
+| The other writer moves a tag | Result |
+| --- | --- |
+| after the judgement, before this run's write | seen: each tag is read again just before its write. The job fails, the tag is left |
+| between that last read and the write, a moment | **not seen**: the tag is overwritten and the job is green |
+| after the write, before the last read-back | seen: the job fails, `notes` publishes nothing |
+| later | not seen here; each host refuses the tag (`deploy/release verify`) |
+
+A registry that never answers is a refusal after 60 seconds, and the job ends after 15 minutes at most: it holds the
+`release` group, so no other release can run meanwhile. `promote`'s buildx is pinned, since "no tag" is read from its
+words and a rehearsal does not run the script.
+
+The rule starts with the first tag that contains it: GitHub re-runs a run with its own commit's workflow. v0.2.0's
+moves its tags without a check, and can be run again until about 2027-01-10 (README, _Cutting one_, step 3).
+
+GitHub refuses to move or delete a pushed `v*` tag, for everyone, since 2026-12-25. A number whose release failed is
+therefore spent: it is listed in `.github/withdrawn_releases.txt`, so `compat` stops taking it for the last release,
+and the next number is released.
+
+When to revisit:
+- GitHub's registry offers tags that cannot be changed: turn them on for `v*`, and keep the check for its message.
+- A multi-platform image (_an arm64 host_, above): buildx then lists an image per platform and the label cannot be
+  read as it is now. Until that is changed, `promote` refuses the release after the first such one, writing nothing.
+- A fix has to be released for an older line, below the newest release: `latest` rightly stays, but the page's
+  _Images_ table (`release_notes.py`) would still list it.
