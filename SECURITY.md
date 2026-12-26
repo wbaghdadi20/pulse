@@ -1058,10 +1058,11 @@ The time each check stands for (`monitors/timeline.py`, in the roll-up's stateme
 in these reads), `monitors/estimates.py` and `monitors/folding.py` (ADR 0065) are fixed
 text: module constants, unqualified tables, and the hours or ids they run over as
 parameters.
-The reliability report (`monitors/reliability.py`) adds two: the stored days'
+The reliability report (`monitors/reliability.py`) adds three: the stored days'
 jsonb counts unpacked over the ORM's `check_days` query (inlined with its own
-parameters), and the incidents with the team of their opening (`INCIDENTS`, the
-period's ends as `%s`). Its query string reaches neither as text: `month` is parsed
+parameters), the incidents with the team of their opening (`INCIDENTS`, the
+period's ends as `%s`), and the last team of the monitors that moved (`LAST_TEAMS`, their
+ids, team ids and times as bound arrays). Its query string reaches none of them as text: `month` is parsed
 into a date and `team` into a team of the organization first
 (`tests/monitors/test_sql_injection.py`).
 The trigger function of the team history (`monitor_team_history()`, ADR 0055)
