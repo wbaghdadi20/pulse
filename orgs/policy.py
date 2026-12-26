@@ -53,6 +53,8 @@ class Action(StrEnum):
     MANAGE_API_KEYS = "manage_api_keys"
     MANAGE_DESTINATIONS = "manage_destinations"
     DELETE_ORGANIZATION = "delete_organization"
+    READ_AUDIT_LOG = "read_audit_log"
+    READ_OWN_ENTRIES = "read_own_entries"
 
 
 # A team member's maintenance window ends at most this long after it began; a
@@ -86,6 +88,8 @@ SCOPE: dict[Action, Scope] = {
     Action.MANAGE_API_KEYS: Scope.ORGANIZATION,
     Action.MANAGE_DESTINATIONS: Scope.ORGANIZATION,
     Action.DELETE_ORGANIZATION: Scope.ORGANIZATION,
+    Action.READ_AUDIT_LOG: Scope.ORGANIZATION,
+    Action.READ_OWN_ENTRIES: Scope.ORGANIZATION,
 }
 
 _TEAM_MEMBER = frozenset(
@@ -118,7 +122,7 @@ _OWNER_ONLY = frozenset(
 ORGANIZATION_TABLE: dict[str, frozenset[Action]] = {
     MembershipRole.OWNER: frozenset(Action),
     MembershipRole.ADMIN: frozenset(Action) - _OWNER_ONLY,
-    MembershipRole.MEMBER: frozenset(),
+    MembershipRole.MEMBER: frozenset({Action.READ_OWN_ENTRIES}),
 }
 TEAM_TABLE: dict[str, frozenset[Action]] = {
     TeamRole.LEAD: _TEAM_LEAD,
@@ -144,6 +148,7 @@ MFA_ACTIONS = frozenset(
         Action.MANAGE_API_KEYS,
         Action.MANAGE_DESTINATIONS,
         Action.DELETE_ORGANIZATION,
+        Action.READ_AUDIT_LOG,
     }
 )
 
@@ -193,6 +198,10 @@ _KEYS_NEVER_ON_DESTINATIONS = frozenset({Action.MANAGE_DESTINATIONS})
 _KEYS_NEVER_NEED_A_RECENT_PASSWORD = frozenset({Action.INVITE_ADMIN, Action.SET_ADMIN})
 # Deleting the organization is its owner's, with a password confirmed.
 _KEYS_NEVER_DELETE_ORGANIZATIONS = frozenset({Action.DELETE_ORGANIZATION})
+# Entries hold people's emails, which no key is shown (docs/adr/0044).
+_KEYS_NEVER_ON_THE_AUDIT_LOG = frozenset(
+    {Action.READ_AUDIT_LOG, Action.READ_OWN_ENTRIES}
+)
 KEY_NEVER = (
     _KEYS_NEVER_ON_PEOPLE
     | _KEYS_NEVER_ON_KEYS
@@ -200,6 +209,7 @@ KEY_NEVER = (
     | _KEYS_NEVER_ON_DESTINATIONS
     | _KEYS_NEVER_NEED_A_RECENT_PASSWORD
     | _KEYS_NEVER_DELETE_ORGANIZATIONS
+    | _KEYS_NEVER_ON_THE_AUDIT_LOG
 )
 
 

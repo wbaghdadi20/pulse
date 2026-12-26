@@ -29,10 +29,12 @@ def test_no_action_needing_a_factor_is_granted_to_a_team_role():
         assert not MFA_ACTIONS & actions, role
 
 
-def test_every_action_either_needs_a_factor_or_is_a_team_roles():
+def test_every_action_either_needs_a_factor_or_is_a_team_roles_or_every_members():
     by_team_roles = frozenset().union(*TEAM_TABLE.values())
+    every_members = ORGANIZATION_TABLE[MembershipRole.MEMBER]
 
-    assert set(Action) - MFA_ACTIONS - by_team_roles == set()
+    assert set(Action) - MFA_ACTIONS - by_team_roles == every_members
+    assert not MFA_ACTIONS & every_members
 
 
 @pytest.mark.parametrize(

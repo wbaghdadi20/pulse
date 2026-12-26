@@ -76,8 +76,13 @@ class BeforeIdPagination(_KeysetPagination):
     parameter = "before"
 
     def _page[M: Model](self, queryset: QuerySet[M], request: Request) -> QuerySet[M]:
+        before = self.before(request)
+        rows = queryset.order_by("-pk")
+        return rows if before is None else rows.filter(pk__lt=before)
+
+    def before(self, request: Request) -> int | None:
         if "before" not in request.query_params:
-            return queryset.order_by("-pk")
+            return None
         try:
             before = int(request.query_params["before"])
         except ValueError:
@@ -86,4 +91,4 @@ class BeforeIdPagination(_KeysetPagination):
             raise ValidationError(
                 {"before": ["Must be the id of the last row seen, from `next`."]}
             )
-        return queryset.filter(pk__lt=before).order_by("-pk")
+        return before

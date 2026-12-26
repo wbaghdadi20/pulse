@@ -104,6 +104,7 @@ OPERATIONS = {
     ("delete", "/t/{slug}/destinations/{id}/"): "destinations_destroy",
     ("post", "/t/{slug}/destinations/{id}/restore/"): "destinations_restore",
     ("post", "/t/{slug}/destinations/{id}/ping/"): "destinations_ping",
+    ("get", "/t/{slug}/audit/"): "audit_list",
     ("get", "/t/{slug}/deliveries/"): "deliveries_list",
     ("get", "/t/{slug}/deliveries/{id}/"): "deliveries_retrieve",
     ("post", "/t/{slug}/deliveries/{id}/retry/"): "deliveries_retry",
@@ -178,6 +179,7 @@ ERRORS = {
     "destinations_destroy": {"400", "401", "403", "404", "409", "429"},
     "destinations_restore": {"401", "403", "404", "409", "429"},
     "destinations_ping": {"401", "403", "404", "409", "429", "503"},
+    "audit_list": {"400", "401", "403", "404", "429"},
     "deliveries_list": {"400", "401", "403", "404", "429"},
     "deliveries_retrieve": {"401", "403", "404", "429"},
     "deliveries_retry": {"401", "403", "404", "409", "429", "503"},
@@ -204,6 +206,7 @@ REFUSED_TO_KEYS = {
     "destinations_destroy",
     "destinations_restore",
     "destinations_ping",
+    "audit_list",
     "deliveries_list",
     "deliveries_retrieve",
     "deliveries_retry",
@@ -223,6 +226,7 @@ TAGS = {
     "api keys",
     "destinations",
     "deliveries",
+    "audit log",
     "status",
     "health",
 }
@@ -469,8 +473,9 @@ def test_the_operations_refused_to_keys_say_so_and_no_other_does(schema):
 
 
 # Asks the owner's factor, but answers anyone else the 404 of a slug that is not
-# theirs to restore: no role_not_allowed (docs/adr/0061).
-FACTOR_WITHOUT_A_ROLE_REFUSAL = {"me_organizations_restore"}
+# theirs to restore: no role_not_allowed (docs/adr/0061). The audit log: every role
+# reads some of it.
+FACTOR_WITHOUT_A_ROLE_REFUSAL = {"me_organizations_restore", "audit_list"}
 
 
 def test_every_change_in_an_organization_names_both_factor_refusals(schema):

@@ -15,6 +15,7 @@ from orgs.policy import Actor
 from orgs.tenancy import in_organization
 
 from .actions import ONLY_WHEN_CHANGED, Action
+from .bounds import shorten
 from .log_copy import log_after_commit
 from .models import AuditEvent
 
@@ -109,7 +110,7 @@ def record(
         target_type=target.type,
         target_id=target.id,
         subject_email=_email(subject),
-        changes=changes,
+        changes=shorten(changes),
         request_id=logs.request_or_task_id(),
     )
     log_after_commit(entry, _user_id(subject))

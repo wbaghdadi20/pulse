@@ -1,12 +1,16 @@
-"""What /health, /ready and /ready/pipeline answer. They document the dicts the
-views build; they shape nothing."""
+"""What /health, /ready and /ready/pipeline answer, documenting the dicts the views
+build, and what the serializers of several apps share."""
 
+from datetime import datetime
 from typing import Any
 
+from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
 
 from .pipeline import SIGNALS
 from .readiness import CHECKS
+
+NOT_A_TIME = "A time as 2026-12-14T10:00:00Z, with its offset."
 
 
 class WholeOnPatch:
@@ -21,6 +25,21 @@ class WholeOnPatch:
     @partial.setter
     def partial(self, value: bool) -> None:
         pass
+
+
+class AwareDateTimeField(serializers.DateTimeField):
+    """A time with its offset: without one, whose clock it is would be a guess."""
+
+    default_error_messages = {"invalid": NOT_A_TIME}
+
+    def to_internal_value(self, value: Any) -> datetime:
+        try:
+            parsed = parse_datetime(value) if isinstance(value, str) else None
+        except ValueError:  # well formed, but no such day or hour
+            parsed = None
+        if parsed is None or parsed.tzinfo is None:
+            self.fail("invalid")
+        return parsed
 
 
 class HealthSerializer(serializers.Serializer[Any]):
