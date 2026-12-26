@@ -72,7 +72,9 @@ class LimitThrottledSerializer(serializers.Serializer[Any]):
         "of one destination; `manual_retries_per_hour`: the deliveries sent again "
         "by hand; `checks_now_at_once`: another check now is still running; "
         "`slow_lookups_at_once`: a host that answers slowly, while Pulse is busy; "
-        "`lookup_seconds_per_minute`: the time spent looking up hosts."
+        "`lookup_seconds_per_minute`: the time spent looking up hosts; "
+        "`long_reports_at_once`: a reliability report that takes long, while Pulse is "
+        "busy."
     )
 
 

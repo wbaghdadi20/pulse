@@ -1426,12 +1426,23 @@ RELIABILITY_ERRORS = {
     503: openapi.error(
         "More than three days of the period are not stored yet (after the "
         "upgrade, or after the hourly job stopped), or the report took too long to "
-        "compute. Try again after "
+        "compute: one team or a past month takes less. Try again after "
         "`Retry-After` seconds.",
         not_stored=DaysNotStoredYet().args[0],
         too_slow=ReportTooSlow().args[0],
     ),
     **TENANT_ERRORS,
+    429: openapi.tenant_throttled(
+        "Or the report takes longer than half a second, or the organization's reports "
+        "took a second of the last five, and Pulse is busy with another long request: "
+        "one of the organization's reports, another organization's, a check now or a "
+        "slow lookup of a host (`long_reports_at_once`). A client that asks for one "
+        "page after the other is refused only for the others' requests.",
+        long_report_while_busy={
+            "detail": "Request was throttled. Expected available in 5 seconds.",
+            "limit": "long_reports_at_once",
+        },
+    ),
 }
 
 PERIOD_TEXT = (

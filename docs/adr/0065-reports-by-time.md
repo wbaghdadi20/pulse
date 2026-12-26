@@ -2,8 +2,8 @@
 
 - Status: accepted. Part 1, the interval history, built 2026-12-25; part 2, the time
   each check stands for, stored per hour, part 3, dated targets and the verdicts by
-  them, part 4, the coverage each day requires, and part 5, the report in pages, built
-  2026-12-26.
+  them, part 4, the coverage each day requires, part 5, the report in pages, and part 6,
+  how long a report may keep an API process, built 2026-12-26.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then
   contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft deletion),
@@ -758,7 +758,7 @@ and not after.
 | **The organization's figures in one answer, its teams and its monitors each in pages; every sum made by Postgres** | memory and answer follow the page, whatever the organization has | three routes; reading everything takes several requests, each computing the days not stored yet again |
 | Both lists in pages in one answer | one route | two `limit` and `offset` pairs, or one pair for two lists of different lengths |
 | Refuse a report above a size | nothing to build | a large organization gets none |
-| A place for each large report, so that few run at once | the same answer | one report alone was enough; the place would have to be taken before its size is known |
+| Few large reports at once, each as large as before | the same answer | one alone was enough to kill a process. Part 6 limits how many run at once, for their time |
 | Smaller rows, the same answer | less memory | still grows without end |
 
 ### Decision
@@ -770,51 +770,150 @@ and not after.
 - **Postgres makes every sum** (`monitors/report_sums.py`): over the organization, over the
   teams of the page with all their monitors, and over each stretch. Python holds one page.
   The notes give the number of teams and monitors with low coverage and no longer name
-  each; `low_coverage_monitors` names ten.
+  each.
+- **The page of monitors is chosen before any figure is computed**, from the stored days and
+  the interval periods: 0.7 s instead of 9.4 s for 10,000 monitors. A page of teams is not:
+  which team a monitor's hour counts for is most of the work.
 - **A page has 40 items at most** (20 unless asked), not the 100 of other lists. Its bound
   comes from the longest period, `days=90`: a target changes once a day, so an item has 90
-  stretches at most, and a page 3,600. The largest page a test builds, every stretch
-  naming ten monitors, is 1.72 MB of teams and 1.46 MB of monitors: under the
-  2,000,000 bytes from which an answer counts as a large one. 100 items gave 4.2 MB.
+  stretches at most, and a page 3,600. The largest page a test builds is 1.72 MB of teams
+  and 1.46 MB of monitors; 100 items gave 4.2 MB. The line is 2,000,000 bytes: a proxy can
+  hold such an answer whole, so a client that reads slowly does not keep an API process. The
+  change that has the shipped proxy do so ([ADR 0053](0053-deployment-artefact.md)) draws the
+  same line; until both are merged, the page is only small.
+- **`low_coverage_monitors` names ten**, with their number beside it: twenty would take the
+  largest page of teams over that line. All of them are in `reliability/monitors/?team=<id>`.
 - **A mean stays exact.** Each monitor's share is divided to 50 decimals and their sum
   rounded to 40. Every target, percent and budget a mean is compared with has nine
   decimals at most, so one exactly on it stays on it: three monitors down a fifteenth of
   the time and one never down are exactly at 95%, and met.
-- **A statement is cancelled after 12 s** (`reliability.STATEMENT_MS`) and the answer is a
-  503 with `Retry-After: 60`. A request runs four large statements at most, so it ends
-  before gunicorn's 60 s, which kill the process and leave the statement running. This is
-  the second line: the page bounds the memory, the time follows the monitors.
 
 Measured one request at a time in a 512 MB container with two processes, on a shared
-development machine: `days=90`, a new target every day for each monitor and team, three
-days not stored yet.
+development machine, `days=90`. The large organizations have a new target every day for each
+monitor and team, and three days not stored yet; the ordinary ones one target each, and one
+such day. Times over half a second hold that half second twice (part 6).
 
-| | 2,000 monitors, 500 teams | 2,000 monitors in one team | 10,000 monitors, 500 teams |
-| --- | --- | --- | --- |
-| The organization | 1.5 s, 2.4 kB | 1.5 s, 2.4 kB | 8.3 s |
-| 40 teams | 1.8 s, 1.44 MB | 3.5 s (its one team), 37 kB | 10.7 s |
-| 40 monitors | 1.8 s, 1.43 MB | 1.6 s, 1.43 MB | 8.0 s |
-| A month stored whole, the organization | 0.08 s | 0.07 s | not measured |
+| | 100 monitors, 5 teams | 500, 20 teams | 2,000, 500 teams | 10,000, 500 teams |
+| --- | --- | --- | --- | --- |
+| The organization | 0.1 s | 0.3 s | 2.2 s | 9.1 s |
+| 40 teams | 0.2 s | 1.1 s | 2.4 s, 1.44 MB | 10.1 s |
+| 40 monitors | 0.2 s | 0.2 s | 0.4 s, 1.43 MB | 1.2 s |
+| A month stored whole, the organization | 0.02 s | 0.03 s | 0.07 s | 0.3 s |
 
-A process grew by 20 MB, from 102 to 122. The container peaked at 278 MB, which it reaches
-at its start and at a sign-in, not in a report. The third column was timed in one process
-without the container.
+A process grew by 20 MB for a report. The container peaked at 382 MB, over all the bursts of
+part 6.
 
-The old code and the new gave the same figures on 600 random histories, 9,000 reports:
-moves, deletions, days not stored, estimated time, targets, incidents.
+The sums are held to a plain calculation in Python on random histories
+(`tests/monitors/test_report_sums.py`): 12 in the suite, 400 once, 3,600 reports. The code
+before pages gave the same on 600.
 
 ### Known limits
 
-- Most of the time is the days not stored yet, computed for each request: 1.3 s of the
-  1.5 s above. Somewhere above 10,000 monitors a period that includes today reaches the 12 s
-  and answers 503; a past month and `?team=` still answer.
+- Most of the time is the days not stored yet, computed for each request, twice for a page of
+  teams with targets. A past month and `team=` have none or few of them.
+- **The time follows the incidents of the period too**: each one's team is looked up, about
+  3.8 microseconds. 20 monitors with a million incidents in 30 days take 4 s, and 7.7 s for
+  the page of teams; 3.5 million do not finish in time. Every incident is in the period, so
+  no index makes them fewer. The incidents of the organization and of each monitor are
+  summed without the team: 0.03 s instead of 3.8 s for that sum, 0.2 s instead of 4.4 s for
+  the page of monitors.
 - Pages are read at different moments: a monitor renamed between two can be missed or seen
   twice, as in every list with `offset`.
 - Postgres sorts the sums on disk above its `work_mem`: about 25 MB for 2,000 monitors.
 
 ### When to revisit
 
-- These routes answer 503 while the hourly job is up to date: keep the figures of the days
-  not stored yet instead of computing them for each request.
 - An organization reads all its pages as a routine: an export computed once.
 - Someone needs more than 40 items a page: `targets` then needs a route of its own.
+
+## Part 6: how long a report may keep an API process
+
+### Context
+
+Part 5 bounds the memory of a report, not its time. An API process answers one request at a
+time and there are two, so two long reports keep every other organization, and `/health`,
+waiting. Two at a time from one key of an organization with 2,000 monitors kept `/health`
+waiting for 1.2 s each time, twenty for 13 s; with 10,000 monitors two were enough for 7 s.
+No limit stopped it: 120 requests a minute for a key are more than two processes can compute.
+
+What must hold: whatever one organization asks, `/health` answers in a second or two; and the
+report of an ordinary organization is not refused because of somebody else's.
+
+### Options
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Half a second in any process, then one of the places for long requests; a second in five for all the reports of an organization** | both hold; the places exist ([ADR 0010](0010-check-deadline.md), `core/places.py`) | a long report begins again in its place, half a second later; long reports, "check now" and slow lookups wait for each other |
+| A place for every report | simpler | a "check now" that hangs refuses everybody's report |
+| One report at a time for each organization | simpler | two organizations are enough; a page that asks for the three routes together is refused two of them |
+| A pause after a refusal, as for lookups ([ADR 0015](0015-ssrf-guard.md)) | stops the next ones at once | does nothing about many reports of 0.4 s, which are never refused. The second in five covers both |
+| Fewer requests a minute for these routes | one number | two are enough to do harm; the number that prevents it refuses ordinary use |
+| Compute in a worker, the client asks for the result | the API never waits | a stored result with an end, another contract, and reports competing with checks |
+| Store today's figures every few minutes | the cause of most of the time | a table kept current beside the checks, and figures that are minutes old: "When to revisit" |
+
+### Decision
+
+`monitors/report_time.py`, for all three routes:
+
+1. A report may take **0.5 s in any process**, all its statements together. Postgres cancels
+   the one that passes it.
+2. Then it starts again **in one of the `WEB_CONCURRENCY` - 1 places** of `core/places.py`,
+   one for each organization at most. With none free: 429, `long_reports_at_once`,
+   `Retry-After: 5`, and a log line `long_report_refused`.
+3. An organization's reports have **1 s of any process in each 5 s**, counted in Redis. Then
+   each one goes to a place at once. Without Redis every report does.
+4. In a place it has **20 s**, all its statements together, then 503 with `Retry-After: 60`.
+   No statement is left running.
+
+A place is a lock of the request's database session, given back after an answer, an error, a
+cancelled statement or a client that left, and with the connection when the process is killed.
+
+| Number | From |
+| --- | --- |
+| 0.5 s | what the lookups have. Organizations of 100 monitors take 0.2 s at most; of 500, only the page of teams is over it |
+| 1 s in 5 s | two processes busy for half a second each; `/health` waits for no more than those. It is six reports of 100 monitors. 5 s is the `Retry-After` |
+| 20 s | twice the longest measured, 9.4 s for 10,000 monitors. With the half second it stays under the 30 s gunicorn gives requests when it stops, and the 60 s after which it kills them |
+
+Longest wait of `/health` in 10 to 12 s of requests without a pause, on the image with two
+processes, and what the others met:
+
+| Pages of 40 teams | 2 at once | 20 | 40 |
+| --- | --- | --- | --- |
+| 2,000 monitors | 0.6 s | 1.5 s | 1.4 s |
+| 10,000 monitors | 0.6 s | 1.3 s | 1.5 s |
+| Both organizations together | 0.5 s | 2.2 s | 2.5 s |
+| 20 monitors, a million incidents | | 1.3 s | |
+| 200 monitors, 0.4 s a page | | 1.3 s | 1.4 s |
+| 2,000 monitors, during a "check now" that hangs | | | 0.8 s |
+
+An organization of 100 monitors asked for its report all along: every one was answered, in
+1.9 s at worst, 0.1 s with nobody else there.
+
+### What a large organization meets
+
+- **One long report at a time.** From about 500 monitors with days not stored yet, a page that
+  asks for the three routes together gets one or two of them, and a 429 for the rest. Asking
+  again after `Retry-After`, a client with 2,000 monitors that kept asking for all three got
+  11 answers and 10 refusals in 25 s.
+- A client that asks for one page after the other is refused only while the place is somebody
+  else's: another organization's long report, 20 s at most, a slow lookup, 1.5 s, or a "check now", up to a minute when its target hangs.
+- The pages of monitors, a past month and one team stay under the half second up to several
+  thousand monitors, and need no place.
+
+### Known limits
+
+- With two processes there is one place. While a large organization reads its report, everybody
+  else's "check now" is refused, and it can ask again as soon as it is answered. Scheduled
+  checks are not affected.
+- Several large organizations together have a second in five each: `/health` waited 2.5 s with
+  two, and longer with more.
+- With `WEB_CONCURRENCY=1` a long report stops the API until it ends, as a "check now" does.
+- The place is given back before the answer is written: 1.4 MB of JSON, less than a tenth of a second.
+
+### When to revisit
+
+- `long_report_refused` with `place` `process` on most days: other requests are in the way.
+  Raise `WEB_CONCURRENCY`, with 200 MiB of `PULSE_API_MEMORY` for each process.
+- The same line with `organization`, or `check_now_refused` during somebody's reports, on most
+  days; or 503s "took too long" while the hourly job is up to date: keep the figures of the
+  days not stored yet instead of computing them for each request.

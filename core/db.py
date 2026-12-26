@@ -1,9 +1,10 @@
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-from django.db import IntegrityError, connection
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import (
     Aggregate,
@@ -169,6 +170,36 @@ def time_out_statements(connection: BaseDatabaseWrapper, timeout_ms: int) -> Non
         cursor.execute(
             "SELECT set_config('statement_timeout', %s, true)", [f"{timeout_ms}ms"]
         )
+
+
+@contextmanager
+def finished_within(connection: BaseDatabaseWrapper, seconds: float) -> Iterator[None]:
+    """A transaction whose statements all end within `seconds`, counted together from
+    its start; then TimeoutError. The connection's own timeout is back after it."""
+    deadline = time.monotonic() + seconds
+    limited = "SELECT set_config('statement_timeout', %s, true)"
+
+    def bounded(execute: Callable[..., Any], *of: Any) -> Any:
+        left_ms = int(1000 * (deadline - time.monotonic()))
+        if left_ms < 1:  # 0 would be no limit
+            raise TimeoutError
+        connection.connection.execute(limited, [f"{left_ms}ms"])
+        return execute(*of)
+
+    try:
+        with transaction.atomic(using=connection.alias):
+            with connection.cursor() as cursor:
+                cursor.execute("SHOW statement_timeout")
+                before = cursor.fetchone()[0]
+            # Not around atomic(): a transaction that failed takes no set_config().
+            with connection.execute_wrapper(bounded):
+                yield
+            with connection.cursor() as cursor:
+                cursor.execute(limited, [before])
+    except DatabaseError as exc:
+        if timed_out(exc):
+            raise TimeoutError from exc
+        raise
 
 
 def lock_not_granted(exc: BaseException) -> bool:

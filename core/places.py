@@ -1,4 +1,5 @@
-"""Places for the requests that keep an API process waiting for someone else's server.
+"""Places for the requests that keep an API process for long: they wait for someone
+else's server, or for a large report.
 
 A place is a lock of the request's own database session, so a request killed while it
 waits frees its place with its connection. The numbers: docs/adr/0010-check-deadline.md.
@@ -23,7 +24,7 @@ RETRY_AFTER_S = 5
 
 @dataclass(frozen=True)
 class Waits:
-    """A kind of request that waits: its 429's `limit`, and the log line of one."""
+    """A kind of request that keeps a process: its 429's `limit`, and the log line of one."""
 
     limit: str
     refused: str
