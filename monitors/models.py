@@ -497,8 +497,8 @@ class MonitorTeamPeriod(models.Model):
 
 class MonitorIntervalPeriod(models.Model):
     """When a monitor was monitored, and at which interval, from `since` until
-    `until` (open while it still is). A gap between two periods is time it was not
-    monitored. Written by the trigger of migration 0037, on every write of
+    `until` (open while it still is). Time in no period was not monitored, or is in
+    FoldedHour. Written by the trigger of migrations 0037 and 0043, on every write of
     monitors.interval_s and deleted_at, and by intervals.resume (docs/adr/0065)."""
 
     # No foreign key: a period outlives its monitor's purge.
@@ -506,6 +506,9 @@ class MonitorIntervalPeriod(models.Model):
     interval_s = models.PositiveIntegerField()
     since = models.DateTimeField()
     until = models.DateTimeField(null=True)
+    # One grace after monitoring last began, at a creation or a restore: the same on
+    # every period since.
+    counts_from = models.DateTimeField()
 
     class Meta:
         db_table = "monitor_interval_periods"
@@ -552,6 +555,32 @@ class MonitorIntervalPeriod(models.Model):
             f"{self.monitor_id} every {self.interval_s} s"
             f" from {self.since:%Y-%m-%d %H:%M}"
         )
+
+
+class FoldedHour(models.Model):
+    """The interval periods that began and ended inside one finished hour, added up
+    (monitors/folding.py)."""
+
+    # No foreign key, as MonitorIntervalPeriod.
+    monitor_id = models.BigIntegerField()
+    hour = models.DateTimeField()  # the start of the hour, UTC
+    monitored_ms = models.PositiveIntegerField()
+    checks_due = models.PositiveIntegerField()
+    shortest_interval_s = models.PositiveIntegerField()
+
+    class Meta:
+        db_table = "folded_hours"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["monitor_id", "hour"], name="uq_folded_hour"
+            ),
+            models.CheckConstraint(
+                condition=Q(monitored_ms__lte=HOUR_MS), name="ck_folded_hour_time"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.monitor_id} in {self.hour:%Y-%m-%d %H:%M}"
 
 
 class MonitorTargetVersion(models.Model):

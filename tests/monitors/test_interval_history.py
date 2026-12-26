@@ -183,6 +183,22 @@ def test_a_restore_after_the_clock_stepped_back_opens_where_the_last_period_ende
     assert first.until == second.since == ahead
 
 
+def test_each_period_says_from_when_its_run_of_monitoring_counts(api):
+    """One grace after a creation or a restore, whatever the interval became since."""
+    monitor = create_monitor(interval_s=10)
+    set_interval(monitor, 3600)
+    api.delete(f"/monitors/{monitor.pk}/")
+    api.post(f"/monitors/{monitor.pk}/restore/")
+    set_interval(monitor, 10)
+
+    first, second, third, fourth = history(monitor.pk)
+
+    created = min(monitor.created_at, first.since)
+    assert first.counts_from == second.counts_from == created + timedelta(seconds=5)
+    assert third.counts_from == third.since + timedelta(seconds=10)
+    assert fourth.counts_from == third.counts_from
+
+
 hours = st.integers(min_value=-72, max_value=72)
 writes = st.lists(
     st.one_of(
@@ -255,6 +271,7 @@ def test_a_period_that_overlaps_another_is_refused_by_name(until):
             interval_s=60,
             since=now,
             until=until and now + until,
+            counts_from=now,
         )
 
     assert violated_constraint(refused.value) == "ex_monitor_interval_overlap"
@@ -265,7 +282,11 @@ def test_a_period_cannot_end_before_it_starts():
 
     with pytest.raises(IntegrityError) as refused, transaction.atomic():
         MonitorIntervalPeriod.objects.create(
-            monitor_id=1, interval_s=60, since=now, until=now - timedelta(seconds=1)
+            monitor_id=1,
+            interval_s=60,
+            since=now,
+            until=now - timedelta(seconds=1),
+            counts_from=now,
         )
 
     assert violated_constraint(refused.value) == "ck_monitor_interval_period"

@@ -39,7 +39,9 @@ ESTIMATE = f"""
                    PARTITION BY monitor_id ORDER BY run_starts, run_ends
                ) AS previous_ends
         FROM (
-            SELECT DISTINCT monitor_id, run_starts, counts_from, run_ends FROM alive
+            SELECT monitor_id, min(starts) AS run_starts, counts_from, run_ends
+            FROM alive
+            GROUP BY monitor_id, counts_from, run_ends
         ) AS each_run
     ),
     stored AS (
@@ -57,7 +59,11 @@ ESTIMATE = f"""
                stored.maintenance_checks, stored.down, stored.slow, stored.judged_ms,
                least(
                    stored.hour + make_interval(
-                       secs => greatest(min(intervals.interval_s), 3600)
+                       secs => greatest(
+                           least(min(intervals.interval_s),
+                                 min(folded_hours.shortest_interval_s)),
+                           3600
+                       )
                    ),
                    stored.next_hour
                ) AS ends
@@ -66,6 +72,9 @@ ESTIMATE = f"""
           ON intervals.monitor_id = stored.monitor_id
          AND intervals.starts < stored.hour + interval '1 hour'
          AND intervals.ends > stored.hour
+        LEFT JOIN folded_hours
+          ON folded_hours.monitor_id = stored.monitor_id
+         AND folded_hours.hour = stored.hour
         WHERE stored.hour < %(stop)s
         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, stored.next_hour
     ),

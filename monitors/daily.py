@@ -10,7 +10,7 @@ from typing import Any, Self
 
 from django.conf import settings
 from django.db import connection
-from django.db.models import Max, Min, Q
+from django.db.models import Exists, Max, Min, OuterRef, Q
 from django.utils import timezone
 
 from core.db import delete_at_once
@@ -20,6 +20,7 @@ from .latency import BUCKET_SQL
 from .models import (
     CheckDay,
     CheckOutcome,
+    FoldedHour,
     IncidentSummary,
     Monitor,
     MonitorIntervalPeriod,
@@ -306,12 +307,24 @@ def roll_up_days(now: datetime | None = None) -> int:
 
 def forget_days(now: datetime | None = None) -> int:
     """Delete the days older than the horizon, and what no day kept needs: the team
-    and interval periods, purged monitors and incident summaries that ended before
+    and interval periods, folded hours, purged monitors and incident summaries that ended before
     it, then the target versions. Returns the days deleted."""
     oldest_kept = horizon(now or timezone.now())
     start = start_of(oldest_kept)
     delete_at_once(MonitorTeamPeriod.objects.filter(until__lt=start))
-    delete_at_once(MonitorIntervalPeriod.objects.filter(until__lt=start))
+    # A monitor's first period stays while there are later ones: only it starts at the
+    # monitor's creation (timeline.ALIVE).
+    of_its_monitor = MonitorIntervalPeriod.objects.filter(
+        monitor_id=OuterRef("monitor_id")
+    )
+    delete_at_once(
+        MonitorIntervalPeriod.objects.filter(
+            Exists(of_its_monitor.filter(since__lt=OuterRef("since")))
+            | ~Exists(of_its_monitor.exclude(pk=OuterRef("pk"))),
+            until__lt=start,
+        )
+    )
+    delete_at_once(FoldedHour.objects.filter(hour__lt=start))
     delete_at_once(IncidentSummary.objects.filter(resolved_at__lt=start))
     delete_at_once(PurgedMonitor.objects.filter(deleted_at__lt=start))
     target_history.forget(oldest_kept)

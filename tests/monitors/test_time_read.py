@@ -12,7 +12,7 @@ from hypothesis import given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
-from monitors import daily, estimates, reliability, retention, uptime
+from monitors import daily, estimates, folding, reliability, retention, uptime
 from monitors.models import CheckDay, Monitor, MonitorTeamPeriod
 from monitors.uptime import NO_TIME, Time
 from tests.monitors.test_timeline import (
@@ -140,8 +140,11 @@ def test_any_history_reads_the_same_from_checks_hours_and_days(seed, kept_days):
             retention.roll_up(run_at)
             retention.prune(run_at)
             check()
+            folding.fold()
+            check()
         retention.roll_up(at)
         estimates.fill()
+        folding.fold()
         daily.roll_up_days(at)
         check()
     stored_days = CheckDay.objects.filter(monitor_id=monitor.pk)
