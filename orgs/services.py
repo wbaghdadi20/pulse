@@ -23,7 +23,7 @@ from core.db import (
     time_out_lock_waits,
     violated_constraint,
 )
-from monitors import status_page
+from monitors import intervals, status_page
 from notifications import deliveries
 
 from . import lookup, members, operator_log, policy, schemas, slugs, template
@@ -208,7 +208,8 @@ def restore_organization(
     """The deleted organization back as it was, by its owner, before `purge_after`
     on the database's clock. Anyone else, and a slug that is unknown, active or past
     its grace period, gets the same 404. Every delivery still waiting ends skipped:
-    nothing made before or during the deletion is sent after it (docs/adr/0061)."""
+    nothing made before or during the deletion is sent after it (docs/adr/0061). The
+    time it was deleted is a gap in its monitors' interval history."""
     if slugs.problem(slug) is not None:
         raise OrganizationGone
     with in_public():
@@ -225,6 +226,7 @@ def restore_organization(
         caller = None if org is None else _restorer(org, user, factor)
         if org is None or caller is None:
             raise OrganizationGone
+        assert org.deleted_at is not None  # restorable() leaves out the others
         actor = policy.Actor.of(caller, factor)
         policy.require(actor, policy.Action.DELETE_ORGANIZATION)
         if not recent_password:
@@ -235,9 +237,11 @@ def restore_organization(
             "purge_after": org.purge_after,
             "delete_reason": org.delete_reason,
         }
+        stopped = org.deleted_at
         org.deleted_at = org.purge_after = org.deleted_by_id = org.delete_reason = None
         org.save(update_fields=DELETION)
         with in_schema(org.schema_name):
+            intervals.resume(stopped, database_clock())
             skipped = deliveries.skip_left_by_deletion()
             audit.record(
                 actor,
