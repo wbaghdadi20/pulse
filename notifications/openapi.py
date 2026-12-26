@@ -25,6 +25,8 @@ from .serializers import (
     DestinationSerializer,
     NewDestinationSerializer,
     OpenIncidentsSerializer,
+    RotatedSerializer,
+    RotateSerializer,
 )
 
 TAGS = ["destinations"]
@@ -73,6 +75,10 @@ OPEN_INCIDENTS_TEXT = (
     "`open_incidents`: the destination was told of incidents that have not ended, "
     "and the change would send their end elsewhere or nowhere; `count` says how "
     "many. Send the request again with `?confirm=true` to go ahead."
+)
+CREDENTIALS_UNREADABLE = (
+    "Destination 6 was sealed with a key Pulse no longer has, so its URL and its "
+    "secret cannot be changed. Delete it and create it again."
 )
 BAD_CONFIRM = {"confirm": ["Must be a valid boolean."]}
 BAD_AFTER = {"after": ["Must be the id of the last row seen, or 0 to start."]}
@@ -335,10 +341,7 @@ destinations_update = extend_schema(
             f"and create it again. {OPEN_INCIDENTS_TEXT}",
             openapi.examples(
                 name_taken={"detail": 'A destination named "On-call" exists.'},
-                credentials_unreadable={
-                    "detail": "Destination 6 was sealed with a key Pulse no longer "
-                    "has, so its URL cannot be changed. Delete it and create it again."
-                },
+                credentials_unreadable={"detail": CREDENTIALS_UNREADABLE},
                 open_incidents=OPEN_INCIDENTS,
             ),
         ),
@@ -387,6 +390,65 @@ destinations_destroy = extend_schema(
         **openapi.TENANT_TOKEN_ERRORS,
         404: NOT_FOUND,
     },
+)
+
+destinations_rotate = extend_schema(
+    operation_id="destinations_rotate",
+    summary="Replace a webhook's signing secret",
+    description=(
+        "`planned`: for 24 hours each request carries two signatures, the new "
+        "secret's and the old one's, so the receiver installs the new one without "
+        "refusing an alert. `immediate`, for a leaked secret: the old one is "
+        "destroyed and stops signing at once, except for a request already being "
+        "sent; alerts the receiver refuses with 401, 403 or 404 until it has the "
+        "new one are retried like any other temporary failure, then `failed`, and "
+        "can be sent again by hand. Pulse only stops signing with the old secret: "
+        "remove it from the receiver too. Rotating again destroys a previous secret "
+        "still signing: at most two exist. A Slack URL is replaced by changing "
+        "`url`. Needs a recent password. Order of answers: 403 `reauth_required`, "
+        f"then 404, then 400, then 409. {FOR_OWNER_AND_ADMINS}"
+    ),
+    tags=TAGS,
+    parameters=[NO_STORE, *TENANT_PARAMETERS, ID],
+    request=RotateSerializer,
+    responses={
+        200: RotatedSerializer,
+        400: openapi.field_errors(
+            "`mode` is missing or unknown, or the destination is not a webhook.",
+            bad_mode={"mode": ['"forced" is not a valid choice.']},
+            no_secret={
+                "type": [
+                    "A Slack or email destination has no secret to rotate; change "
+                    "its URL instead."
+                ]
+            },
+        ),
+        403: ROLE_KEY_OR_REAUTH,
+        409: openapi.error(
+            "No configured key opens the webhook's sealed URL: delete it and create "
+            "it again.",
+            credentials_unreadable=CREDENTIALS_UNREADABLE,
+        ),
+        **openapi.TENANT_TOKEN_ERRORS,
+        404: NOT_FOUND,
+    },
+    examples=[
+        OpenApiExample("Planned", request_only=True, value={"mode": "planned"}),
+        OpenApiExample("After a leak", request_only=True, value={"mode": "immediate"}),
+        OpenApiExample(
+            "Planned",
+            response_only=True,
+            value={
+                "secret": "whsec_" + "x" * 43,
+                "previous_valid_until": "2026-12-27T09:00:00Z",
+            },
+        ),
+        OpenApiExample(
+            "After a leak",
+            response_only=True,
+            value={"secret": "whsec_" + "x" * 43, "previous_valid_until": None},
+        ),
+    ],
 )
 
 destinations_restore = extend_schema(

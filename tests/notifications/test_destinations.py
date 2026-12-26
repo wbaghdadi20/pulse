@@ -754,7 +754,8 @@ def test_a_new_url_for_a_webhook_no_key_opens_is_a_409_and_changes_nothing(
     assert response.status_code == 409
     assert response.json() == {
         "detail": f"Destination {made['id']} was sealed with a key Pulse no longer "
-        "has, so its URL cannot be changed. Delete it and create it again."
+        "has, so its URL and its secret cannot be changed. Delete it and create it "
+        "again."
     }
     after = Destination.objects.get(pk=made["id"])
     assert after.credentials_ciphertext == before.credentials_ciphertext

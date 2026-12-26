@@ -474,6 +474,14 @@ ORGANIZATION_USES = [
         path=lambda rows: {"pk": rows.deleted_destination},
     ),
     OrganizationUse(
+        "destination-rotate",
+        "post",
+        frozenset({C.MANAGE_DESTINATIONS}),
+        200,
+        {"mode": "planned"},
+        path=lambda rows: {"pk": rows.destination},
+    ),
+    OrganizationUse(
         "destination-ping",
         "post",
         frozenset({C.MANAGE_DESTINATIONS}),

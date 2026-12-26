@@ -437,7 +437,8 @@ destination's secret (`notifications/signing.py`).
   `PULSE_DELIVERY_TIMEOUT_S` (5), 65 s with the longest (30). One exception: when the
   destination's type cannot be read as the message is queued, the message carries a
   mail's limit, 135 s at most, still well inside 300 s.
-- **The header is a list**: a second `v1=` value can follow when secrets rotate.
+- **The header is a list**: a second `v1=` value follows during a planned rotation
+  ([ADR 0068](0068-secret-rotation.md)).
 
 **Why 300 s and 7 days.** Both are advice to receivers; Pulse enforces neither.
 
@@ -491,7 +492,7 @@ there, and only there, the catcher also takes a body-only signature
 
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
   next release.
-- Two signatures while a secret rotates; routes; the fallback; purging deliveries.
+- Routes; the fallback; purging deliveries.
   Ping, the delivery log and manual retry are ADR 0063's.
 
 ## Consequences

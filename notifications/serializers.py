@@ -5,7 +5,7 @@ from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from . import log, ping
+from . import log, ping, services
 from .models import (
     ENDED,
     NAME_MAX_LENGTH,
@@ -108,6 +108,25 @@ _HELP = {
     "status_reason": "Why Pulse made it inactive, when it did; blank otherwise.",
     "secret_created_at": "When its signing secret was made; null unless a webhook.",
 }
+
+
+class RotateSerializer(serializers.Serializer[Any]):
+    mode = serializers.ChoiceField(
+        choices=[mode.value for mode in services.RotationMode],
+        help_text="`planned`: requests carry a signature with each secret for 24 "
+        "hours. `immediate`, after a leak: the old secret stops signing at once.",
+    )
+
+
+class RotatedSerializer(serializers.Serializer[services.Rotated]):
+    secret = serializers.CharField(
+        help_text="The new signing secret, in this answer only."
+    )
+    previous_valid_until = serializers.DateTimeField(
+        allow_null=True,
+        help_text="Until when requests are signed with the old secret too; null "
+        "after an immediate rotation.",
+    )
 
 
 class DestinationPingSerializer(serializers.Serializer[Destination]):

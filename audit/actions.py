@@ -36,6 +36,7 @@ class Action(StrEnum):
     API_KEY_REVOKED = "api_key.revoked"
     DESTINATION_CREATED = "destination.created"
     DESTINATION_UPDATED = "destination.updated"
+    DESTINATION_ROTATED = "destination.rotated"
     DESTINATION_DELETED = "destination.deleted"
     DESTINATION_RESTORED = "destination.restored"
     DESTINATION_PURGED = "destination.purged"

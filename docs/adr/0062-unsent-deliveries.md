@@ -152,7 +152,8 @@ ends those, and one left waiting is never queued again.
 | Every overdue `pending` row | the simplest query | a delivery waiting behind one in retry would be queued every minute for up to the retry window, each message a claim and a `delivery_waits_for_order` line |
 | **Heads only, plus lost leases** (chosen) | nothing is queued that the claim would refuse for its order; when the head ends, its followers are queued, and if that publish is lost the follower is a head at the next sweep | a NOT EXISTS per row, served by `ix_delivery_destination_order`; 1.2 ms on 10,000 deliveries, index scans only |
 
-**D2. The sweep queues; the claim decides.** The sweep writes no row.
+**D2. The sweep queues; the claim decides.** The sweep writes no delivery.
+(It also erases webhook secrets whose overlap ended, ADR 0068, amended 2026-12-26.)
 
 | Option | Gives | Costs |
 |---|---|---|

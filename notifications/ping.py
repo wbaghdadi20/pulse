@@ -128,7 +128,10 @@ def run_ping(org: Organization, destination_id: int, ping_id: uuid.UUID) -> None
     started = time.perf_counter()
     outcome = _sent(org, destination, ping_id)
     duration_ms = round((time.perf_counter() - started) * 1000)
-    written(destination_id, outcome, duration_ms)
+    current = written(destination_id, outcome, duration_ms)
+    deliveries.log_if_signed_with_destroyed(
+        destination, current, {"ping_id": str(ping_id)}
+    )
     log.info(
         "destination_ping: destination %s %s",
         destination_id,
@@ -175,11 +178,11 @@ def _sent(org: Organization, destination: Destination, ping_id: uuid.UUID) -> Ou
         return deliveries.SEND_FAILED
 
 
-def written(destination_id: int, outcome: Outcome, duration_ms: int) -> None:
+def written(destination_id: int, outcome: Outcome, duration_ms: int) -> Destination:
     """The ping's result and the health it shows, under the destination's lock, at
-    the database's time once the lock is held."""
+    the database's time once the lock is held. The row as it was under the lock."""
     with transaction.atomic():
-        deliveries.destination_for_update(destination_id)
+        current = deliveries.destination_for_update(destination_id)
         now = database_clock()
         Destination.objects.filter(pk=destination_id).update(
             last_ping_at=now,
@@ -188,6 +191,7 @@ def written(destination_id: int, outcome: Outcome, duration_ms: int) -> None:
             last_ping_error=error_code(outcome),
         )
         deliveries.observed(destination_id, outcome, now)
+    return current
 
 
 def error_code(outcome: Outcome) -> str:

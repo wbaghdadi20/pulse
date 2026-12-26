@@ -127,7 +127,8 @@ destinations_](../README.md#alert-destinations)), and 60 deliveries sent again b
 ## The secrets key
 
 `PULSE_SECRETS_KEY` seals every secret Pulse keeps in the database: the
-destinations' webhook URLs, webhook secrets and Slack URLs, and every account's
+destinations' webhook URLs, webhook secrets (a replaced one too, while it still
+signs) and Slack URLs, and every account's
 second-factor (TOTP) secret ([ADR 0046](adr/0046-destinations.md),
 [ADR 0056](adr/0056-mfa.md)). Each installation makes its own, once,
 on the host, with the host's own Python (no stack or package needed):
@@ -170,7 +171,7 @@ checkout:
    gets a `secrets.reencrypted` entry in the operator log, with your name and
    its count, written with the batch. Safe to run
    again. A secret no key opens is named in an ERROR line of its output, with its
-   organization and id, and the command fails.
+   organization, id and column, and the command fails.
    Undo: in `.env`, swap the values of `PULSE_SECRETS_KEY` and
    `PULSE_SECRETS_KEY_PREVIOUS`, then `make up`, then
    `make reencrypt-secrets OPERATOR=<your name>`.
@@ -183,8 +184,8 @@ before the change (kept `PULSE_BACKUP_KEEP_DAYS` days, and any copy made of it)
 still opens with the leaked key. So when the key leaked together with a dump, the
 database or the host, treat every webhook URL, webhook secret and Slack URL as
 known: replace each at its source (a new Slack incoming webhook; for a webhook, a
-new signing secret, which until secrets can be rotated means deleting the
-destination and creating it again, and a new URL when its token is in the URL),
+new signing secret by an `immediate` rotation ([README, _Alert
+destinations_](../README.md#alert-destinations)), and a new URL when its token is in the URL),
 then change the key as above. Treat every second-factor secret as known too: the
 factor then stands only on the password, so ask every person with one to move it
 to a new secret ([README, _API_, _A second factor_](../README.md#api), "A new phone", with the same app).

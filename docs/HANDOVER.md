@@ -156,7 +156,6 @@ until it is built.
 | Plan | Issue | Title |
 | --- | --- | --- |
 | 35 | BGERP-12308 | Signed time and payload version |
-| 37 | BGERP-12310 | Secret rotation, planned and immediate |
 | 39 | BGERP-12318 | Metrics |
 | 41 | BGERP-13084 | Fair checking between organizations |
 | 42 | BGERP-12317 | Keep answering without Redis |

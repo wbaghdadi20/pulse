@@ -24,14 +24,23 @@ class TypeCannotChange(InvalidInputError):
 
 class CredentialsUnreadable(ConflictError):
     """No configured key opens a webhook's sealed credentials, so its secret cannot
-    be kept through a new URL."""
+    be kept through a new URL, nor its URL through a new secret."""
 
     def __init__(self, pk: int) -> None:
         super().__init__(
             f"Destination {pk} was sealed with a key Pulse no longer has, so its URL "
-            "cannot be changed. Delete it and create it again."
+            "and its secret cannot be changed. Delete it and create it again."
         )
         self.pk = pk
+
+
+class NoSecretToRotate(InvalidInputError):
+    def __init__(self) -> None:
+        super().__init__(
+            "A Slack or email destination has no secret to rotate; change its URL "
+            "instead.",
+            "type",
+        )
 
 
 class OpenIncidents(ConflictError):

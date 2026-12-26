@@ -70,8 +70,8 @@ only to those who manage destinations.
 
 ### How a model declares an encrypted column
 
-1. **A declaration on the model**, `ENCRYPTED: ClassVar[EncryptedColumns]`, naming
-   its ciphertext and key id columns (chosen): the column and its declaration sit
+1. **A declaration on the model**, `ENCRYPTED`, a tuple of `EncryptedColumns`, each
+   naming a ciphertext and its key id column (chosen; one pair until ADR 0068): the column and its declaration sit
    together; `core.encryption.encrypted_models()` finds every model that declares
    one, shared or tenant, and the two commands below cover it unchanged. A test
    fails when a model has a `*_ciphertext` binary column without the declaration.
@@ -245,8 +245,8 @@ rows are listed or found.
   and `judged_request`), never through a client of its own, so every alert is
   judged at send time against the destination allow list, follows no redirect and
   ignores proxy settings, as checks do.
-- Rotating a webhook's secret; the personal and monitor layers; caps per
-  organization. Each has its ticket. Purging rows past `purge_after`: built,
+- The personal and monitor layers; caps per organization. Each has its ticket.
+  Rotating a webhook's secret: built, [ADR 0068](0068-secret-rotation.md). Purging rows past `purge_after`: built,
   [ADR 0059](0059-purge.md) (amended 2026-12-15).
 
 ## Consequences

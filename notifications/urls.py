@@ -12,6 +12,7 @@ from .views import (
     DestinationListView,
     DestinationPingView,
     DestinationRestoreView,
+    DestinationRotateView,
 )
 
 urlpatterns = [
@@ -35,6 +36,11 @@ urlpatterns = [
         "destinations/<int:pk>/restore/",
         DestinationRestoreView.as_view(),
         name="destination-restore",
+    ),
+    path(
+        "destinations/<int:pk>/rotate/",
+        DestinationRotateView.as_view(),
+        name="destination-rotate",
     ),
     path("deliveries/", DeliveryListView.as_view(), name="delivery-list"),
     path("deliveries/<int:pk>/", DeliveryDetailView.as_view(), name="delivery-detail"),

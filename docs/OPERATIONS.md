@@ -669,7 +669,7 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 | `invite.created`, `invite.revoked`, `invite.resent`, `member.joined` | an invite made, revoked (by a person, or by Pulse when a demotion or a transfer revokes it), mailed again with a new token, used; the operator's owner invitation made or resent (by `system`) |
 | `member.promoted`, `member.demoted`, `organization.ownership_transferred` | roles and the transfer of ownership |
 | `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
-| `destination.created`, `destination.updated`, `destination.deleted`, `destination.restored`, `destination.purged` | a destination made, changed, deleted, restored, or emptied or removed by the purge (by `system`); never its URL or secret |
+| `destination.created`, `destination.updated`, `destination.deleted`, `destination.restored`, `destination.rotated`, `destination.purged` | a destination made, changed, deleted, restored, its webhook secret replaced (the mode, and until when the old one signs), or emptied or removed by the purge (by `system`); never its URL or secret |
 | `delivery.retried` | a failed or expired delivery sent again by hand |
 | `organization.deleted`, `organization.restored` | the owner deleted the organization, or restored it before its `purge_after` |
 | `organization.created` | a signup, or the operator creating it (by `system`), in the new organization's log |
