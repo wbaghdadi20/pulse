@@ -17,6 +17,7 @@ from teams.models import Team, TeamMember, TeamRole
 from tests.conftest import (
     client_for,
     create_team,
+    delete_with_events,
     membership_of,
     owner_problems,
     team_member_problems,
@@ -71,7 +72,7 @@ def at_once(committed) -> Iterator[People]:
         Membership.objects.filter(user__in=users.values()).delete()
         Membership.objects.filter(organization=committed, user=None).delete()
         for user in User.objects.filter(email__in=EMAILS.values()):
-            user.delete()
+            delete_with_events(user)
 
 
 def add(client: APIClient, team: Team, email: str, role: str = "member"):
@@ -118,7 +119,7 @@ def test_a_member_removed_while_being_added_is_a_400(at_once):
 
     def remove_from_the_organization() -> None:
         members.lock_organization(Organization.objects.get(slug="acme").pk)
-        User.objects.filter(email=EMAILS["dan"]).delete()
+        delete_with_events(User.objects.filter(email=EMAILS["dan"]))
 
     answer = while_the_first_holds(
         remove_from_the_organization,

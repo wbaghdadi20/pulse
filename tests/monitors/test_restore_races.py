@@ -14,7 +14,13 @@ from orgs.models import Membership
 from orgs.policy import Actor, SecondFactor
 from teams import services as teams
 from teams.models import Team, TeamRole
-from tests.conftest import MONITOR_PAYLOAD, client_for, create_team, membership_of
+from tests.conftest import (
+    MONITOR_PAYLOAD,
+    client_for,
+    create_team,
+    delete_with_events,
+    membership_of,
+)
 from tests.monitors.test_soft_delete_races import Scene, scene  # noqa: F401
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -86,7 +92,7 @@ def in_team(scene) -> Iterator[tuple[Scene, Team, Membership]]:  # noqa: F811
         yield scene, team, lead
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 def test_a_restore_first_keeps_the_team_from_being_deleted(in_team):

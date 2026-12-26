@@ -20,6 +20,7 @@ from tests.conftest import (
     client_with_key,
     create_api_key,
     create_monitor,
+    delete_with_events,
     owner_problems,
 )
 from tests.notifications.conftest import notify, webhook
@@ -186,7 +187,7 @@ def test_an_owner_whose_account_went_meanwhile_is_refused(acme, alice, monkeypat
 
     def account_gone(*args, **kwargs):
         fresh = require_again(*args, **kwargs)
-        User.objects.filter(pk=alice.user_id).delete()
+        delete_with_events(User.objects.filter(pk=alice.user_id))
         return fresh
 
     monkeypatch.setattr(members, "require_again", account_gone)

@@ -24,6 +24,7 @@ from tests.conftest import (
     contact_problems,
     create_destination,
     create_monitor,
+    delete_with_events,
     membership_of,
 )
 from tests.teams.test_team_delete_race import while_the_first_holds
@@ -60,7 +61,7 @@ def scene(committed, published) -> Iterator[Scene]:
         assert contact_problems() == []
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 def delivery_of(alert: Alert) -> Delivery:

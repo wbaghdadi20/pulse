@@ -16,6 +16,7 @@ from tests.conftest import (
     client_for,
     create_monitor,
     default_owner,
+    delete_with_events,
 )
 
 MIGRATION = "0013_monitor_timeout_below_interval"
@@ -177,7 +178,7 @@ def test_the_second_of_two_patches_is_judged_by_what_the_first_stored(
         assert stored_pair(monitor) == after
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 @pytest.mark.parametrize(
@@ -219,7 +220,7 @@ def test_two_patches_cannot_leave_a_threshold_at_or_above_the_timeout(
         }
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 # --- the monitors that were there before ---------------------------------------

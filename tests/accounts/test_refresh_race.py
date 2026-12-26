@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 from accounts import services
 from accounts.errors import InvalidRefreshToken
 from accounts.models import AccountEvent, Session, User
-from tests.conftest import on_test_database
+from tests.conftest import delete_with_events, on_test_database
 
 EMAIL = "racer@example.com"
 
@@ -26,11 +26,11 @@ def racer(django_db_setup, django_db_blocker) -> Iterator[User]:
     short) and after."""
     with django_db_blocker.unblock():
         assert on_test_database(), connection.settings_dict["NAME"]
-        User.objects.filter(email=EMAIL).delete()
+        delete_with_events(User.objects.filter(email=EMAIL))
         try:
             yield User.objects.create_user(EMAIL)
         finally:
-            User.objects.filter(email=EMAIL).delete()
+            delete_with_events(User.objects.filter(email=EMAIL))
 
 
 def in_thread(work: Callable[[], Any], outcomes: list[str]) -> threading.Thread:

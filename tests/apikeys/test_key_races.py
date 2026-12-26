@@ -19,6 +19,7 @@ from tests.conftest import (
     client_with_key,
     create_api_key,
     create_team,
+    delete_with_events,
     membership_of,
 )
 from tests.teams.test_team_delete_race import while_the_first_holds
@@ -50,7 +51,7 @@ def at_once(committed) -> Iterator[TwoSessions]:
         ApiKey.objects.all().delete()
         Team.objects.all().delete()
         Membership.objects.filter(user=owner).delete()
-        owner.delete()
+        delete_with_events(owner)
 
 
 def make(client: Any, team: Team | None = None) -> Any:

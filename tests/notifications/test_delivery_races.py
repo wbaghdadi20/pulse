@@ -25,7 +25,12 @@ from notifications.models import (
 from notifications.strategies import Outcome
 from orgs.models import Membership, Organization
 from orgs.policy import Actor, SecondFactor
-from tests.conftest import client_for, create_destination, membership_of
+from tests.conftest import (
+    client_for,
+    create_destination,
+    delete_with_events,
+    membership_of,
+)
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -52,7 +57,7 @@ def actor(committed) -> Iterator[Actor]:
         )
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 def pending(destination, key: str = "report:1") -> Delivery:

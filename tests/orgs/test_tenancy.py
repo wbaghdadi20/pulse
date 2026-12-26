@@ -37,6 +37,7 @@ from tests.conftest import (
     client_for,
     create_monitor,
     default_owner,
+    delete_with_events,
     mark_deleted,
     mark_restored,
     membership_of,
@@ -184,7 +185,7 @@ def test_a_membership_whose_account_is_gone_lets_nobody_in(alice):
     """The token's user must be the membership's: SET_NULL leaves no way in."""
     client = client_of(alice, "acme")
     assert alice.user
-    alice.user.delete()
+    delete_with_events(alice.user)
 
     assert client.get("/t/acme/monitors/").status_code == 401
     alice.refresh_from_db()

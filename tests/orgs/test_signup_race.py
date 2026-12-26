@@ -14,7 +14,7 @@ from accounts.models import User
 from orgs.errors import SlugTaken
 from orgs.models import OperatorEvent, Organization
 from tests.accounts.test_signup_organization import SIGNUP
-from tests.conftest import on_test_database
+from tests.conftest import delete_with_events, on_test_database
 
 pytestmark = pytest.mark.usefixtures("open_signup")
 
@@ -34,8 +34,8 @@ def clean_up() -> None:
                 .as_string()
             )
     Organization.objects.filter(slug__in=SLUGS).delete()  # rows only: no schema left
-    OperatorEvent.objects.filter(organization_slug__in=SLUGS).delete()
-    User.objects.filter(email__in=[SIGNUP["email"], *EMAILS]).delete()
+    delete_with_events(OperatorEvent.objects.filter(organization_slug__in=SLUGS))
+    delete_with_events(User.objects.filter(email__in=[SIGNUP["email"], *EMAILS]))
 
 
 @pytest.fixture

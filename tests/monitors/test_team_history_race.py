@@ -13,7 +13,13 @@ from accounts.models import User
 from monitors.models import Monitor, MonitorTeamPeriod
 from orgs.models import Membership
 from teams.models import Team
-from tests.conftest import client_for, create_monitor, create_team, membership_of
+from tests.conftest import (
+    client_for,
+    create_monitor,
+    create_team,
+    delete_with_events,
+    membership_of,
+)
 from tests.teams.test_team_delete_race import while_the_first_holds
 
 
@@ -26,7 +32,7 @@ def two_admins(committed) -> Iterator[tuple[APIClient, APIClient]]:
         yield client_for(user), client_for(user)
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 def periods(monitor: Monitor) -> list[MonitorTeamPeriod]:

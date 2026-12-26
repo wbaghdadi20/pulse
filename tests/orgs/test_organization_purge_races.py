@@ -31,6 +31,7 @@ from orgs.tenancy import in_public
 from tests.conftest import (
     TenantClient,
     create_monitor,
+    delete_with_events,
     mark_deleted,
     mark_past_grace,
     mark_purged,
@@ -68,9 +69,9 @@ def clean_up(made: set[int]) -> None:
                 [org.schema_name],
             )
     Membership.objects.filter(organization_id__in=made).delete()
-    OperatorEvent.objects.filter(organization_id__in=made).delete()
+    delete_with_events(OperatorEvent.objects.filter(organization_id__in=made))
     Organization.objects.filter(pk__in=made)._raw_delete(connection.alias)
-    User.objects.filter(email__in=EMAILS).delete()
+    delete_with_events(User.objects.filter(email__in=EMAILS))
     middleware.forget_for_tests(keep={"acme", "globex"})
 
 

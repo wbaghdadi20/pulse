@@ -13,6 +13,7 @@ from core import encryption
 from notifications import secrets as destination_secrets
 from notifications.models import Destination
 from orgs.models import OperatorEvent
+from tests.conftest import delete_with_events
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
 
 KEY_A = Fernet.generate_key().decode()
@@ -58,4 +59,4 @@ def test_reencrypt_never_writes_back_an_old_url(committed, settings):
             "url": "https://new.example/y"
         }
     finally:
-        OperatorEvent.objects.filter(action="secrets.reencrypted").delete()
+        delete_with_events(OperatorEvent.objects.filter(action="secrets.reencrypted"))

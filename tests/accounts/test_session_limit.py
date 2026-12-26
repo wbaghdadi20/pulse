@@ -18,7 +18,7 @@ from rest_framework.test import APIClient
 from accounts import services
 from accounts.errors import InvalidRefreshToken
 from accounts.models import AccountEvent, Session, User
-from tests.conftest import on_test_database, session_id_of
+from tests.conftest import delete_with_events, on_test_database, session_id_of
 
 PASSWORD = "correct horse battery"
 
@@ -292,7 +292,7 @@ def crowd(django_db_setup, django_db_blocker) -> Iterator[User]:
         try:
             yield user
         finally:
-            User.objects.filter(pk=user.pk).delete()
+            delete_with_events(User.objects.filter(pk=user.pk))
 
 
 def in_thread(work: Callable[[], Any], problems: list[str]) -> threading.Thread:

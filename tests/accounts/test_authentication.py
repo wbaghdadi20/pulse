@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from tests.conftest import TenantClient, client_for, token_for
+from tests.conftest import TenantClient, client_for, delete_with_events, token_for
 
 pytestmark = pytest.mark.django_db
 
@@ -118,7 +118,7 @@ def test_an_expired_token_is_rejected(user, settings):
 
 def test_the_token_of_a_deleted_account_is_rejected(user):
     client = client_for(user)
-    User.objects.filter(pk=user.pk).delete()
+    delete_with_events(User.objects.filter(pk=user.pk))
 
     assert client.get("/monitors/").status_code == 401
 

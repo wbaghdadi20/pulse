@@ -2442,6 +2442,9 @@ DROP SCHEMA {ident(schema)} CASCADE;
 DELETE FROM public.schema_releases WHERE schema_name = {literal(schema)};
 DELETE FROM public.memberships WHERE id IN ({ids("memberships")});
 DELETE FROM public.organizations WHERE id IN ({ids("organizations")});
+-- An account's events go with it: their append-only trigger (docs/adr/0044) lets a
+-- DELETE through only in a transaction that set this.
+SET LOCAL pulse.audit_retention = 'on';
 DELETE FROM public.users u WHERE id IN ({ids("users")})
     AND NOT EXISTS (SELECT FROM public.memberships m WHERE m.user_id = u.id);
 """,

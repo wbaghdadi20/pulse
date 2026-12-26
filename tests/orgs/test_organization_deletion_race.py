@@ -16,7 +16,12 @@ from orgs import members, services
 from orgs.errors import OrganizationGone, RoleNotAllowed
 from orgs.models import Membership, OperatorEvent, Organization
 from orgs.policy import SecondFactor
-from tests.conftest import mark_deleted, mark_restored, owner_problems
+from tests.conftest import (
+    delete_with_events,
+    mark_deleted,
+    mark_restored,
+    owner_problems,
+)
 from tests.teams.test_team_delete_race import while_the_first_holds
 
 EMAILS = ["race-owner@example.com", "race-admin@example.com"]
@@ -31,11 +36,13 @@ class People:
 
 def clean_up(org: Organization) -> None:
     mark_restored(org)
-    OperatorEvent.objects.filter(organization_id=org.pk).exclude(
-        action="organization.created"
-    ).delete()
+    delete_with_events(
+        OperatorEvent.objects.filter(organization_id=org.pk).exclude(
+            action="organization.created"
+        )
+    )
     Membership.objects.filter(user__email__in=EMAILS).delete()
-    User.objects.filter(email__in=EMAILS).delete()
+    delete_with_events(User.objects.filter(email__in=EMAILS))
 
 
 @pytest.fixture
