@@ -3,7 +3,6 @@ per type, so the services and the delivery machine never ask which type they hol
 Why strategies, and what is shown: docs/adr/0046; what each sends and which answers
 are final: docs/adr/0054."""
 
-import hmac
 import json
 import math
 import re
@@ -27,7 +26,7 @@ from core.models import MailKind
 from core.shown_urls import shown_url
 from orgs.models import Organization
 
-from . import secrets
+from . import secrets, signing
 from .messages import Message
 from .models import AttemptOutcome, Destination, Reason
 
@@ -37,7 +36,6 @@ INVALID_URL = "Enter a valid URL."
 INVALID_ADDRESS = "Enter a valid email address."
 
 
-SIGNATURE_HEADER = "X-Pulse-Signature"
 # Of the webhook's body: a change that breaks a receiver takes the next number.
 BODY_VERSION = 1
 # The webhook answers that retrying cannot change; every other one is retried.
@@ -102,6 +100,7 @@ class DeliveryRef:
     event: str  # the notification's kind
     occurred_at: datetime
     attempt: int  # its number, from 1
+    now: datetime  # the attempt's time, on the database's clock
     # The delivery of the same ordering key to this destination that came first.
     thread_of: uuid.UUID | None
     # Whose it is: mail is counted against its limits.
@@ -191,11 +190,10 @@ class Webhook:
     ) -> Outcome:
         assert credentials is not None
         body = webhook_body(message, delivery)
-        signature = hmac.new(credentials["secret"].encode(), body, "sha256").hexdigest()
         headers = {
             "Content-Type": "application/json",
             "webhook-id": str(delivery.delivery_id),
-            SIGNATURE_HEADER: signature,
+            **signing.headers(credentials["secret"], body, delivery.now),
         }
         return post(credentials["url"], headers, body, timeout, webhook_answer)
 

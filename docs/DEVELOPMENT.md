@@ -187,7 +187,9 @@ reports `connection_refused` or `dns`, depending on whether Docker still resolve
 one inbox per webhook destination: `PUT /inboxes/<name>` with
 `{"secrets": ["<the destination's whsec_ secret>"]}` registers one, and the
 destination's URL is `http://catcher:8000/hooks/<name>`. A delivery signed with
-another secret is answered 401, one to an unknown inbox 404, and a `webhook-id`
+another secret is answered 401 `bad signature`, one whose signed time is more than
+`CATCHER_REPLAY_WINDOW_S` (300, in `.env`) seconds from the catcher's clock 401
+`stale timestamp`, one to an unknown inbox 404, and one whose `delivery_id` is
 already stored 200 `{"stored": false, "duplicate": true}`.
 `POST /inboxes/<name>/answer` with `{"status": 503}` makes the inbox answer that
 after verifying, to watch retries; `{"status": 200}` puts it back. Inboxes and
