@@ -47,6 +47,9 @@ MAX_JWT_TTL_SECONDS = 86_400
 # HS256 needs a key at least as long as its 256-bit output (RFC 7518, section 3.2).
 MIN_JWT_SECRET_LENGTH = 32
 MIN_METRICS_TOKEN_LENGTH = 32
+# Each API process holds a Postgres connection while it answers: half of Postgres'
+# default of 100, the rest for the workers and a second api container.
+MAX_WEB_CONCURRENCY = 50
 # 100 requests a second from one client is no longer a limit.
 MAX_RATE_LIMIT_PER_MINUTE = 6000
 # One password guess a second: above that the limit has stopped slowing guessing down.
@@ -211,6 +214,14 @@ def check_bounded_settings(
         id="pulse.E016",
         hint="Set it in .env. Well-formed API keys that are no usable key, a minute "
         "from one address; over it, its keys wait for the next minute.",
+    )
+    errors += _in_range(
+        "WEB_CONCURRENCY",
+        1,
+        MAX_WEB_CONCURRENCY,
+        id="pulse.E046",
+        hint="Set it in .env. The API's processes; each needs about 200 MiB of "
+        "PULSE_API_MEMORY.",
     )
     errors += _in_range(
         "PULSE_NUM_PROXIES",

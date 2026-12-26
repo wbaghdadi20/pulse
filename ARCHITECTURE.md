@@ -1681,6 +1681,8 @@ sequenceDiagram
     Note over V,S: no such id: MonitorNotFound, mapped to 404
     V->>S: check_monitor_now(caller, monitor)
     S->>S: require(caller, CHECK_MONITOR, its team): 403 otherwise
+    S->>DB: pg_try_advisory_lock: the organization's place, then one of WEB_CONCURRENCY - 1
+    Note over S,DB: none free: 429, limit checks_now_at_once
     S->>P: probe(monitor)
     P->>P: outbound.judged_request: ssrf.safe_address resolves the host once, judges every address
     alt an address is internal and the host is not allow-listed
@@ -1692,6 +1694,7 @@ sequenceDiagram
     P-->>S: an Observation, never an exception
     S->>J: judge(observation, monitor, its threshold)
     J-->>S: up, degraded or down, and the cause
+    S->>DB: pg_advisory_unlock, both
     Note over S: one log line, check_now. Nothing is written
     S->>DB: SELECT the monitor again, then its open incidents
     Note over S,DB: deleted meanwhile: 404
@@ -2777,7 +2780,7 @@ table after them lists every record.
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis; amended: "check now" stays outside the lock, and records nothing |
 | [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes; amended: a window that ends by itself shows `maintenance` up to one TTL longer |
-| [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037); amended: a body is read up to 1 MiB, decompressed |
+| [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037); amended: a body is read up to 1 MiB, decompressed; amended: one "check now" at a time in an organization, and one API process always left free |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin; amended: the token names a session |

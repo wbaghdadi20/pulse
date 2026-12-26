@@ -154,6 +154,9 @@ up; more for the smallest, whose work grows with the data):
 | backup (a 35 MB dump) | 34 MiB | 21 MiB | 128m |
 | proxy (Caddy) | not running | 53 MiB | 128m |
 
+The api needs more when both processes check a password at once: 447 MiB (measured 2026-12-26,
+[ADR 0010](0010-check-deadline.md)).
+
 The worker grew between the two samples; whether it levels off was not measured over hours, so its default is the
 one most likely to need raising (DEBUGGING.md, _A container was killed for its memory_). Together 2,048 MiB, 50% of a
 4 GB host, leaving the rest to Postgres (1.2 GiB at its peak in the same run) and the

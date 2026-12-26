@@ -699,7 +699,9 @@ monitors_check = extend_schema(
         "`open_incidents` and `next_check_at` say where the monitor stands. "
         "Always 200 once the monitor is found and your role allows it: a target "
         "that is down is a result, with `outcome` `down`, `ok` false and the reason "
-        "in `error_type`. Takes up to `timeout_s` seconds. No request body. "
+        "in `error_type`. Takes up to `timeout_s` seconds. One runs at a time in an "
+        "organization, and only a few in all of Pulse: with no place free, 429 with "
+        "`limit` `checks_now_at_once`, and nothing is called. No request body. "
         f"Who may: {TEAM_OR_ABOVE}"
     ),
     tags=["monitors"],
@@ -709,6 +711,14 @@ monitors_check = extend_schema(
         200: CheckResultSerializer,
         403: openapi.role_refused("Your role may not check this monitor now."),
         **MONITOR_ERRORS,
+        429: openapi.tenant_throttled(
+            "Or another check now is still running, in this organization or "
+            "elsewhere in Pulse: `limit` is `checks_now_at_once`.",
+            another_check_now_running={
+                "detail": "Request was throttled. Expected available in 5 seconds.",
+                "limit": "checks_now_at_once",
+            },
+        ),
     },
     examples=[
         OpenApiExample(

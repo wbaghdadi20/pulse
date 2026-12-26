@@ -70,7 +70,7 @@ class LimitThrottledSerializer(serializers.Serializer[Any]):
         "together; `invite_resends_per_hour`: the resends of one invite; "
         "`destination_pings_per_minute`, `destination_pings_per_hour`: the tests "
         "of one destination; `manual_retries_per_hour`: the deliveries sent again "
-        "by hand."
+        "by hand; `checks_now_at_once`: another check now is still running."
     )
 
 
