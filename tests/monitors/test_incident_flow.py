@@ -92,6 +92,16 @@ def test_an_opened_incident_says_why(monitor, fake_check):
     assert open_incidents(monitor).get().cause == "3 failed checks in a row"
 
 
+def test_the_recovery_alert_says_why_the_incident_opened(monitor, fake_check):
+    for ok in (False, False, False, True, True):
+        fake_check(ok=ok)
+        services.check_monitor(monitor)
+
+    notification = Alert.objects.get(kind=Alert.Kind.RESOLVED).notification
+    assert notification is not None
+    assert notification.payload["body"]["cause"] == "3 failed checks in a row"
+
+
 def test_incidents_are_per_monitor(monitor, fake_check):
     """An open incident on one monitor must not hide a new outage on another."""
     other = create_monitor(name="other")
