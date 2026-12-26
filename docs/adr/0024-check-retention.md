@@ -100,7 +100,9 @@ Measured on a copy of the load-test database: 4,666,100 checks of 500 monitors.
   rows; giving it back to the system takes `VACUUM FULL` or option 5.
 - There is no index on `checked_at` alone, so the hourly roll-up and delete
   each scan the raw table. That is a week of rows once an hour. A BRIN index
-  would fit, since rows arrive in time order, if that scan ever matters.
+  does not help for long: measured on 2026-12-26, the delete took 5 ms with a new
+  one, but after 8 simulated days of deleting and refilling Postgres read the whole
+  table again, because new checks fill the space the deleted ones left.
 - A single check older than a week cannot be looked at any more, only its
   hour's sums. A monitor not checked for a week shows no `latest_check`.
 - Incident detection reads the last N raw checks of a monitor, and resolving the

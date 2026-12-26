@@ -2879,7 +2879,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | A monitor's team history starts at the migration that added it | a monitor moved before the upgrade counts its earlier time in its current team | accepted: ADR 0055 |
 | The time of hours v0.2.0 summed up before the upgrade is estimated | each counts whole, shared by its checks: a check lost then does not show; `time_estimated` marks the row, and the report names the day such hours end | accepted: ADR 0065 |
 | A monitor's interval history starts at the migration that added it | what its interval was before is not known: v0.2.0's hours are shared out as if the oldest known one had always been in force | accepted: ADR 0065 |
-| The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
+| The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: daily partitions, ADR 0024 (a BRIN index on `checked_at` stops helping after a week of deletes) |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
 | One Redis for queue, locks, cache and rate limit counters | losing it stops checks, alerts and the status page, and the API answers 500 | separate instances in production |
 | A stolen access token of a password login can end its owner's other sessions | for what is left of its 5 minutes it counts as a recent password; after that, or from a refresh, it can end only its own session | accepted: the window of every recent-password check (ADR 0030) |
