@@ -2,6 +2,7 @@ from typing import Any
 
 from celery import Task, shared_task
 
+from core import retention
 from core.mail import MAIL_SOFT_TIME_LIMIT_S, MAIL_TIME_LIMIT_S
 
 from . import mailing, mfa_notices, password_reset, recovery, services
@@ -13,8 +14,10 @@ def delete_ended_sessions() -> int:
 
 
 @shared_task
-def delete_old_account_events() -> int:
-    return services.delete_old_account_events()
+def delete_old_account_events() -> None:
+    """A message the previous release's beat queued (ADR 0041): core.tasks'
+    apply_retention deletes them now. Removed in the next release."""
+    retention.run()
 
 
 @shared_task

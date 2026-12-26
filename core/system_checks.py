@@ -62,6 +62,9 @@ MAX_RAW_CHECK_DAYS = 365
 # (retention.HOURS_KEPT, 91 days); a test holds the two together.
 MIN_DAILY_ROLLUP_DAYS = 92
 MAX_DAILY_ROLLUP_DAYS = 3660
+# A quarter to notice and look back; ten years is past any audit's question.
+MIN_AUDIT_RETENTION_DAYS = 90
+MAX_AUDIT_RETENTION_DAYS = 3650
 # Below half, a monitor that missed every other hour would not be flagged.
 MIN_LOW_COVERAGE_PERCENT = 50
 # A signup waiting longer than gunicorn's 30 s worker timeout is killed anyway.
@@ -240,6 +243,14 @@ def check_bounded_settings(
         id="pulse.E037",
         hint="Set it in .env. Days each monitor's daily figures are kept; the "
         "reliability report reads no period older.",
+    )
+    errors += _in_range(
+        "PULSE_AUDIT_RETENTION_DAYS",
+        MIN_AUDIT_RETENTION_DAYS,
+        MAX_AUDIT_RETENTION_DAYS,
+        id="pulse.E044",
+        hint="Set it in .env. Days audit entries, account events and the operator "
+        "log are kept.",
     )
     errors += _in_range(
         "PULSE_LOW_COVERAGE_PERCENT",

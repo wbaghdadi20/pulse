@@ -637,6 +637,22 @@ def test_daily_figures_outlive_the_hourly_rows_they_are_summed_from():
     assert MIN_DAILY_ROLLUP_DAYS > HOURS_KEPT.days
 
 
+@pytest.mark.parametrize("value", [89, 3651])
+def test_out_of_range_audit_retention_days_is_reported(settings, value):
+    settings.PULSE_AUDIT_RETENTION_DAYS = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E044"]
+
+
+@pytest.mark.parametrize("value", [90, 3650])
+def test_audit_retention_days_bounds_are_inclusive(settings, value):
+    settings.PULSE_AUDIT_RETENTION_DAYS = value
+    assert pulse_errors() == []
+
+
+def test_audit_entries_are_kept_400_days_unless_set():
+    assert django_settings.PULSE_AUDIT_RETENTION_DAYS == 400
+
+
 @pytest.mark.parametrize("value", [49, 101])
 def test_out_of_range_low_coverage_percent_is_reported(settings, value):
     settings.PULSE_LOW_COVERAGE_PERCENT = value

@@ -1395,11 +1395,12 @@ paths:
         you were working in: logins, wrong passwords, logouts, confirmations of your
         password, and refresh tokens sent twice, which ended a session. Each with
         the address it came from and its request id. Only yours. A daily task deletes
-        events more than 90 days old. A `login_failed` you did not make means someone
-        is guessing your password; a `reauth_failed`, that someone holding one of
-        your sessions is; a `login` you did not make, that someone has it: find that
-        session in `GET /me/sessions` and end it, after `POST /reauth` if your password
-        was typed more than 5 minutes ago. Follow `next` until it is null.'
+        the old ones, after 400 days unless the operator set another period (`PULSE_AUDIT_RETENTION_DAYS`).
+        A `login_failed` you did not make means someone is guessing your password;
+        a `reauth_failed`, that someone holding one of your sessions is; a `login`
+        you did not make, that someone has it: find that session in `GET /me/sessions`
+        and end it, after `POST /reauth` if your password was typed more than 5 minutes
+        ago. Follow `next` until it is null.'
       summary: Your account's activity
       parameters:
       - in: query
