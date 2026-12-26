@@ -10,11 +10,12 @@ from monitors import services
 type Read = Callable[..., tuple[int, list[dict[str, Any]]]]
 
 
-def whole_report(**asked: Any) -> dict[str, Any]:
+def whole_report(*, limit: int = 40, **asked: Any) -> dict[str, Any]:
+    """`limit`: the items of a page."""
     return {
         **services.get_reliability(**asked),
-        "teams": every_page(services.reliability_of_teams, **asked),
-        "monitors": every_page(services.reliability_of_monitors, **asked),
+        "teams": every_page(services.reliability_of_teams, limit=limit, **asked),
+        "monitors": every_page(services.reliability_of_monitors, limit=limit, **asked),
     }
 
 

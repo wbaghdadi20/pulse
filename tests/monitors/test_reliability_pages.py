@@ -10,11 +10,11 @@ import pytest
 from django.db import connection
 
 from core.pagination import ReportPagination
-from monitors import reliability, report_sums, services
-from monitors.models import DAY_MS, CheckDay, Monitor, MonitorTargetVersion
+from monitors import daily, reliability, report_sums, services
+from monitors.models import DAY_MS, CheckDay, CheckHour, Monitor, MonitorTargetVersion
 from teams.models import Team, TeamTargetVersion
 from tests.conftest import create_monitor, create_team
-from tests.monitors.test_daily_figures import alive_from, moved
+from tests.monitors.test_daily_figures import alive_from, deleted_at, moved
 from tests.monitors.test_reliability import (
     NOV_1,
     OCTOBER,
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.django_db
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 TODAY = NOW.date()
 DAY = timedelta(days=1)
-# From this many bytes on, an answer waits for one of the few places for large ones.
+# What a page must stay under (docs/adr/0065-reports-by-time.md, part 5).
 LARGE_ANSWER = 2_000_000
 
 
@@ -242,6 +242,18 @@ def test_shares_that_add_up_to_exactly_the_target_meet_it():
     assert (stretch["met"], stretch["budget_used_percent"]) == (True, 100.0)
 
 
+def test_the_worst_of_equal_monitors_is_the_oldest():
+    for name in ("b", "a"):
+        stored_day(
+            create_monitor(name=name).pk, NOV_1, eligible_h=24, judged_h=24,
+            checks=30, failures=3,
+        )  # fmt: skip
+
+    organization = whole_report(month="2026-11", now=NOW)["organization"]
+
+    assert organization["worst_monitor"]["name"] == "b"
+
+
 def test_an_incident_of_a_monitor_in_no_team_adds_no_team():
     monitor = alive_from(create_monitor(), OCTOBER)
     stored_day(monitor.pk, NOV_1, eligible_h=24, judged_h=24, checks=30)
@@ -253,10 +265,7 @@ def test_an_incident_of_a_monitor_in_no_team_adds_no_team():
     assert not [note for note in report["notes"] if "of the teams" in note]
 
 
-@pytest.mark.parametrize("most_given", [0, 1, 5_000])
-def test_days_not_stored_are_the_same_however_many_monitors_a_team_has(
-    monkeypatch, most_given
-):
+def test_days_not_stored_of_one_team():
     """A monitor that left the team this morning counts for its hours there."""
     erp, web = create_team("ERP"), create_team("Web")
     for name in ("left", "stayed"):
@@ -264,7 +273,6 @@ def test_days_not_stored_are_the_same_however_many_monitors_a_team_has(
     moved(
         Monitor.objects.get(name="left"), web.pk, datetime(2026, 12, 10, 6, tzinfo=UTC)
     )
-    monkeypatch.setattr(report_sums, "MOST_GIVEN", most_given)
 
     def eligible(team: Team) -> dict[str, float]:
         rows = every_page(
@@ -274,3 +282,111 @@ def test_days_not_stored_are_the_same_however_many_monitors_a_team_has(
 
     assert eligible(erp) == {"left": 360.0, "stayed": 720.0}
     assert eligible(web) == {"left": 360.0}
+
+
+# --- edges of the sums --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("judged_h", "low"), [(21.6, 0), (21.5, 1)])
+def test_a_member_observed_exactly_as_much_as_required_is_enough(judged_h, low):
+    """90% of 24 hours."""
+    erp = create_team("ERP")
+    team_target(erp, NOV_1, "95")
+    monitor = create_monitor(team=erp)
+    stored_day(
+        monitor.pk, NOV_1, team_id=erp.pk, eligible_h=24, judged_h=judged_h, checks=30
+    )
+
+    report = whole_report(month="2026-11", now=NOW)
+
+    (stretch,) = report["teams"][0]["targets"]
+    assert stretch["low_coverage_monitor_count"] == low
+    assert stretch["met"] is (None if low else True)
+    assert [note for note in report["notes"] if "of the teams" in note] == (
+        [
+            "Coverage is below what is required, or there was no time to observe, for "
+            "1 of the teams and 1 of the monitors (`low_coverage`)."
+        ]
+        if low
+        else []
+    )
+
+
+def test_an_incident_counts_only_its_time_inside_the_period():
+    """One that ended after the month, one still open, and one that only touches it."""
+    december = at(30, 0) + DAY
+    for name, opened, resolved in (
+        ("ended later", at(30, 23), december + DAY),
+        ("open", at(30, 22), None),
+        ("before", at(1, 0) - DAY, at(1, 0)),
+        ("after", december, None),
+    ):
+        monitor = alive_from(create_monitor(name=name), OCTOBER)
+        stored_day(monitor.pk, NOV_1, eligible_h=24, judged_h=24, checks=30)
+        incident(monitor, "availability", opened, resolved)
+
+    shown = whole_report(month="2026-11", now=NOW)["organization"]["incidents"]
+
+    assert shown["availability"] == {
+        "count": 2,
+        "open": 2,
+        "recovered": 0,
+        "closed_by_deletion": 0,
+        "total_seconds": 3 * 3600,
+        "longest_seconds": 2 * 3600,
+        "mean_seconds_to_resolve": None,
+    }
+
+
+def test_a_team_listed_only_for_an_incident_counts_as_not_observed():
+    monitor = alive_from(create_monitor(team=create_team("ERP")), OCTOBER)
+    stored_day(monitor.pk, NOV_1, eligible_h=24, judged_h=24, checks=30)
+    incident(monitor, "availability", at(1, 3), at(1, 4))
+
+    report = whole_report(month="2026-11", now=NOW)
+
+    assert [(t["monitors"], t["low_coverage"]) for t in report["teams"]] == [(0, True)]
+    assert any("for 1 of the teams and 0 of the" in note for note in report["notes"])
+
+
+def test_the_note_on_estimated_time_names_the_day_after_the_last_one():
+    monitor = create_monitor()
+    for day, estimated in ((1, True), (4, True), (9, False)):
+        stored_day(
+            monitor.pk, date(2026, 11, day), eligible_h=24, judged_h=24, checks=30,
+            time_estimated=estimated,
+        )  # fmt: skip
+
+    notes = whole_report(month="2026-11", now=NOW)["notes"]
+
+    assert any(note.startswith("Some time before 2026-11-05 is") for note in notes)
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_a_page_lists_the_monitors_that_have_a_day(measured):
+    """One without a check, one deleted before the days not stored, and one with only
+    an hour summed up after its deletion, its time measured or still waiting."""
+    start = datetime(2026, 12, 10, tzinfo=UTC)
+    for name in ("no check", "deleted before", "a check after its deletion"):
+        alive_from(create_monitor(name=name), OCTOBER)
+    deleted_at(Monitor.objects.get(name="deleted before"), start - DAY)
+    late = Monitor.objects.get(name="a check after its deletion")
+    deleted_at(late, start)
+    hour = {"judged_ms": 0, "down_ms": 0, "degraded_ms": 0, "maintenance_ms": 0}
+    CheckHour.objects.create(
+        monitor_id=late.pk,
+        hour=start + timedelta(hours=3),
+        checks=1,
+        failures=0,
+        degraded=0,
+        latency_buckets={},
+        **(hour if measured else dict.fromkeys(hour)),
+    )
+    with_a_day = {each.monitor_id for each in daily.figures(start.date(), TODAY, NOW)}
+
+    listed = every_page(services.reliability_of_monitors, days=7, now=NOW)
+
+    names = {each["id"]: each["name"] for each in listed}
+    # The two others have stored days of the period, or none at all.
+    assert set(names) - {999_999} == with_a_day
+    assert names[late.pk] == "a check after its deletion"
