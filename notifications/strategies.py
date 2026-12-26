@@ -26,9 +26,10 @@ from core.models import MailKind
 from core.shown_urls import shown_url
 from orgs.models import Organization
 
-from . import secrets, signing
+from . import secrets
 from .messages import Message
 from .models import AttemptOutcome, Destination, Reason
+from .signing import signed_headers
 
 MAX_URL_LENGTH = 2048
 MAX_ADDRESS_LENGTH = 254
@@ -193,7 +194,7 @@ class Webhook:
         headers = {
             "Content-Type": "application/json",
             "webhook-id": str(delivery.delivery_id),
-            **signing.headers(credentials["secret"], body, delivery.now),
+            **signed_headers(credentials["secret"], body, delivery.now),
         }
         return post(credentials["url"], headers, body, timeout, webhook_answer)
 

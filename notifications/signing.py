@@ -9,7 +9,7 @@ TIMESTAMP_HEADER = "X-Pulse-Timestamp"
 SIGNATURE_HEADER = "X-Pulse-Signature"
 
 
-def headers(secret: str, body: bytes, signed_at: datetime) -> dict[str, str]:
+def signed_headers(secret: str, body: bytes, signed_at: datetime) -> dict[str, str]:
     """`v1` is the hex HMAC-SHA256 of `<unix seconds>.<body>`. The signature header is
     a comma-separated list: a receiver accepts any `v1` value that matches."""
     timestamp = str(int(signed_at.timestamp()))
