@@ -17,8 +17,10 @@ set -eu
 RECORD=.release-images
 WITHOUT_METADATA=deploy/releases-without-metadata.txt
 REFUSED="not upgrading; nothing was started or migrated"
+UNREAD="its release-images.txt cannot be read"
+PRIVATE="docs/DEPLOY.md, Private downloads"
 
-work=
+work='' origin='' repo=''
 cleanup() {
 	if [ -n "$work" ]; then rm -rf "$work"; fi
 }
@@ -100,19 +102,97 @@ repository() {
 		fail "the checkout's origin is not a GitHub repository (https://github.com/<owner>/<repo> or git@github.com:<owner>/<repo>.git), so its releases cannot be read: git remote get-url origin shows it"
 }
 
-# The release's release-images.txt, fetched once per version into $work.
+# The release's release-images.txt, fetched once per version into $work: without a
+# login, and only when GitHub answers 404, as it does for a private repository, with
+# the credential git has for it.
 asset() {
 	if [ -z "$work" ]; then work=$(mktemp -d); fi
 	file=$work/$1
 	[ -f "$file" ] && return 0
-	[ -n "${repo:-}" ] || repository
-	curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-		--max-time 60 --max-filesize 65536 --output "$file" \
-		"https://github.com/$repo/releases/download/$1/release-images.txt" ||
-		{
-			rm -f "$file"
-			fail "$2 $1: its release-images.txt cannot be read: check the network, or that $1 is a published release"
-		}
+	[ -n "$repo" ] || repository
+	status=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+		--max-time 60 --max-filesize 65536 --output "$file" --write-out '%{http_code}' \
+		"https://github.com/$repo/releases/download/$1/release-images.txt" 2>"$work/errors") &&
+		return 0
+	rm -f "$file"
+	if [ "$status" = 404 ]; then
+		private_asset "$1" "$2"
+		return 0
+	fi
+	cat "$work/errors" >&2
+	fail "$2 $1: $UNREAD: check the network, or that $1 is a published release"
+}
+
+# git's credential for the repository, as a line of curl's configuration. It goes from
+# git to curl through pipes only: a variable, an argument or a file could show it.
+code_credential() {
+	case "$origin" in
+	https://*) url=$origin ;;
+	*) url=https://github.com/$repo.git ;;
+	esac
+	printf 'url=%s\n' "$url" |
+		GIT_ASKPASS='' GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null |
+		awk '/^password=[0-9A-Za-z._~+\/=-]+$/ {
+				print "header = \"Authorization: Bearer " substr($0, 10) "\""
+				found = 1
+			}
+			END {exit !found}'
+}
+
+# GET <path under the repository's releases> <Accept> <most bytes> into <file>; prints
+# the status and where it redirects. --disable: ~/.curlrc could follow the redirect
+# with the credential, or print it.
+github_api() {
+	code_credential | curl --disable --config - --silent --show-error --proto '=https' \
+		--max-time 60 --max-filesize "$3" --output "$4" --write-out '%{http_code} %{redirect_url}' \
+		--header "Accept: $2" --header 'X-GitHub-Api-Version: 2026-03-10' \
+		"https://api.github.com/repos/$repo/releases/$1"
+}
+
+private_asset() {
+	at=$1 cannot="$2 $1: $UNREAD"
+	code_credential >/dev/null ||
+		fail "$cannot: check that $at is a published release; if $repo is private, this account has no GitHub credential for git ($PRIVATE)"
+	jq --version >/dev/null 2>&1 ||
+		fail "$cannot: jq is needed to read a private repository's release ($PRIVATE)"
+	answer=$(github_api "tags/$at" application/vnd.github+json 1048576 "$work/release") ||
+		fail "$cannot: check the network"
+	answered "${answer%% *}"
+	id=$(jq -r --arg at "$at" 'select(.draft == false and .tag_name == $at)
+		| [.assets[] | select(.name == "release-images.txt") | .id]
+		| select(length == 1) | .[0]' "$work/release" 2>/dev/null || true)
+	case "$id" in
+	'' | *[!0-9]*) fail "$cannot: $at's release on GitHub has no single release-images.txt: tell whoever cuts releases" ;;
+	esac
+	answer=$(github_api "assets/$id" application/octet-stream 65536 "$file") ||
+		fail "$cannot: check the network"
+	location=${answer#* }
+	case "$location" in
+	'') answered "${answer%% *}" ;;
+	*[\"\\]*) fail "$cannot: GitHub sent an address that is not one" ;;
+	https://*)
+		# GitHub's storage, by a short-lived signed address: no credential goes there.
+		status=$(printf 'url = "%s"\n' "$location" |
+			curl --disable --globoff --config - --silent --show-error --proto '=https' \
+				--max-time 60 --max-filesize 65536 --output "$file" --write-out '%{http_code}') ||
+			fail "$cannot: check the network"
+		[ "$status" = 200 ] || fail "$cannot: GitHub's storage answered $status: try again later"
+		;;
+	*) fail "$cannot: GitHub sent an address that is not one" ;;
+	esac
+	unset answer location
+}
+
+# Returns on 200, else says what the answer to the credential means.
+answered() {
+	case "$1" in
+	200) ;;
+	401) fail "$cannot: check that $at is a published release; if $repo is private, GitHub refused this account's credential (401): it is wrong, expired or revoked: replace it ($PRIVATE)" ;;
+	403 | 429) fail "$cannot: check that $at is a published release; if $repo is private, GitHub refused the request ($1): the credential may not read $repo's contents, or its hourly limit is used up ($PRIVATE)" ;;
+	404) fail "$cannot: check that $at is a published release, and that this account's GitHub credential can read $repo ($PRIVATE)" ;;
+	3*) fail "$cannot: $repo has moved: git remote set-url origin <its new URL>" ;;
+	*) fail "$cannot: GitHub answered $1: try again later" ;;
+	esac
 }
 
 # Sets reference, digest and source: where the release says it published the image,
@@ -152,9 +232,9 @@ verify_image() {
 	expected "$image" "$at"
 	ref=$(pulled_from "$image")
 	docker pull --quiet "$ref@$digest" >/dev/null ||
-		fail "$image $at: $ref@$digest cannot be pulled: check the network, or tell whoever cuts releases"
+		fail "$image $at: $ref@$digest cannot be pulled: check the network and, for private images, the docker login ($PRIVATE), or tell whoever cuts releases"
 	docker pull --quiet "$ref:$at" >/dev/null ||
-		fail "$image $at: $ref:$at cannot be pulled: check the network, or tell whoever cuts releases"
+		fail "$image $at: $ref:$at cannot be pulled: check the network and, for private images, the docker login ($PRIVATE), or tell whoever cuts releases"
 	names=$(docker image inspect --format '{{join .RepoDigests " "}}' "$ref:$at") ||
 		fail "$image $at: $ref:$at cannot be inspected"
 	case " $names " in

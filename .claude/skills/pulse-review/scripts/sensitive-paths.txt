@@ -128,6 +128,8 @@ tests/test_supply_chain.py
 tests/test_release_workflow.py
 tests/test_promote_images.py
 tests/test_release_images.py
+tests/test_private_downloads.py
+tests/github_stand_in.py
 tests/test_released_image.py
 tests/test_image_scan.py
 tests/orgs/test_response_contract.py

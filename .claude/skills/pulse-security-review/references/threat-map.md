@@ -232,7 +232,8 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
   `deploy/release` taking a digest or an image's name (lower case, ending in `/<image>`, unless a mirror's
   `PULSE_REGISTRY`) from anywhere but the release's `release-images.txt`, the committed
   `deploy/releases-without-metadata.txt` or its own record, putting an unchecked `.env` value in a URL or command, or
-  running Compose before both images passed (ADR 0053, amended 2026-12-18); a `trusted_proxies` or
+  running Compose before both images passed (ADR 0053, amended 2026-12-18), or its GitHub credential in an argument, a
+  variable, a file or the environment, or sent anywhere but `api.github.com` (amended 2026-12-26); a `trusted_proxies` or
   `header_up X-Forwarded-*` in `deploy/Caddyfile` (a client's forged address believed); a Pulse service without its
   memory limit in the overlay;
   `.env.production.example` gaining a default secret, `DEBUG` on, a demo host, an active `COMPOSE_PROFILES` or a

@@ -54,8 +54,9 @@ while [ $# -gt 1 ]; do
 done
 echo "curl $1" >> "$FAKE/calls"
 name=$(printf '%s' "$1" | sed 's|^https://github.com/||; s|/|_|g')
-[ -f "$FAKE/assets/$name" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+[ -f "$FAKE/assets/$name" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; printf 404; exit 22; }
 cp "$FAKE/assets/$name" "$out"
+printf 200
 """
 
 FAKE_GIT = """#!/bin/sh
@@ -191,7 +192,7 @@ def refused(result: subprocess.CompletedProcess[str]) -> str:
 
 def no_asset(host: Host) -> str:
     host.tag(f"{REGISTRY}/pulse:v0.3.0", PULSE)
-    return "check the network, or that v0.3.0 is a published release"
+    return "check that v0.3.0 is a published release; if acme/pulse is private"
 
 
 def another_version(host: Host) -> str:
@@ -223,7 +224,8 @@ def digest_not_pullable(host: Host) -> str:
     host.unpullable(f"{REGISTRY}/pulse-backup@{BACKUP}")
     return (
         f"pulse-backup v0.3.0: {REGISTRY}/pulse-backup@{BACKUP} cannot be pulled:"
-        " check the network, or tell whoever cuts releases"
+        " check the network and, for private images, the docker login (docs/DEPLOY.md,"
+        " Private downloads), or tell whoever cuts releases"
     )
 
 
