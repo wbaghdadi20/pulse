@@ -101,16 +101,11 @@ what to raise: DEBUGGING.md, _A container was killed for its memory_.
   repository's releases over HTTPS (`git remote get-url origin` names it). A
   checkout of a fork or a mirror would read that repository's releases instead.
 - Pulling the images: the packages each release's `release-images.txt` names,
-  `ghcr.io/<owner>/pulse` and `ghcr.io/<owner>/pulse-backup`. Both are public, so
-  pulling needs no login.
-  Private ones (_To do at handover_) need one: log in once, as the deploy account, with a
-  GitHub token that has the `read:packages` scope and no other (never the token
-  that publishes):
-  `docker login ghcr.io --username <GitHub account>`, then the token at the
-  `Password:` prompt. Docker keeps it in `~/.docker/config.json`. Undo:
-  `docker logout ghcr.io`. Images copied to a mirror: `PULSE_REGISTRY` in
-  `.env` ([CONFIGURATION.md](CONFIGURATION.md)), the images copied with their tags, which the
-  check reads.
+  `ghcr.io/<owner>/pulse` and `ghcr.io/<owner>/pulse-backup`. Images copied to a
+  mirror: `PULSE_REGISTRY` in `.env` ([CONFIGURATION.md](CONFIGURATION.md)), the
+  images copied with their tags, which the check reads.
+- No GitHub login while the repository and the packages are public. Once either is
+  private: _Private downloads_, below.
 - Outbound access to the monitored services, and the firewall rules of README,
   _Production network_, once that section exists. Until then this step is open:
   the host's firewall is the operator's to set.
@@ -127,11 +122,72 @@ what to raise: DEBUGGING.md, _A container was killed for its memory_.
   `PULSE_PROXY_TLS=internal` on a staging host), or a proxy or load balancer of
   your own (_TLS in front of Pulse_, below, says what it must do).
 
+## Private downloads
+
+For the hosts acksession runs, once the repository or its packages are private. The
+people who use Pulse never need a GitHub account.
+
+Two read-only credentials, both of one machine account: a member of the
+organization that owns the repository (GitHub gives outside collaborators no
+fine-grained token for it), with read access to this repository and its packages
+and to nothing else.
+
+| Credential | GitHub token | Reads | Kept on the host in |
+| --- | --- | --- | --- |
+| code | fine-grained: this repository only, _Contents: read-only_ | `git clone`, `git fetch`, a release's `release-images.txt` | `~/.git-credentials` |
+| packages | classic, scope `read:packages` only (GitHub's registry takes no fine-grained token) | the images | `~/.docker/config.json` |
+
+Both files hold the token readable, for the deploy account alone (mode 600). Never put
+either in `.env` (every Pulse container gets that file), in `origin`'s URL or in a
+command. An organization can require its approval of a token first, and can limit how long
+one lasts: write down when each expires. Keep a copy of both beside `.env` in your
+secret store, outside the host: a new machine needs them after this one is lost
+([RESTORE.md](RESTORE.md), _After a lost host_).
+
+Set up once on each host, as the deploy account:
+
+1. `git config --global credential.https://github.com.helper store`: git keeps the
+   credential it is given for github.com. Undo:
+   `git config --global --unset credential.https://github.com.helper`.
+2. `echo url=https://github.com/<owner>/pulse.git | git credential fill | git credential approve`:
+   git asks for the machine account's name and, at `Password`, the code token (it is not
+   shown), and stores both. Undo:
+   `echo url=https://github.com/<owner>/pulse.git | git credential reject`.
+3. `docker login ghcr.io --username <machine account>`, then the package token at the
+   `Password:` prompt. Undo: `docker logout ghcr.io`.
+4. In the checkout, `git fetch --tags origin`, then `make verify-release`: with the
+   repository private, both work only with the credentials. Nothing is started.
+   On a new host, _First deployment_ does the same.
+
+`deploy/release` reads the release without a login first. Only when GitHub answers 404,
+as it does for a private repository, does it take the code credential from git, send it
+to `api.github.com`, and fetch the file from the address GitHub gives, without the
+credential. It never asks for one. It needs `jq` for this (`jq --version`), and these
+requests do not read `~/.curlrc`: a proxy goes in `https_proxy`.
+
+To replace a token, before it expires or when it is refused: on every host that holds
+the old one, the undo of step 2 or 3, then the step again with the new token; then the
+new token in the secret store, in place of the old one; last, revoke the old one on
+GitHub. If a host was stolen or broken into, revoke first. A host whose tokens have
+expired or are revoked keeps running: only the next upgrade is refused.
+
+What a refusal means (each ends `not upgrading; nothing was started or migrated`):
+
+| The message says | Do |
+| --- | --- |
+| `this account has no GitHub credential for git` | steps 1 and 2, as the account that runs `make`; or the release is not published |
+| `GitHub refused this account's credential (401)` | replace the code token; on a public repository, check the version in `.env` instead |
+| `GitHub refused the request (403)` | the token's permission, its approval by the organization, or wait an hour for the limit |
+| `check that … this account's GitHub credential can read` | the token's repository, or the version in `.env` |
+| `has moved` | `git remote set-url origin <its new URL>` |
+| `cannot be pulled`, after Docker's `denied` or `unauthorized` | step 3 with a package token that is valid |
+
 ## First deployment
 
 From nothing to a running release, `v0.3.0` standing for it.
 
-1. `git clone --branch v0.3.0 https://github.com/<owner>/pulse.git pulse`, then
+1. A private repository or packages: _Private downloads_, steps 1 to 3, first. Then
+   `git clone --branch v0.3.0 https://github.com/<owner>/pulse.git pulse`, then
    `cd pulse`: the release's Compose files and `Makefile` (`--branch` takes a tag;
    git says it is in a detached HEAD). Undo: `cd ..`, then `rm -rf pulse`.
 2. `cp .env.production.example .env`, then `chmod 600 .env`: the deploy account
@@ -428,12 +484,19 @@ they ask of `.env` is done in step 2, before step 4 checks it.
    naming the image, the version and the cause, ending
    `not upgrading; nothing was started or migrated`, and the running version
    keeps serving:
-   - `its release-images.txt cannot be read: check the network, or that v0.3.0 is
-     a published release`: GitHub could not be reached, or the tag has no
-     published release; try again later, or check the version in `.env`;
-   - `the registry's tag … names another image than the release published`, or
-     `… cannot be pulled: check the network, or tell whoever cuts releases`: the
-     registry no longer holds what CI tested; do not upgrade;
+   - `its release-images.txt cannot be read: check the network`: GitHub could not be
+     reached; try again later;
+   - `its release-images.txt cannot be read: check that v0.3.0 is a published
+     release`: the tag has no published release: check the version in `.env`. If the
+     repository is private, it can also be this host's credential: the rest of the
+     line says what is wrong with it, _Private downloads_ what to do;
+   - `… cannot be pulled`: Docker's own line above it says why. `denied` or
+     `unauthorized`: this host's login for private images (_Private downloads_). A
+     network error: try again later. `not found` or `manifest unknown`: the
+     registry no longer holds what CI tested; do not upgrade, tell whoever cuts
+     releases;
+   - `the registry's tag … names another image than the release published`: the
+     same; do not upgrade;
    - `is not v0.3.0's`, `has no line for it`, or `names no pulse image for it`:
      the release's file is wrong; tell whoever cuts releases.
 
@@ -531,8 +594,8 @@ The first release with `pulse-backup` (v0.3.0) on a host that built `backup` fro
 the checkout: `make up` pulls `pulse-backup` and recreates `backup` from it. The
 volume `backups`, with every dump, is kept.
 
-Both packages are public, so pulling `pulse-backup` needs no login (_The host_
-says what to do if they are made private).
+Pulling `pulse-backup` needs a login only if the packages are private (_Private
+downloads_).
 
 ## A planned stop
 
@@ -713,13 +776,15 @@ move keep pulling from the old account's packages and later ones from the new.
    old name is free anyone can claim it, and a `pulse` repository under it would
    serve the release records of a host still on the old `origin`.
    Undo: `git remote set-url origin https://github.com/<old owner>/pulse.git`.
-3. Once `deploy/release` can send a token, make the repository private. It cannot
-   yet: it reads a release's files without a login, so a private repository stops
-   every upgrade. Until then the repository and the packages stay public.
-   Undo: make the repository public again.
+3. Make the repository private, once every host runs a release whose
+   `docs/DEPLOY.md` has the section _Private downloads_, and has its steps 1 to 3
+   done. The checkout of an older release sends no credential: a rollback to one then
+   works only for a version `.release-images` on that host already lists.
+   Then, on one host, step 4 of _Private downloads_ at once. It is the first real
+   proof: the tests use a stand-in for GitHub (ADR 0053). Undo: make the repository
+   public again.
    The next release publishes new packages under the new account. Check on each
-   one's page on GitHub that it is private; each host then logs in before it
-   upgrades (_The host_). Undo: `docker logout ghcr.io` on the host.
+   one's page on GitHub that it is private and that the machine account can read it.
 4. Last, the old account's owner deletes its packages, `pulse` and `pulse-backup`:
    they are public, and GitHub cannot make them private (nor delete one with a
    version over 5,000 downloads: its Support has to be asked). Only once every host runs
@@ -736,3 +801,4 @@ move keep pulling from the old account's packages and later ones from the new.
 | 2026-12-14 | The developer's machine, Compose 5.6.1, a Compose project of its own, images built from the branch under the overlay's names, ports moved | _The proxy check_ steps 1 to 3 with `PULSE_PROXY_TLS=internal`, and step 4's first machine (the second machine not tried); `deploy-check`'s mode refusal; memory limits, worker concurrency and networks; the proxy reaching only `api`; the stack migrated and started from the overlay, healthy; the `sed` and `echo` edits of `.env` on a copy (mode kept); `git clone --branch` on a tag | not timed |
 | 2026-12-15 | GitHub Actions, the release workflow started by hand on `main` at 5e8a79f (run 49432583367) | A rehearsal (README, _Releases_): `version`, `build` and every `ci` job green on the two candidate images, `promote` and the weekly scan skipped; tags, release pages and `pulse:latest` unchanged; both packages readable without a login; five of the six candidate versions deleted, GitHub refusing the last `pulse-backup` one | not timed |
 | 2026-12-18 | The developer's machine, Docker 29.9.2 (containerd image store), Compose 5.6.1, a Compose project of its own with its api and Postgres ports moved; `registry:2` on `localhost:5055` holding `pulse` and `pulse-backup` built from the branch as v0.3.0 and the real v0.2.0 copied in by digest (`imagetools create --tag`); `release-images.txt` written by `.github/release_notes.py` and served through a `curl` shim; `PULSE_REGISTRY=localhost:5055` | Refused before any Compose call, nothing created or recorded: no asset, a wrong digest in it, the registry's tag moved to another image; a bare `docker compose -f compose.yaml -f compose.release.yaml` refused at interpolation. Then _Running one_ steps 3 to 8 (`verify-release`, `deploy-check`, `preflight`, `up`, `deployed` naming the verified digests, `releases`); `make up` again with the asset unreachable (no request: recorded); the images removed, then pulled again by digest; the hand commands of DEBUGGING.md and RESTORE.md, the latter's `config \| jq` check on a host with no record (the `verified` lines on stderr, `jq` reading Compose's output alone); _Rolling back_ steps 1 to 4 to v0.2.0 (its committed digest, `pulse-backup` v0.3.0's; schemas `0.2.0, ready, newest 0.3.0`), which needed `PULSE_WEBHOOK_URL` and `PULSE_WEBHOOK_SECRET` in `.env`, as _Running one_, step 2 says to keep, and its undo | `verify-release` 5 s, `deploy-check` 2 s, `preflight` 7 s, `up` 17 s, the rollback's `up` 13 s |
+| 2026-12-26 | The developer's machine, git 2.53.0 and curl 8.18.0 against a stand-in for GitHub (`tests/github_stand_in.py`) that asks for a login as a private repository does | _Private downloads_ steps 1 and 2 typed on a terminal, with their undo and a new token after it; `git clone --branch`, `git fetch --tags`, and `make verify-release` for a first release and the next, Docker faked. Not tried: real tokens, step 3's login, a real private repository | not timed |

@@ -1410,7 +1410,9 @@ What runs in Pulse and builds it is pinned, watched and scanned
   is checked against the tag's pattern before it reaches a URL or a command, and
   the file's lines are matched, never evaluated. v0.2.0, released before the file,
   is checked against the digest committed in `deploy/releases-without-metadata.txt`
-  ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18).
+  ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18). From a
+  private repository the same file is read with the host's GitHub credential
+  (_Secrets_, below) and passes the same checks.
 - **Described.** Each released image, `pulse-backup` included, carries an SPDX
   SBOM and SLSA provenance (README, _Releases_).
 
@@ -1424,6 +1426,17 @@ past one or one more than 30 days ahead, and on a step made unable to fail
 
 ## Secrets
 
+A release host of a private repository holds two GitHub tokens, each read-only: one
+for this repository's contents, kept by git, and one for packages, kept by Docker
+(docs/DEPLOY.md, _Private downloads_). A copy of both lives in the operator's secret
+store, off the host. Neither goes in `.env`, which every Pulse
+container gets. `deploy/release` reads without a login first, and asks git for the
+token only after GitHub's 404. The token goes from git to `curl` through a pipe, so
+it is in no argument, variable, environment, file or message, not even under
+`sh -x`. It is sent to `api.github.com` only: no redirect is followed with it, the
+file is fetched from GitHub's storage without it, and those requests do not read
+`~/.curlrc` (`tests/test_private_downloads.py`, with the real git and curl).
+
 `.env` has never been committed. `git log -p --all | grep -iE "password|secret|token"`
 matched 335 lines on D8, all of them names, placeholders (`change-me`) or test
 values. D9 adds more of the same kind: CI's throwaway values and test strings.
@@ -1431,7 +1444,7 @@ One real-looking value is in the history: the `django-insecure-...` key that
 `startproject` generates, committed and replaced by `DJANGO_SECRET_KEY` on the
 first day. It is not in use.
 
-On a production host `.env` holds every secret: it is the deploy account's, mode
+On a production host `.env` holds every secret Pulse reads: it is the deploy account's, mode
 600, and `make deploy-check` refuses any other mode before it runs Docker
 (`chmod 600 .env`). A copy of its secrets lives in the operator's password manager,
 off the host (docs/DEPLOY.md, _First deployment_).
@@ -1883,6 +1896,7 @@ A restore must not hand an organization's data or access to someone else
 | A worker can send once after its last check | right before a request the worker checks its lease, the notification and the destination; one that pauses between that check and the request can still send a delivery whose monitor was purged or whose destination was deleted meanwhile. No transaction is held across a network call (ADRs 0054, 0059) |
 | A release tag on a commit outside `main` is refused only by the tagged commit's own workflow | GitHub runs a tag's `release.yml` from the tagged commit, so `version`'s check catches a mistaken tag on a commit that carries it, not a tag on an older commit without it, a branch that removes it, or a commit merged and later reverted. What holds is the release procedure and GitHub's rulesets: only an admin can create a `v*` tag, so only an admin can start a release, and nobody can move or delete one. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it. An admin can still edit or delete a ruleset ([ADR 0053](docs/adr/0053-deployment-artefact.md), D2) |
 | The shipped proxy sees each client's address over IPv4 only | Docker hands an IPv6 connection to a published port through its userland proxy, so Caddy would see Docker's gateway and every IPv6 client would share one rate limit. The proxy publishes on IPv4 only and the host name gets no AAAA record. That a remote IPv4 client keeps its address is Docker's documented NAT behaviour, not tried on a real host; docs/DEPLOY.md, _The proxy check_, step 4 checks it ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
+| A host's GitHub tokens lie readable in the deploy account's home | whoever is that account, or root, on a release host can read the code and the images until the tokens are revoked. That account already reads `.env` and controls Docker. Read-only, one repository, a machine account of its own; a credential helper backed by a secret store is the operator's choice (`deploy/release` takes whatever git's helper answers) |
 | A host's digests rest on GitHub | `deploy/release` trusts GitHub's TLS, immutable releases (a repository setting: turned off, the asset becomes editable) and the checkout's `origin`. Only an admin can create a `v*` tag (a ruleset, which an admin can edit or delete), so only an admin can start a release. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it: with digests of their choosing, and for as long as a failed run stays failed. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen access token less than 5 minutes after its owner's password can add a receiver of alerts | an admin's token from a password login counts as a recent password until then: it can make, restore or switch back on a destination, or give one a new URL. After that, or from a refresh, each of those answers `reauth_required` ([ADR 0046](docs/adr/0046-destinations.md)) |
