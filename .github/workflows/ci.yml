@@ -421,6 +421,11 @@ jobs:
           test "$(networks proxy)" = "pulse_edge "
           test "$(networks redis)" = "pulse_default "
 
+      - name: The database's log holds no secret
+        run: >-
+          python3 .github/database_log_smoke.py --url http://localhost:8100
+          --api "$($COMPOSE ps --quiet api)" --postgres "$($COMPOSE ps --quiet postgres)"
+
       # Beat ticks every 10 s; the tick's log line must come from scheduler, never worker.
       - name: The tick runs in the scheduler
         run: |

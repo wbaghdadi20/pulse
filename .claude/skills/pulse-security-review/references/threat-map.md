@@ -110,7 +110,8 @@ fields are write-only; tokens never in a URL's path or query (mailed links carry
   query string in any log line), `tests/apikeys/test_never_shown.py` (a key shown once, its hash never),
   `tests/apikeys/test_gitleaks_rule.py`, `tests/accounts/test_sessions.py`, `tests/orgs/test_invites.py`,
   `test_joining.py`, `tests/audit/test_no_secrets.py` (no secret or its sha256 in audit entries or operator events),
-  `tests/core/test_mail_smtp.py` (no address, content or relay login in a log line).
+  `tests/core/test_mail_smtp.py` (no address, content or relay login in a log line), CI's `compose` job
+  (`.github/database_log_smoke.py`: Postgres's own log holds no value of a refused write).
 - **Look for**: a token, key or password in a URL or query parameter; a log call with a body, header or token; a
   credential returned by a serializer (an API key's `key` outside the 201 that makes it, or its `key_hash`); an alert
   payload with a secret; a secret default in `config/settings.py` or `.env.example`; a real-looking value in a test;

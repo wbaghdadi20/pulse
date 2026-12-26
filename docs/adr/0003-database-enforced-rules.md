@@ -94,8 +94,8 @@ The migration sets their `interval_s` to `timeout_s + 1`.
   Once organizations are released ([0026](0026-schema-per-tenant.md)), no such code
   can run on the database at all, and on it the same command would also undo
   `monitors.0014` and drop every assignee.
-- Each refused request also makes Postgres write the whole failing row, URL and
-  assertions included, to its own log, and a refused create uses up an id.
+- A refused create uses up an id. (Postgres's own log no longer keeps the failing
+  row: [0017](0017-json-logs-and-request-ids.md), amended 2026-12-25.)
 - Rejected: refusing to migrate (a user's rows would block a deploy), and a condition
   that exempts old rows.
 
@@ -119,8 +119,7 @@ database; this one is in both places.
   a 500 and a bug.
 - Code from before the maximum, on the migrated database, answers 500 to an
   `interval_s` above 86,400 and logs Postgres's "Failing row contains" detail: the
-  monitor's name, URL and assertions. Postgres also writes that row to its own log
-  for every violation. To go back to such code, unapply `monitors.0015` first, the
+  monitor's name, URL and assertions. To go back to such code, unapply `monitors.0015` first, the
   template before the organizations (README, Releases).
 
 `monitors.0015` locks `monitors`, lowers every `interval_s` above the maximum to

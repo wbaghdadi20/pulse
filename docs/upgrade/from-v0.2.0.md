@@ -126,6 +126,11 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 
 ### Database and migration
 
+- **Postgres's log no longer keeps refused statements.** v0.2.0's did, so it can hold password hashes and monitors'
+  URLs. `make preflight` (or `make up`, if you skip it) recreates the `postgres` container (its data stays), which
+  deletes the old log where Docker keeps it itself, as it does by default. Where logs are sent to another store, delete the old `postgres` lines there. On a
+  managed Postgres, set the parameters yourself
+  ([OPERATIONS.md → Postgres's own log](../OPERATIONS.md#postgress-own-log)).
 - **No planned stop**: every migration since v0.2.0 works with v0.2.0 running, which CI's `compat` job proves.
 - **Rolling back to v0.2.0 keeps the new tables and columns**, and v0.2.0 ignores them. What v0.2.0 then does
   with soft-deleted monitors, deleted organizations, emptied destinations and slug holds, and why none of those
