@@ -161,6 +161,13 @@ credentials at all.
   `/ready/pipeline`, `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is
   its credential). `/t/<slug>/status/live` is a plain Django view, public too, and
   so are the API's docs, `/schema` and `/docs` (_The API documentation_ below).
+- The status API and the live page are also at `/s/<organization_id>/`, by the
+  organization's public id, and nothing else is: the id opens no other route, with a
+  token or without. It is random, so nobody can list status pages by counting, and it is
+  never given again, so a page embedded there never shows another organization's status
+  ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)). A malformed
+  id, an unknown one and a deleted organization's answer the unknown slug's 404
+  (`tests/orgs/test_status_by_id.py`).
 - A missing, malformed, expired or forged token, one whose session ended, or one
   whose account was deleted, answers 401 with `WWW-Authenticate: Bearer`.
 - An unknown email and a wrong password get the same 401 and the same body, and
@@ -780,7 +787,8 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   api: `compose.yaml` publishes it on the host's loopback (`127.0.0.1:8100`), which
   holds only on Docker Engine 28.3.3 or later, and nothing but the proxy may join
   Pulse's networks (docs/DEPLOY.md, _TLS in front of Pulse_).
-- `/health`, `/ready`, `/ready/pipeline` and `/t/<slug>/status` are not limited.
+- `/health`, `/ready`, `/ready/pipeline`, and the status API at `/t/<slug>/status` and
+  `/s/<organization_id>/status`, are not limited.
 - `/password-reset` (only while mail is on) counts the address against
   `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` in a scope of its own, then the email, 3 an
   hour, known or not (an HMAC of the email names the counter, as for wrong
@@ -1109,8 +1117,8 @@ included (a 200 with DRF's description of the view), so no page on another site
 could read anything: the browser keeps the answer from the script. That was safe,
 and also meant a customer could not show its status on its own site.
 
-**What Pulse does now.** Only the status API answers other sites, and to every
-one of them the same way, because it holds only public data
+**What Pulse does now.** Only the status API, at both its addresses, answers
+other sites, and every one of them the same way, because it holds only public data
 ([ADR 0027](docs/adr/0027-cors-for-the-status-api.md)). Other headers left out:
 
 ```
@@ -1912,7 +1920,7 @@ A restore must not hand an organization's data or access to someone else
 | `PULSE_SIGNUP=open` lets anyone sign up, and every signup creates a schema that stays | closed is the default and the value in both `.env` templates; an operator who opens it gets public registration with no email verification, bounded only by 5 signups a minute per address; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Email verification and limits on new organizations come before public registration ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md), "When to revisit") |
 | An organization the operator creates has no owner until its invitation is accepted | its token is handed over by the operator until invitations go by email (ticket 56); anyone holding it within its 7 days becomes the owner, as with any invite. The owned-organizations limit is not checked at that acceptance until ticket 59 |
 | Whoever can run commands in the `api` container can create organizations and drop one nobody joined | that is a host administrator, who already holds the database; each act writes an operator event with the name and login ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md)) |
-| A well-formed but unknown slug is looked up every time, before any rate limit | each such request costs a query; a rate limit on unknown slugs is later work |
+| A well-formed but unknown slug, or public id under `/s/`, is looked up every time, before any rate limit | each such request costs a query, the same for both ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md), measured 2026-12-26); a rate limit on unknown ones is later work |
 | A tenant row's membership id has no database constraint | Postgres would accept a dangling or foreign id; only the services refuse one ([ADR 0026](docs/adr/0026-schema-per-tenant.md)) |
 | A stolen owner's token can delete the organization | within 5 minutes of the owner's password and second factor, the token counts as both: `DELETE /t/<slug>/` answers 202, and every member loses access. Nothing is erased until `purge_after` (`PULSE_GRACE_DAYS`), and the owner restores it with their own login; the audit entry and the operator event name the account ([ADR 0061](docs/adr/0061-deleted-organizations.md)) |
 | Only the owner restores a deleted organization | an owner who can no longer log in (a lost mailbox, gone from the client) leaves it unrestorable, and nobody else can, the operator included; whether the operator should is an open product question ([ADR 0061](docs/adr/0061-deleted-organizations.md), Part 3) |

@@ -193,7 +193,6 @@ section that names a ticket says what is missing until it is built.
 | 62 | Unused sessions expire |
 | 63 | A session ends after 10 wrong passwords in a row |
 | 64 | One status rebuild at a time |
-| 65 | Stable status URLs |
 | 67 | Runbook and failure drills |
 | 68 | High availability and capacity research note |
 | 70 | Kept database connections, then the end-to-end demo of phase 2 |

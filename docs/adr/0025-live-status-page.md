@@ -144,3 +144,14 @@ As before, the first line's logic has no automated test (no JavaScript runner);
 it was run under Node against pages mixing every state, `unknown` included.
 
 When to revisit: as above, and ADR 0047's signals.
+
+## Amended 2026-12-26: a second address
+
+The live page is also at `/s/<organization_id>/status/live`, the address that never
+changes ([ADR 0033](0033-organization-identity-and-slug-lifecycle.md)). Each live page asks
+the status API under the prefix it was opened at: `/s/<organization_id>/status` or
+`/t/<slug>/status`. The view builds that address from its own route and gives it to the
+template. A tab left open on the `/s/` page therefore never starts to show another
+organization.
+
+When to revisit: with ADR 0033's signals; this amendment makes no choice of its own.

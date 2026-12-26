@@ -463,7 +463,7 @@ flowchart TB
     subgraph around ["Around every request: Django middleware"]
         reqid["<b>core/middleware.py</b><br/>[Django middleware]<br/>Picks the request id, returns it in<br/>X-Request-ID, logs one line per request"]
         whitenoise["<b>WhiteNoise</b><br/>[Django middleware]<br/>/static/: the files the docs pages load,<br/>answered before the rest of the app"]
-        tenant["<b>orgs/middleware.py</b><br/>[Django middleware]<br/>/t/{slug}/ to the organization's schema<br/>(read through orgs/lookup.py, kept per<br/>process for at most 300 s), its URLconf,<br/>public id and slug for the logs; unknown<br/>slug 404; anything else public"]
+        tenant["<b>orgs/middleware.py</b><br/>[Django middleware]<br/>/t/{slug}/ and /s/{public id}/status to the<br/>organization's schema (read through orgs/lookup.py, kept per<br/>process for at most 300 s), its URLconf,<br/>public id and slug for the logs; unknown<br/>slug or id 404; anything else public"]
     end
 
     subgraph gate ["Before every view: DRF defaults from settings"]
@@ -1864,7 +1864,15 @@ alert through `queue_alert` for each closed incident; its deliveries go to each
 destination told the opening, queued after the commit like any alert (ADRs 0048,
 0054).
 
-### Status page: `GET /t/<slug>/status`
+### Status page: `GET /s/<organization_id>/status` and `GET /t/<slug>/status`
+
+One page at two addresses. `/s/<organization_id>/`, by public id, never changes and is
+the one to embed; `/t/<slug>/` follows the slug to its next holder. The middleware finds
+the organization by either and enters its schema; from there on everything is the same.
+Under `/s/` only `status` and `status/live` exist (`config/urls_status.py`): any other
+path, and an id that is not a lowercase UUID with hyphens, is a 404 without a query
+([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md), amended
+2026-12-26).
 
 ```mermaid
 sequenceDiagram
@@ -2794,12 +2802,12 @@ table after them lists every record.
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; amended: an hour counts outcomes and checks run during maintenance (ADR 0037); amended: each deletion is one statement; amended: an hour keeps status codes, causes and the latencies of correct answers (ADR 0038); amended: a percentile is the nearest rank, from checks and from buckets; amended: the prune leaves the few checks an open incident still needs |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; amended: `degraded` amber and `maintenance` blue, and a first line that counts each state (ADR 0038) |
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034); amended: a template up to one release ahead of the code, and fully migrated, is cloned with its migration records (ADR 0041) |
-| [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
+| [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it; amended: also at `/s/<organization_id>/status`, the address to embed |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone; amended 2026-12-03: an organization restored alone comes back without its invites; amended 2026-12-14: off-site copies are ADR 0052's; amended 2026-12-15: an account restored with its organization brings its second factor and recovery codes |
 | [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
-| [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
+| [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs; amended: the status page also at `/s/<public id>/status`, which never changes |
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams; amended 2026-12-03: creating, renaming and deleting teams, moving monitors; then a team's people, adding by email, leaving, the lock order and the caller's teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; amended 2026-12-03: the owner's own actions on people, inviting an admin, promoting and demoting; then the team actions of creating, renaming and deleting teams and moving monitors, checked in their services; then the actions each route of a team's people needs, leaving needing none; amended 2026-12-10: setting a monitor's contact, stepping down needing none, and transferring ownership, the owner's): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action; amended 2026-12-03: changes to teams and moving a monitor answer 404 and 400 before the 403; then putting someone in a team answers the 403 before the 400 of an email that is no member's): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
@@ -2924,7 +2932,8 @@ request.
 | With `PULSE_SIGNUP=open`, anyone can sign up, and each signup creates a schema that stays | closed by default; when an operator opens it, only 5 signups a minute per address bound it; every organization adds to the catalog, to `migrate_all`, and about 1.35 ms to beat's tick (1 s budget: about 750 idle organizations) | the Limits task |
 | An organization's existence can be told without a token | its status API answers 200 by design; a path without its trailing slash is redirected (301) only under an existing slug, and a malformed `csrftoken` cookie is replaced only there | accepted: the status API shows it anyway |
 | A non-member's 404 and a request without a valid token are answered before the rate limit | DRF checks permissions before throttles, so these answers are never counted: a 401 costs no statement, a non-member's 404 three (the `SET search_path`, the membership, the user). Counting them before permissions would answer a non-member 429 where an unknown slug gets 404 | "Rate limits per person and limits on new organizations" (the Limits task) |
-| A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request: unknown slugs are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs |
+| A well-formed unknown slug, or public id under `/s/`, is looked up on every request, before the rate limit | one query per such request: unknown ones are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs and ids |
+| A status page embedded by slug follows the slug | after the organization is purged and its slug released, the widget shows the new holder's status | by design: `/s/<organization_id>/status` is the address to embed (ADR 0033) |
 | Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
 | A monitor's contact and a team's people have no database constraint on their membership | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, `contact_problems()` and `team_member_problems()`, ADR 0026; the Roles and members task adds the lifecycle check |
 | No API call deletes or deactivates an account | one deleted from the shell leaves it the contact of its monitors, which are still checked, and in its teams, with a membership with no account | the Roles and members task: removal from an organization clears the leaver as contact and takes them out of their teams, and an operator command deactivates an account. Deleting an account: later |

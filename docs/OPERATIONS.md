@@ -534,7 +534,8 @@ days (90 by default, the setting at the purge counts; an operator's hold is neve
 shortened), then the first run after the hold releases it: the row loses the slug,
 and the next sign-up with it gets a new organization, with a new id, schema and
 public id. The hold exists because links, widgets and bookmarks built on
-`/t/<slug>/...` still say the slug: after the release they show its new holder.
+`/t/<slug>/...` still say the slug: after the release they show its new holder. A
+status page embedded at `/s/<organization_id>/status` answers 404 instead, for ever.
 `make hold-slug` keeps one for ever ([README, _Deleting and restoring an organization_](../README.md#deleting-and-restoring-an-organization)).
 Each purge writes `organization.purged` to the operator log (_What is recorded_),
 with its dates and the memberships and invites removed. A request or a task still

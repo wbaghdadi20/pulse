@@ -1,6 +1,6 @@
 # 33. Organization identity and slug lifecycle
 
-- Status: accepted, 2026-11-27
+- Status: accepted, 2026-11-27; option E built 2026-12-26 (the last amendment)
 - Supersedes what ADRs 0006, 0017 and 0026 said about the slug as identity (each
   is amended to point here)
 
@@ -264,7 +264,7 @@ with a monitor and a check, and a task message queued under `org_acme`:
 | Aliases and redirects from an old slug | Only useful with renaming or reuse by the same customer; a redirect from a released slug would send visitors to a stranger | Renaming is scheduled, or customers report broken links after a deletion they regret |
 | A separate slug or namespace table | One column with a total unique constraint and three lookups in one module cover today's rules; a table adds joins and a second source of truth | Slugs gain several owners or kinds (users and organizations in one namespace, several aliases per organization), or the hold rules no longer fit columns on `organizations` |
 | API addresses by public id (`/api/v1/organizations/<public_id>/...`) | A second address scheme for every route; the wrong-target risk is mitigated by comparing `organization_id` | A customer automates across organizations, a wrong-target incident is reported, or an integration wants addresses that survive a rename |
-| Status page ids of their own, several pages per organization | One page per organization; its public id is already random and permanent | A customer asks for a second page (per product or region), or a page must move between organizations |
+| Status page ids of their own, several pages per organization | One page per organization; its public id is already random and permanent, and is the page's address (amended 2026-12-26) | A customer asks for a second page (per product or region), or a page must move between organizations |
 | Custom status domains (`status.acme.com`) | Certificates, DNS checks and a lookup per domain; nothing in phase 2 needs it | A customer asks to serve the page on its own domain |
 | Reclaim of a held slug by its former owner | After the purge Pulse no longer knows who the owner was; during the grace period the owner restores instead | A deleted customer comes back within the hold, and support has to refuse more than rarely |
 | Protecting popular names (retiring them, trademarks) beyond an operator's hold | The operator's hold for ever covers reported abuse; automatic retirement needs traffic data and a policy | Abuse or impersonation reports on released slugs, or a trademark complaint |
@@ -319,3 +319,70 @@ _Rollback, and its limits_ and _Rollback, run_ describe a database of the time, 
 records with their data. Neither level is a way back for any release since: a release goes back by restoring a
 backup (docs/RESTORE.md), and the README no longer gives the steps. `make migrate-orgs-back` stays a development
 tool for undoing an `orgs` migration being written.
+
+## Amended 2026-12-26: status pages at an address that never changes (option E)
+
+An organization's status API and live page are also at `/s/<organization_id>/status`
+and `/s/<organization_id>/status/live`, by its public id. That address is never given
+to another organization: after a purge it answers 404 for ever. `/t/<slug>/status` stays,
+follows the slug, and is documented as not to be embedded: once a slug is released and
+taken again, it shows its new holder's page.
+
+```mermaid
+flowchart LR
+    R["request path"] --> P{"prefix"}
+    P -- "/s/" --> F{"one of the two status routes,<br/>id a lowercase UUID with hyphens?"}
+    F -- no --> N["JSON 404, no query"]
+    F -- yes --> I["process cache by public id,<br/>else routable_by_public_id"]
+    P -- "/t/" --> S["process cache by slug,<br/>else routable"]
+    I -- "no active organization" --> N2["the same 404"]
+    S -- "no active organization" --> N2
+    I --> G["the organization's schema:<br/>one page, one cache key, one ETag"]
+    S --> G
+    P -- other --> U["public"]
+```
+
+**What identifies a page.**
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The organization's public id** (chosen) | already random, permanent and never reused; nothing to store; members already read it as `organization_id` | one page per organization |
+| An id of the page's own | several pages per organization, a page that moves | a table, a lookup and an endpoint for a need nobody has |
+| The slug, redirected after a change of hands | one address | a released slug's redirect would lead to a stranger, or keep the slug from its new holder |
+
+**How it is routed.**
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **One fixed URLconf, `config/urls_status.py`, matched before the lookup** (chosen) | only the two status routes exist under `/s/`; a wrong path or a malformed id costs no query; one resolver for every organization | a second URLconf, and a subclass of the view that takes the id |
+| The tenant URLconf under `/s/<id>/`, as under `/t/<slug>/` | no new URLconf | every tenant route at a second address, and a resolver per organization that Django keeps for ever |
+
+**What a process remembers** is as for a slug: an entry by public id, for at most
+`SLUG_CACHE_SECONDS`, in a dictionary of its own (a slug may be spelled like a UUID).
+It never decides that an organization is active. An unknown id is not remembered.
+
+**What it adds for someone sending many requests: nothing beyond the slug's address.** Neither
+address is rate limited. Measured on 2026-12-26 with 3,000 requests of each kind,
+interleaved, through the whole middleware chain in one process, Postgres on the
+same machine, an in-memory cache in Redis's place, 10 public monitors. Compare the rows
+with each other; they are not a server's capacity:
+
+| Request | By slug, median | By id, median | Statements, each |
+| --- | --- | --- | --- |
+| Unknown, well-formed | 1.24 ms | 1.26 ms | 2 (`SET search_path`, one indexed read) |
+| Malformed | 0.18 ms | 0.14 ms | 0 |
+| The cached page | 0.27 ms | 0.25 ms | 0 |
+
+- **Memory**: 20,000 unknown ids left the dictionary as it was, and the process does not
+  grow with them, any more than with unknown slugs. A known organization
+  takes about 505 bytes by id, against 5.6 kB by slug (its URLconf), so 10,000
+  organizations take about 5 MB in each process.
+- **Reads**: with 4 processes and 100 organizations visited at both addresses, at
+  most 800 indexed reads per 5 minutes, twice the slug's alone.
+- **The page** is built and cached once for both addresses: the key is the schema's
+  ([ADR 0009](0009-status-page-cache.md)).
+
+**When to revisit.** A customer needs several pages (per product or region), or a page
+that moves between organizations: ids of their own, with the addresses above kept for
+the first page. A customer wants the page on its own domain. Unknown ids or slugs show
+in the logs as a load on Postgres: limit them per address, both prefixes together.

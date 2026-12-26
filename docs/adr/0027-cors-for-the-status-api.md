@@ -88,3 +88,13 @@ browser script, and that is not something the product promises.
   it costly).
 - Another public endpoint needs CORS: move the headers out of `monitors/views.py`
   to one place, or adopt `django-cors-headers` once the rules stop being constant.
+
+## Amended 2026-12-26: a second address, the one to embed
+
+The status API is also at `/s/<organization_id>/status`
+([ADR 0033](0033-organization-identity-and-slug-lifecycle.md), amended the same day),
+with the same constant headers and preflight, and the same 404 without them. A page on
+another site should call that address: it never leads to another organization's status,
+which `/t/<slug>/status` does once the slug has a new holder.
+
+When to revisit: with the signals above; this amendment makes no choice of its own.

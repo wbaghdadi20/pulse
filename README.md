@@ -709,7 +709,7 @@ and repeat step 2 with the new `access_token`.
 Adding or changing an endpoint, and keeping `docs/openapi.yaml` current:
 [docs/DEVELOPMENT.md, _Changing the API_](docs/DEVELOPMENT.md#changing-the-api).
 
-Not in the schema, and named in its description: `/t/<slug>/status/live` (an HTML
+Not in the schema, and named in its description: `status/live` (an HTML
 page), the status API's `OPTIONS` preflight, `HEAD` and `OPTIONS` in general, and
 the two docs routes. The body of the alerts Pulse sends to receivers is described
 in _Alerts_ below, not in the schema.
@@ -2709,7 +2709,20 @@ again: no rows either, and one check where there had been six.
 
 ## Status page
 
-`GET /t/<slug>/status` is public: no login. For each of the organization's monitors
+The status API is public: no login. It has two addresses with the same answer:
+
+| Address | Use it to |
+| ------- | --------- |
+| `GET /s/<organization_id>/status` | embed the page or share it: it never changes, and never shows another organization |
+| `GET /t/<slug>/status` | look at it yourself. It follows the slug: once the organization is purged and its slug released, another may take the slug, and this address shows that one |
+
+`<organization_id>` is the organization's public id: any member reads it in
+`GET /t/<slug>/` or `GET /me/organizations`. It is written in lowercase with its
+hyphens; any other form answers 404. When the organization is deleted, both addresses
+answer 404; a restore brings both back. Only `status` and `status/live` exist under `/s/`
+([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)).
+
+For each of the organization's monitors
 with `is_public` set, whatever its team or contact, it returns `state`,
 `stale`, `not_checked_since`, `uptime_percent` (checks run during maintenance left out), `maintenance_percent`,
 `p95_latency_ms`, `coverage_percent` and `hours_without_checks` over the last 90 days, and its three latest incidents opened
@@ -2798,7 +2811,8 @@ docker compose exec redis redis-cli -n 1 ttl org_17::1:status:page:0.3.0   # the
 ### The live page
 
 http://localhost:8100/t/my-team/status/live is the same page for a browser. It asks
-`/t/my-team/status` every 5 seconds and redraws when something changed, so an incident
+`/t/my-team/status` every 5 seconds (opened at `/s/<organization_id>/status/live`, it asks
+`/s/<organization_id>/status`) and redraws when something changed, so an incident
 shows up, and clears, with nobody refreshing. It draws `up` green, `degraded`
 amber, `maintenance` blue, `down` red and `unknown` grey, and its first line counts
 the monitors that are not up, the worst first ("Of 4: 1 down, 1 degraded, 1 not
@@ -2830,16 +2844,17 @@ tab would hold a worker: [ADR 0025](docs/adr/0025-live-status-page.md).
 The status API has three kinds of client: the live page above, served by Pulse
 itself; programs such as curl or another server; and a page on another site, say
 a customer's `https://status.example.com`, whose script calls
-`/t/my-team/status`. A browser hands the answer to that script only if Pulse
+`/s/<organization_id>/status`. A browser hands the answer to that script only if Pulse
 allows it in `Access-Control-Allow-Origin`: that is CORS. The data is public, so
 every website may read it:
 
 ```js
-const answer = await fetch("https://pulse.example.com/t/my-team/status");
+// The organization's id, not its slug: this address never shows another organization.
+const answer = await fetch("https://pulse.example.com/s/0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07/status");
 const page = await answer.json();  // the same JSON as with curl
 ```
 
-Every answer of `/t/<slug>/status`, 304s included, carries
+Every answer of both addresses, 304s included, carries
 `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`. The
 browser's own cache already sends `If-None-Match` for a plain `fetch` like this
 one, and hands the script the kept body when Pulse answers 304. A script that
