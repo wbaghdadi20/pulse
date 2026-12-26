@@ -17,7 +17,7 @@ from core import ratelimit
 from core.db import database_clock
 from core.errors import TooManyAttemptsError
 from core.mail import one_line
-from orgs import lookup, policy
+from orgs import policy
 from orgs.limits import limits_of
 from orgs.models import Organization
 from orgs.policy import Action, Actor
@@ -52,9 +52,8 @@ def queue_ping(destination: Destination, actor: Actor) -> uuid.UUID:
 
 
 def _count(destination: Destination) -> None:
-    org = lookup.serving(current_schema())
-    assert org is not None, "a request is served in its organization"
-    limits = limits_of(org)
+    # In any state: one deleted meanwhile lets this request finish (docs/adr/0061).
+    limits = limits_of(Organization.objects.get(schema_name=current_schema()))
     key = f"destination-ping:{current_schema()}:{destination.pk}"
     now = counts_clock()
     with ratelimit.fail_closed():
