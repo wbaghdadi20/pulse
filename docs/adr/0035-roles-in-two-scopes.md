@@ -729,7 +729,7 @@ API keys' list. It is now `RECENT_PASSWORD` in `orgs/policy.py`:
 | `SET_ADMIN` | promote, demote | |
 | `TRANSFER_OWNERSHIP` | transfer | |
 | `DELETE_ORGANIZATION` | delete, restore | |
-| `MANAGE_DESTINATIONS` | create, change the target, switch on, delete, restore | read, rename, switch off, ping, retry a delivery |
+| `MANAGE_DESTINATIONS` | create, change the target, switch on, delete, restore, rotate the secret | read, rename, switch off, ping, retry a delivery |
 
 A view names its use of the action (`ActionsByMethod.uses`); a service that learns it
 from the body or a lookup calls `policy.require_recent_password`. An API key never
