@@ -90,7 +90,7 @@ there is to decide, and where it is documented.
 | First deployment on their own host | nobody has deployed Pulse from DEPLOY.md alone on a fresh machine | the staging host and who runs the drill | [docs/DEPLOY.md, _To do at handover_](DEPLOY.md#to-do-at-handover) |
 | Hosting platform and the host's firewall | tested on Docker Compose on one Linux host; no production network rules are written | where Pulse runs and what may reach it | [docs/DEPLOY.md, _What Pulse ships and tests_](DEPLOY.md#what-pulse-ships-and-tests), [ADR 0053](adr/0053-deployment-artefact.md) |
 | MFA on their GitHub accounts | Pulse requires a second factor of its owners and admins; GitHub accounts are outside Pulse | requiring it for everyone who can write to the repository or the packages | this file |
-| Dependabot alerts and GitHub's refusal of unpinned actions | off; tests and the weekly run hold the same rules | whether to turn them on | [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open), [ADR 0043](adr/0043-supply-chain-checks.md) |
+| Dependabot alerts and GitHub's refusal of unpinned actions | on (repository settings); tests and the weekly run hold the same rules | keeping them on after the repository moves | [ADR 0043](adr/0043-supply-chain-checks.md) |
 | Jira | the `jira` check fails a pull request with neither a `BGERP-<number>` link nor the label `no-jira` | which tracker and project; then the key in `.github/workflows/jira.yml` and `.github/pull_request_template.md` | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration) |
 
 ## Releases today

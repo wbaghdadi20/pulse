@@ -169,7 +169,7 @@ something signs with the key; a test fails the day something does.
   the job that publishes. The local command in DEBUGGING.md pins the Grype image
   by digest.
 - Dependabot alerts, security updates and GitHub's own refusal of unpinned
-  actions are repository settings, off today; they are the owner's.
+  actions are repository settings, on as of 2026-12-26; no file here holds them.
 - acksession has not said whether its platform requires a scanner, signed images,
   an admission policy or its own registry. This works on compose on one host with
   no account or secret. If they answer: signing (keyless cosign or their keys)
