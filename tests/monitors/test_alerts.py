@@ -16,7 +16,7 @@ from django.core import mail as django_mail
 from django.db import connection
 
 from monitors import alerting, incident_rules, services, tasks
-from monitors.models import Alert, Incident
+from monitors.models import Alert, Incident, Monitor
 from notifications.models import (
     Delivery,
     DeliveryStatus,
@@ -28,7 +28,12 @@ from notifications.models import (
 from notifications.secrets import credentials_of
 from notifications.strategies import SIGNATURE_HEADER, slack_escaped
 from orgs.policy import Actor, SecondFactor
-from tests.conftest import create_monitor, default_owner, membership_of
+from tests.conftest import (
+    create_monitor,
+    create_route,
+    default_owner,
+    membership_of,
+)
 from tests.notifications import conftest as deliveries
 from tests.notifications.conftest import START, due, webhook
 from tests.notifications.test_channels import email_destination, slack_destination
@@ -121,6 +126,64 @@ def test_an_organization_without_destinations_records_the_alert_and_sends_nothin
     assert alert.notification_id is not None
     assert deliveries_of(alert) == []
     assert queued(published) == []
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        (None, "no_matching_route"),
+        (DestinationStatus.INACTIVE, "destination_not_usable"),
+    ],
+)
+def test_an_alert_that_reaches_nobody_is_logged_once_with_ids_and_the_reason(
+    monitor, status, reason, caplog, django_capture_on_commit_callbacks
+):
+    if status is not None:
+        webhook("general", HOST)
+        Destination.objects.update(status=status)
+    caplog.set_level("INFO", logger="monitors.alerting")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        incident = incident_rules.open_incident_for(monitor)
+        incident_rules.resolve_incident(incident)
+
+    alert = Alert.objects.get(incident=incident, kind=Alert.Kind.OPENED)
+    (record,) = [r for r in caplog.records if "alert_not_routed" in r.getMessage()]
+    assert record.getMessage() == f"alert_not_routed: alert {alert.pk}, {reason}"
+    assert vars(record)["monitor_id"] == monitor.pk
+    assert (vars(record)["alert_id"], vars(record)["reason"]) == (alert.pk, reason)
+
+
+def test_every_destination_made_since_hears_the_next_incident(monitor, general):
+    """Until routes are managed, a new destination receives everything."""
+    webhook("second", "second.acme.test")
+
+    incident = incident_rules.open_incident_for(monitor)
+
+    alert = Alert.objects.get(incident=incident)
+    assert [d.destination.name for d in deliveries_of(alert)] == ["general", "second"]
+
+
+def test_an_incident_keeps_the_severity_it_opened_with(monitor, clock):
+    """And its ending goes to those told the opening, whatever routes say now."""
+    everything = webhook("general", HOST, routed=False)
+    route = create_route(everything)
+    create_route(webhook("on-call", "on-call.acme.test", routed=False), min_severity=30)
+    Monitor.objects.filter(pk=monitor.pk).update(severity=20)
+    incident = incident_rules.open_incident_for(monitor)
+    Monitor.objects.filter(pk=monitor.pk).update(severity=30)
+    route.enabled = False
+    route.save()
+
+    standing = incident_rules.reread_window(monitor)
+    assert standing is not None
+    incident_rules.resolve_incident(standing.open_now["availability"])
+
+    for kind in (Alert.Kind.OPENED, Alert.Kind.RESOLVED):
+        alert = Alert.objects.get(incident=incident, kind=kind)
+        assert [d.destination_id for d in deliveries_of(alert)] == [everything.pk]
+        assert alert.notification is not None
+        assert alert.notification.payload["body"]["severity"] == "warning"
 
 
 def test_resolving_goes_to_each_destination_told_the_opening(incident, general, clock):
@@ -220,6 +283,7 @@ def test_the_payload_is_the_documented_contract(
         "monitor_id": incident.monitor.pk,
         "incident_id": incident.pk,
         "incident_kind": "availability",
+        "severity": "critical",
         "cause": "timeout",
         "opened_at": incident.opened_at.isoformat(),
         "resolved_at": resolved_at.isoformat(),

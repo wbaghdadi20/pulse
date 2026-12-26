@@ -50,6 +50,7 @@ from . import (
     alerting,
     breakdown,
     incident_rules,
+    reading,
     reliability,
     status_page,
     target_history,
@@ -116,11 +117,10 @@ class CheckNowResult(CheckResult):
 
 
 def _monitors(caller: Actor) -> QuerySet[Monitor]:
-    """Every monitor of the organization, whoever asks (docs/adr/0036): the one place
-    a per-team "members only" switch would filter. Each with its team, its contact,
-    its newest check as `latest_check`, the kinds of its open incidents as
+    """Every monitor the caller may read, each with its team, its contact, its newest
+    check as `latest_check`, the kinds of its open incidents as
     `open_incident_kinds` and its target's dates, in one query."""
-    return _as_shown(Monitor.objects.all())
+    return _as_shown(reading.readable_by(caller))
 
 
 def _as_shown(monitors: QuerySet[Monitor]) -> QuerySet[Monitor]:

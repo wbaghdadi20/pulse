@@ -687,6 +687,11 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
     assert table_names("tenant_template") == {
         "django_migrations",
         "monitors",
+        "alert_routes",
+        "monitor_destinations",
+        "monitor_tags",
+        "route_tags",
+        "tags",
         "checks",
         "check_hours",
         "check_days",

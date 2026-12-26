@@ -199,6 +199,7 @@ KEPT = {
     "deleted_at",
     "purge_after",
     "purged_at",
+    "needs_route",
     "last_ping_at",
     "last_ping_status_code",
     "last_ping_ms",
@@ -227,7 +228,7 @@ def test_every_destination_column_is_kept_or_emptied():
 
 
 def test_one_no_delivery_names_is_deleted(acme):
-    destination = past_purge_after(create_destination())
+    destination = past_purge_after(create_destination(routed=False))
 
     outcome = purge.purge(destination.pk)
 
@@ -274,7 +275,7 @@ def test_an_email_destination_loses_its_addresses(acme):
 
 
 def test_an_emptied_one_is_deleted_by_the_run_after_its_deliveries_are_gone(acme):
-    destination = past_purge_after(create_destination())
+    destination = past_purge_after(create_destination(routed=False))
     delivery = delivery_to(destination)
     assert run.run().purged == {"destination": 1}
     assert emptied(destination)[-1] is True
@@ -572,7 +573,7 @@ def test_an_emptied_one_is_never_restored_even_with_its_purge_after_ahead(acme, 
 def test_one_audit_entry_by_the_system_without_name_or_configuration(
     acme, named, outcome
 ):
-    destination = past_purge_after(create_destination(url=URL))
+    destination = past_purge_after(create_destination(url=URL, routed=False))
     if named:
         with_text(delivery_to(destination, "failed"))
 
@@ -606,7 +607,7 @@ def test_one_audit_entry_by_the_system_without_name_or_configuration(
 
 
 def test_the_dry_run_says_delete_empty_or_wait(acme):
-    unused = past_purge_after(create_destination(name="unused"))
+    unused = past_purge_after(create_destination(name="unused", routed=False))
     used = past_purge_after(create_destination(name="used"))
     with_text(delivery_to(used, "failed"))
     busy = past_purge_after(create_destination(name="busy"))
