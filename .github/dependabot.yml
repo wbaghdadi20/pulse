@@ -6,7 +6,7 @@ updates:
     cooldown: {default-days: 7}
     insecure-external-code-execution: deny
     open-pull-requests-limit: 5
-    labels: [no-jira, dependencies]
+    labels: [dependencies]
     commit-message: {prefix: build, include: scope}
     groups:
       python-packages: {update-types: [minor, patch]}
@@ -23,7 +23,7 @@ updates:
     schedule: {interval: daily, time: "06:00", timezone: Etc/UTC}
     cooldown: {default-days: 7}
     open-pull-requests-limit: 5
-    labels: [no-jira, dependencies]
+    labels: [dependencies]
     commit-message: {prefix: build, include: scope}
     groups:
       # One PR moves an image in every directory, so they keep the same digest.
@@ -41,7 +41,7 @@ updates:
     schedule: {interval: weekly, day: monday, time: "06:00", timezone: Etc/UTC}
     cooldown: {default-days: 7}
     open-pull-requests-limit: 5
-    labels: [no-jira, dependencies]
+    labels: [dependencies]
     commit-message: {prefix: build, include: scope}
     groups:
       service-images: {patterns: ["*"], group-by: dependency-name}
@@ -57,7 +57,7 @@ updates:
     schedule: {interval: weekly, day: monday, time: "06:00", timezone: Etc/UTC}
     cooldown: {default-days: 7}
     open-pull-requests-limit: 5
-    labels: [no-jira, dependencies]
+    labels: [dependencies]
     commit-message: {prefix: ci, include: scope}
     groups:
       actions: {update-types: [minor, patch]}

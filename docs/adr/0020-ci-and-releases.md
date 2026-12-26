@@ -1,8 +1,8 @@
 # 20. Every pull request passes CI; a version tag publishes the image
 
 - Status: accepted, amended 2026-11-25 (API documentation, then the release check),
-  2026-12-07 (no check is enforced by GitHub) and 2026-12-10 (the release after a bad
-  one takes the number it needs)
+  2026-12-07 (no check is enforced by GitHub), 2026-12-10 (the release after a bad
+  one takes the number it needs) and 2026-12-26 (no check on a pull request's description)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -111,8 +111,7 @@ version from the tag.
 The Decision says the check `ci` is required on `main`. It never was: `main` has no
 branch protection and no ruleset. GitHub offers neither for a private repository on
 the free plan; the API answers 403 "Upgrade to GitHub Pro or make this repository
-public" to both. Nothing stops a merge of a pull request whose `ci`, or `jira`, is
-red.
+public" to both. Nothing stops a merge of a pull request whose `ci` is red.
 
 | Option | Gives | Costs |
 | --- | --- | --- |
@@ -125,8 +124,11 @@ docs/DEVELOPMENT.md (_Continuous integration_) says what holds.
 The repository is now public, and since 2026-12-25 a ruleset holds the third option: `main` takes only pull requests
 with `ci`, `compat`, `compose`, `backup` and `catcher` green.
 
+Amended 2026-12-26: the check that a pull request's description named its ticket is removed. It was never one of
+those five, and without it the repository depends on no ticket tracker.
+
 When to revisit: a second person who can merge, the repository made public or moved
-to a paid plan (then require `ci`, and `jira`, on `main`), or a merge found on a red
+to a paid plan (then require `ci` on `main`), or a merge found on a red
 `ci`.
 
 ## Amended 2026-12-07 (repository rules as checks)

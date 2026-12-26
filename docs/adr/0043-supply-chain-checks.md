@@ -1,7 +1,8 @@
 # 43. Supply-chain checks: pinned, watched and scanned dependencies
 
-- Status: accepted and built, 2026-12-10. Engineering choices, each with its options
-  below; the GitHub settings that strengthen them are the owner's.
+- Status: accepted and built, 2026-12-10; amended 2026-12-26 (the label on Dependabot's
+  PRs). Engineering choices, each with its options below; the GitHub settings that
+  strengthen them are the owner's.
 - Builds on: [ADR 0019](0019-image-stages-and-requirements.md) (image stages and
   requirements), [ADR 0020](0020-ci-and-releases.md) (CI and releases),
   [ADR 0029](0029-backups.md) (the backup image). Amends each of them.
@@ -114,7 +115,7 @@ something signs with the key; a test fails the day something does.
 - Dependabot watches every directory with a requirements file, a Dockerfile or a
   compose file with a third-party image, and the workflows: weekly, the
   Dockerfiles daily. Updates are grouped (minor and patch for packages and
-  actions; one PR per image across directories), labelled `no-jira`, and every
+  actions; one PR per image across directories), labelled `dependencies`, and every
   ecosystem waits 7 days (`cooldown`) before offering a release, base-image
   digests included, unless it is a security update. Python minors and majors,
   and Postgres and Redis majors, are ignored: those are deliberate moves. `ruff`
@@ -146,8 +147,8 @@ something signs with the key; a test fails the day something does.
 - Grype counts a fix in a later Python minor as "fixed": a High in CPython fixed
   only in 3.15 or 3.16 fails the gate with no 3.14 fix. The answer is a dated
   exception with that reason.
-- Dependabot PRs follow its own body, not the template; `no-jira` passes the Jira
-  check. They are merged like any other PR.
+- Dependabot PRs follow its own body, not the template. They are merged like any other
+  PR.
 - The tests in `tests/test_supply_chain.py` hold the pins, the coverage of
   Dependabot and the dated exceptions, so they keep holding if the repository
   moves or is forked.

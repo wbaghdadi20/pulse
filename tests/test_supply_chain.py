@@ -262,9 +262,6 @@ def test_dependabot_watches_every_manifest():
         )
     assert config["github-actions"]["directory"] == "/"
     for ecosystem, entry in config.items():
-        assert "no-jira" in entry["labels"], (
-            f"{ecosystem}: jira.yml fails a PR without no-jira"
-        )
         assert entry.get("cooldown") == {"default-days": 7}, (
             f"{ecosystem}: a release is offered after 7 days, unless it fixes a vulnerability"
         )
