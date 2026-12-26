@@ -139,7 +139,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   - an alert it was sending may be lost: v0.2.0 does not send it again;
   - its worker reconnects, or exits and is started again by Docker.
 
-  Run it at a quiet moment. Going back to v0.2.0 restarts both once more, on the old images.
+  Run it at a quiet moment. If you go back before `make up`, by undoing DEPLOY.md's steps 2 and 1, both restart
+  once more, on the old images. [Rolling back](../DEPLOY.md#rolling-back) after `make up` keeps the new images.
 - **Every container but Postgres has a memory limit**, the defaults above. A container that reaches its limit
   is killed and restarted.
 - **The host runs only the images whose digests the release published.** Every `make` target that starts,
