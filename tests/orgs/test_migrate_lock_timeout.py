@@ -10,33 +10,14 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, transaction
 from django.db.migrations.loader import MigrationLoader
-from django_tenants.utils import schema_context  # noqa: TID251
 
 from orgs.management.commands import migrate_all
 from orgs.preflight import Check
 from orgs.template import _compose
-from orgs.tenancy import PUBLIC_SCHEMA
-from tests.conftest import (
-    clean_public,
-    on_test_database,
-    rows_in_public,
-    schema_of,
-)
+from tests.conftest import schema_of
 from tests.orgs.test_migrate_all import last_monitors_migration
 
 BEFORE = "0014_monitor_assignee"
-
-
-@pytest.fixture
-def autocommit(django_db_setup, django_db_blocker) -> Iterator[None]:
-    """No test transaction, so another connection can hold a lock the command waits
-    for; in public, as manage.py starts. It may write nothing in public."""
-    with django_db_blocker.unblock():
-        assert on_test_database(), connection.settings_dict["NAME"]
-        before = rows_in_public()
-        with schema_context(PUBLIC_SCHEMA):  # noqa: TID251
-            yield
-        assert clean_public(before) == []
 
 
 @pytest.fixture

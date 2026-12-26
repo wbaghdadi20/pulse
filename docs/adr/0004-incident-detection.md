@@ -38,6 +38,7 @@ answer. "Is this monitor down" has one definition: an incident row with
 - Self-healing: a crash between saving a check and evaluating it is repaired by
   the next check, because nothing is carried over between runs.
 - Two queries per check instead of one row read. Both use an index and a LIMIT.
+  (So does the end of the last incident, since the amendment of 2026-12-26.)
 - N and M are global settings, bounded 1 to 10 at startup. Per-monitor
   thresholds would be two nullable columns and one line in the service.
 - A hand-opened incident on a healthy monitor resolves after M passing checks,
@@ -465,3 +466,27 @@ Two settled in the build:
   mark a window's checks once M passed, and start the window again at the change.
 - **People ask what an incident opened on**: a route that lists incidents, with these fields.
 - **A deferred item's signal**, above.
+
+## Amended 2026-12-26: when the last incident ended, from an index
+
+Every check asks when the monitor's last incident of each kind ended. The only index
+that helped was the foreign key's, on `monitor_id`, so Postgres read every incident
+the monitor ever had and sorted them. Incidents are kept for good, so each check of an
+unstable monitor cost more every month.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **An index on `(monitor_id, kind, resolved_at)`, in place of the foreign key's** (chosen) | one entry per kind, whatever the history; still two indexes that hold every incident | 1.3 MB instead of 0.3 MB for 27,000 incidents; 6 more pages touched when an incident opens and ends |
+| The same, only `WHERE resolved_at IS NOT NULL` | 3 pages less per incident | the foreign key's index must stay for the purge: three indexes, same size |
+| The last end stored on the monitor | no lookup | a second place for the truth, written by each way an incident ends |
+
+Measured on Postgres 16, one organization of 500 monitors and 26,770 incidents, two
+rounds of 31 runs in turn, on a shared development machine:
+
+| The lookup, for a monitor with | Pages before | Pages after | Time before | Time after |
+| --- | --- | --- | --- | --- |
+| 24 incidents | 63 | 19 | 0.10 ms | 0.05 ms |
+| 1,500 incidents | 1,021 | 19 | 1.2 to 1.6 ms | 0.06 ms |
+
+When to revisit: incidents get a retention, or a list of a monitor's incidents needs
+another order.

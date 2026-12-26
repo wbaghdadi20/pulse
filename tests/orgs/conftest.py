@@ -1,15 +1,26 @@
 """Acme's people for the invites and members tests: Alice the owner, Bob an admin,
 Carol a member, each logged in when a test asks."""
 
+from collections.abc import Iterator
 from datetime import timedelta
 
 import pytest
+from django.db import connection
 from django.utils import timezone
+from django_tenants.utils import schema_context  # noqa: TID251
 from rest_framework.test import APIClient
 
 from accounts.models import User
 from orgs.models import Membership
-from tests.conftest import TenantClient, membership_of, token_for
+from orgs.tenancy import PUBLIC_SCHEMA
+from tests.conftest import (
+    TenantClient,
+    clean_public,
+    membership_of,
+    on_test_database,
+    rows_in_public,
+    token_for,
+)
 
 PASSWORD = "a long passphrase for the members tests"
 
@@ -29,6 +40,18 @@ def logged_in(membership: Membership, minutes_since_login: int = 0) -> APIClient
         HTTP_AUTHORIZATION=f"Bearer {token_for(membership.user, now=login)}"
     )
     return client
+
+
+@pytest.fixture
+def autocommit(django_db_setup, django_db_blocker) -> Iterator[None]:
+    """No test transaction, so another connection can hold a lock the command waits
+    for; in public, as manage.py starts. It may write nothing in public."""
+    with django_db_blocker.unblock():
+        assert on_test_database(), connection.settings_dict["NAME"]
+        before = rows_in_public()
+        with schema_context(PUBLIC_SCHEMA):  # noqa: TID251
+            yield
+        assert clean_public(before) == []
 
 
 @pytest.fixture
