@@ -186,19 +186,15 @@ def test_a_task_queued_on_commit_that_fails_is_named_by_the_task(
 
 
 @pytest.mark.after_commit_may_fail
-def test_check_now_answers_and_alerts_while_the_status_page_cache_is_down(
+def test_an_incident_opened_answers_and_alerts_while_the_status_page_cache_is_down(
     api,
     monitor,
-    settings,
-    fake_check,
     published,
     caplog,
     monkeypatch,
     django_capture_on_commit_callbacks,
 ):
-    settings.PULSE_FAIL_THRESHOLD = 1
     create_destination()
-    fake_check(ok=False)
 
     def cache_down(self, keys, version=None):
         raise redis.exceptions.ConnectionError("Error 111 connecting to redis:6379")
@@ -206,9 +202,9 @@ def test_check_now_answers_and_alerts_while_the_status_page_cache_is_down(
     monkeypatch.setattr(LocMemCache, "delete_many", cache_down)
 
     with django_capture_on_commit_callbacks(execute=True):
-        response = api.post(f"/monitors/{monitor.pk}/check/")
+        response = api.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json")
 
-    assert response.status_code == 200
+    assert response.status_code == 201
     assert Incident.objects.filter(monitor=monitor, resolved_at__isnull=True).exists()
     (delivery_id,) = Delivery.objects.values_list("pk", flat=True)
     assert [(m.task, m.args) for m in published] == [

@@ -538,6 +538,7 @@ def test_a_503_back_soon_is_named_service_unavailable_and_back_soon_is_nowhere(
     assert target.get("http://target/").reason_phrase == "Back Soon"
     monkeypatch.setattr(outbound, "client", lambda: target)
 
+    services.check_monitor(monitor)
     checked = api.post(reverse("monitor-check", args=[monitor.pk]))
     answer = api.get(reverse("monitor-breakdown", args=[monitor.pk]))
 

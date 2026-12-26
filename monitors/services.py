@@ -64,6 +64,9 @@ from .errors import (
     TimeoutNotBelowInterval,
 )
 from .models import NEVER_DUE, TEAM_FOREIGN_KEY, Alert, Check, Incident, Monitor
+from .state import state_of
+from .thresholds import Threshold
+from .verdict import Observation, Verdict
 
 # How long a claim waits for a lock on the monitors table before its organization's
 # tick gives up; the next tick tries again.
@@ -77,13 +80,30 @@ log = logging.getLogger(__name__)
 
 
 class CheckResult(TypedDict):
-    """The answer of "check now"."""
+    """What one probe found, judged."""
 
     outcome: str
     ok: bool
     status_code: int | None
     latency_ms: int
     error_type: str | None
+
+
+class OpenIncident(TypedDict):
+    id: int
+    kind: str
+    cause: str
+    opened_at: datetime
+
+
+class CheckNowResult(CheckResult):
+    """The answer of "check now": what this probe found, then the monitor as the
+    scheduled checks left it."""
+
+    recorded: Literal[False]
+    state: str
+    open_incidents: list[OpenIncident]
+    next_check_at: datetime
 
 
 def _monitors(caller: Actor) -> QuerySet[Monitor]:
@@ -512,9 +532,40 @@ def move_monitor(actor: Actor, monitor: Monitor, team_id: int | None) -> Monitor
     return monitor
 
 
-def check_monitor_now(actor: Actor, monitor: Monitor) -> CheckResult:
+def check_monitor_now(actor: Actor, monitor: Monitor) -> CheckNowResult:
+    """A diagnostic: probes and judges as a scheduled check does, and writes nothing
+    (docs/adr/0002)."""
     policy.require(actor, Action.CHECK_MONITOR, monitor.team_id)
-    return check_monitor(monitor)
+    result = _result(*_probe_and_judge(monitor, thresholds.degraded_latency(monitor)))
+    log.info(
+        "check_now: monitor %d outcome=%s error=%s, not recorded",
+        monitor.pk,
+        result["outcome"],
+        result["error_type"],
+    )
+    # The probe can take a while: the monitor as it is now, or its 404.
+    monitor = get_monitor(monitor.pk, actor)
+    open_incidents = [
+        OpenIncident(
+            id=incident.pk,
+            kind=incident.kind,
+            cause=incident.cause,
+            opened_at=incident.opened_at,
+        )
+        for incident in Incident.objects.filter(
+            monitor=monitor, resolved_at__isnull=True
+        ).order_by("opened_at", "id")
+    ]
+    status = state_of(
+        monitor, [incident["kind"] for incident in open_incidents], timezone.now()
+    )
+    return {
+        **result,
+        "recorded": False,
+        "state": str(status.state),
+        "open_incidents": open_incidents,
+        "next_check_at": monitor.next_check_at,
+    }
 
 
 def open_incident_by_hand(
@@ -635,13 +686,10 @@ def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:
 def check_monitor(monitor: Monitor) -> CheckResult:
     """Check once, judge and record the result, then let the incident rules react."""
     threshold = thresholds.degraded_latency(monitor)
-    # Dated when the probe starts, on the clock check now and the scheduled check
-    # share: a result that finishes late is not newer than one that started after it.
+    # Dated when the probe starts, on the clock every worker shares: a result that
+    # finishes late is not newer than one that started after it.
     checked_at = database_clock()
-    observation = probe(monitor)
-    found = verdict.judge(
-        observation, monitor, None if threshold is None else threshold.ms
-    )
+    observation, found = _probe_and_judge(monitor, threshold)
     # Before the check is saved: in a window, the open outage decides its mark.
     open_now = incident_rules.reread_window(monitor)
     if open_now is None:
@@ -659,6 +707,19 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     )
     _checked(monitor.pk, checked_at)
     incident_rules.evaluate(monitor, open_now, checked_at, threshold)
+    return _result(observation, found)
+
+
+def _probe_and_judge(
+    monitor: Monitor, threshold: Threshold | None
+) -> tuple[Observation, Verdict]:
+    observation = probe(monitor)
+    return observation, verdict.judge(
+        observation, monitor, None if threshold is None else threshold.ms
+    )
+
+
+def _result(observation: Observation, found: Verdict) -> CheckResult:
     return {
         "outcome": found.outcome,
         "ok": verdict.passed(found.outcome),

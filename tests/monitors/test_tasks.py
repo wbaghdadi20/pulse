@@ -1,4 +1,4 @@
-"""The scheduled path: beat -> enqueue_due_checks -> run_check -> the "check now" service.
+"""The scheduled path: beat -> enqueue_due_checks -> run_check -> services.check_monitor.
 
 A Celery task object called like a function runs its body in-process, so the tasks
 are called directly. The tick starts in public, as in the worker, and what it queues

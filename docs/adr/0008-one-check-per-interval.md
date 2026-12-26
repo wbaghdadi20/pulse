@@ -1,7 +1,7 @@
 # 8. One check per interval: claim in Postgres, lock in Redis
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-11-22
-  (`timeout_s` below `interval_s`). Supersedes the due-detection part of
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-22
+  (`timeout_s` below `interval_s`) and 2026-12-25 ("check now" records nothing). Supersedes the due-detection part of
   [0005](0005-scheduling.md)
 - Date: 2026-11-11 (D7)
 
@@ -116,7 +116,8 @@ Two independent faults, two fixes:
   lock lies, long and recovery is slow.
 - "Check now" does not take the lock, so a manual check can overlap a scheduled
   one. The only shared decision, opening an incident, is already guarded by a
-  unique index, and losing that race is handled.
+  unique index, and losing that race is handled. (Since 2026-12-25 it shares no
+  decision at all: the last amendment.)
 - A Redis lock is not a guarantee in general: a process paused for longer than
   the TTL would still write. That is acceptable here because the damage is one
   extra check row; it would not be for something like a payment.
@@ -156,3 +157,19 @@ monitor is queued again:
   late, and two slots can come closer still.
 - A check can run past `timeout_s` ([0010](0010-check-deadline.md)): a connect and a
   first read can add up to twice it, and trickled headers run to the 75 s kill.
+
+## Amended 2026-12-25: "check now" records nothing
+
+"Check now" is a diagnostic ([ADR 0002](0002-layering.md), amended the same day): it
+writes no check, moves no `next_check_at` and opens or closes no incident. It still does
+not take the lock, and still can run beside a scheduled check:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **No lock (chosen)** | an answer at once, whatever the worker is doing; a call never makes a scheduled check skip its slot | the target can get two requests at the same moment |
+| Take the monitor's lock | one request at a time | a call during a slow check is refused or waits up to 75 s, and a scheduled check that finds the lock held is skipped: a diagnostic would lose a real sample |
+
+From this release on, only scheduled checks write to `checks`.
+
+When to revisit: a target's owner reports load from manual checks: a lower limit for them
+([ADR 0039](0039-limits-as-data-and-api-keys.md), "When to revisit").

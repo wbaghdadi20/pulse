@@ -672,15 +672,27 @@ monitors_contact_destroy = extend_schema(
     },
 )
 
+# The monitor's part of a "check now" answer while its scheduled checks pass.
+UP_ON_SCHEDULE = {
+    "recorded": False,
+    "state": "up",
+    "open_incidents": [],
+    "next_check_at": "2026-11-25T09:42:00Z",
+}
+
 monitors_check = extend_schema(
     operation_id="monitors_check",
     summary="Check a monitor now",
     description=(
-        "Calls the monitor's URL once, records the result like a scheduled check "
-        "and answers it. Always 200 once the monitor is found and your role "
-        "allows it: a target that is down is a result, with `outcome` `down`, "
-        "`ok` false and the reason in `error_type`. Takes up to `timeout_s` "
-        "seconds. No request body. "
+        "A diagnostic: calls the monitor's URL once, judges the answer as a "
+        "scheduled check does, and gives you the result. Nothing is recorded: the "
+        "monitor's state, uptime, incidents and alerts come from its scheduled "
+        "checks only, and `next_check_at` does not move. So a passing result does "
+        "not close an open incident, nor a failing one open one: `state`, "
+        "`open_incidents` and `next_check_at` say where the monitor stands. "
+        "Always 200 once the monitor is found and your role allows it: a target "
+        "that is down is a result, with `outcome` `down`, `ok` false and the reason "
+        "in `error_type`. Takes up to `timeout_s` seconds. No request body. "
         f"Who may: {TEAM_OR_ABOVE}"
     ),
     tags=["monitors"],
@@ -702,6 +714,7 @@ monitors_check = extend_schema(
                 "status_code": 200,
                 "latency_ms": 84,
                 "error_type": None,
+                **UP_ON_SCHEDULE,
             },
         ),
         OpenApiExample(
@@ -714,6 +727,7 @@ monitors_check = extend_schema(
                 "status_code": 200,
                 "latency_ms": 1240,
                 "error_type": None,
+                **UP_ON_SCHEDULE,
             },
         ),
         OpenApiExample(
@@ -726,6 +740,31 @@ monitors_check = extend_schema(
                 "status_code": None,
                 "latency_ms": 5003,
                 "error_type": "timeout",
+                **UP_ON_SCHEDULE,
+            },
+        ),
+        OpenApiExample(
+            "passes_with_an_incident_open",
+            summary="Passes, with an incident still open",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "outcome": "up",
+                "ok": True,
+                "status_code": 200,
+                "latency_ms": 91,
+                "error_type": None,
+                "recorded": False,
+                "state": "down",
+                "open_incidents": [
+                    {
+                        "id": 31,
+                        "kind": "availability",
+                        "cause": "3 failed checks in a row",
+                        "opened_at": "2026-11-25T09:38:02Z",
+                    }
+                ],
+                "next_check_at": "2026-11-25T09:42:00Z",
             },
         ),
     ],

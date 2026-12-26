@@ -1828,9 +1828,29 @@ stored them. A month older than the daily figures kept (`PULSE_DAILY_ROLLUP_DAYS
 answers 400. Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a
 development laptop.
 
+### Check now
+
+`POST /t/<slug>/monitors/<id>/check/` is a diagnostic: it calls the URL once, with
+the same address rules, timeout and verdict as a scheduled check, and answers what it
+found. It records nothing. The monitor's state, uptime, incidents, alerts and next
+check come from its scheduled checks only, so the answer gives both, side by side:
+
+```json
+{"outcome": "up", "ok": true, "status_code": 200, "latency_ms": 91, "error_type": null,
+ "recorded": false, "state": "down",
+ "open_incidents": [{"id": 31, "kind": "availability", "cause": "3 failed checks in a row",
+                     "opened_at": "2026-11-25T09:38:02Z"}],
+ "next_check_at": "2026-11-25T09:42:00Z"}
+```
+
+Here the service answers again, but its incident stays open until enough scheduled
+checks in a row pass (`time_to_resolve_s`). On a slow monitor, shorten `interval_s`:
+if the last result is older than the new interval, the next check is due at once. Why:
+[ADR 0002](docs/adr/0002-layering.md), amended 2026-12-25.
+
 ### Incidents and flap protection
 
-Every check result feeds a small state machine (`monitors/incidents.py`):
+Every scheduled check's result feeds a small state machine (`monitors/incidents.py`):
 
 - No open incident and the last **N** checks all failed → open an incident.
 - Open incident and the last **M** checks all passed → resolve it.
@@ -1917,7 +1937,7 @@ Monitor, team, invite, member, ownership, API key, destination and delivery path
 | `DELETE /t/<slug>/`                           | yes            | after the first call the organization is deleted; a second answers 404 and changes nothing: `purge_after` keeps the first deletion's time                                   |
 | `POST /me/organizations/<slug>/restore`       | yes            | after the first call the organization is back; a second answers 404 and changes nothing                                                                                    |
 | `POST /monitors/`                             | no             | each call tries to create a new monitor (the second one gets 409 only because names are unique)                                                                            |
-| `POST /monitors/<id>/check/`                  | no             | each call makes a new request to the target and records a new result                                                                                                       |
+| `POST /monitors/<id>/check/`                  | no             | each call makes a new request to the target; nothing is recorded (_Check now_)                                                                                             |
 | `POST /invites/`                              | no             | each call makes a new invite with a token of its own, and each works until used, revoked or expired: after a lost answer, revoke the extra one                             |
 | `DELETE /invites/<id>/`                       | yes            | after the first call the invite is revoked; a second answers 404 and changes nothing                                                                                       |
 | `POST /invites/<id>/resend/`                  | no             | each call makes a new token and mails it, and the one before stops working; at most `invite_resends_per_hour` a clock hour                                               |
@@ -2325,8 +2345,7 @@ is `/t/<slug>/monitors/5/incidents/`) returned one 201 and nineteen 409s, and no
 
 ## Scheduled checks and alerts
 
-Until D5 Pulse only checked when someone called "check now". Now it checks on its
-own, with Celery:
+Pulse checks on its own, with Celery:
 
 ```
 beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), in each organization's schema in turn
@@ -2335,7 +2354,7 @@ beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), 
                                   │         (now() + interval_s once a whole slot was missed)
                                   └─▶ redis ──▶ worker: run_check(monitor_id)  (one message per claimed monitor)
                                                    │  lock:<schema>:monitor:<id> in redis, skip if another worker holds it
-                                                   └─▶ services.check_monitor(): the same code as "check now"
+                                                   └─▶ services.check_monitor()
                                                          saves the check, stamps last_checked_at,
                                                          opens / resolves incidents
 ```
@@ -2676,7 +2695,7 @@ function, `monitors.state.state_of`
 
 **Results that finish late.** A check is dated when its probe starts, on the
 database clock, and `last_checked_at` never moves back. A scheduled check that
-times out after 30 s is older than a check now that started 5 s after it, so it
+times out after 30 s is older than one that started 5 s after it, so it
 neither replaces the newer result as `latest_check` nor counts after it in the
 incident rules.
 
@@ -3724,7 +3743,7 @@ rest:
 | The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether a breaking change is allowed: a commit since the tag is marked breaking (`type!: ` or a `BREAKING CHANGE:` footer) while the version is still the tag's, or the version is on a new line (a new minor below 1.0, a new major from 1.0). The run's summary names the commit or the version that allowed it |
 | API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with `--deprecation-days-stable 90`: fails on an error-level change, such as a removed field, unless the step before allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation) |
 | New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
-| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, with a second factor where the release has them, teams, monitors, check now, uptime, status page, a scheduled check, and, where the release has destinations, an incident's alert received by the drill's catcher, signed with its destination's secret). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
+| Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, with a second factor where the release has them, teams, monitors, check now, uptime, status page, a scheduled check, and, where the release has destinations, the alert of an incident that scheduled checks open, received by the drill's catcher, signed with its destination's secret). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
 
 To run the drill on a machine, build both images, write an env file whose database
 is empty, and run

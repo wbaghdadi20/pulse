@@ -381,11 +381,9 @@ def broker(monkeypatch) -> Callable[[bool], None]:
     return switch
 
 
-def test_check_now_while_the_broker_is_down_answers_and_the_sweep_sends_after(
+def test_an_incident_opened_while_the_broker_is_down_answers_and_the_sweep_sends_after(
     api,
     clock,
-    settings,
-    fake_check,
     broker,
     published,
     receiver,
@@ -394,17 +392,15 @@ def test_check_now_while_the_broker_is_down_answers_and_the_sweep_sends_after(
     django_capture_on_commit_callbacks,
 ):
     clock.to(timezone.now())
-    settings.PULSE_FAIL_THRESHOLD = 1
     webhook("general", GENERAL)
     monitor = create_monitor()
     cache.set(status_page.cache_key(), "the page before the incident")
-    fake_check(ok=False)
     broker(False)
 
     with django_capture_on_commit_callbacks(execute=True):
-        response = api.post(f"/monitors/{monitor.pk}/check/")
+        response = api.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json")
 
-    assert response.status_code == 200
+    assert response.status_code == 201
     assert Incident.objects.filter(monitor=monitor, resolved_at__isnull=True).exists()
     delivery = Delivery.objects.get()
     assert delivery.status == DeliveryStatus.PENDING

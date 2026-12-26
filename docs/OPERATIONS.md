@@ -708,20 +708,18 @@ start-up banner in development.
 Each request gets an id: the caller's `X-Request-ID` if it sent one of 1 to 64
 characters from `[A-Za-z0-9._-]`, otherwise a new uuid4. It comes back in the
 response's `X-Request-ID` header and is on every line the request causes,
-including in the containers that run the tasks it queues. Here the third failed
-"check now" opens an incident, and the alert it queues is delivered by
-`deliveries` under the same id:
+including in the containers that run the tasks it queues. Here an incident opened by
+hand queues an alert, and `deliveries` sends it under the same id:
 
 ```bash
-curl -X POST localhost:8100/t/my-team/monitors/8/check/ -H "Authorization: Bearer $TOKEN" \
-  -H 'X-Request-ID: demo-check-3'
-docker compose logs --no-log-prefix api worker deliveries | jq -R -c 'fromjson? | select(.request_id == "demo-check-3")'
+curl -X POST localhost:8100/t/my-team/monitors/8/incidents/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -H 'X-Request-ID: demo-incident-1' -d '{"cause": "planned work"}'
+docker compose logs --no-log-prefix api worker deliveries | jq -R -c 'fromjson? | select(.request_id == "demo-incident-1")'
 ```
 
-```json
-{"level": "INFO", "logger": "core.middleware", "message": "request finished", "method": "POST", "path": "/t/my-team/monitors/8/check/", "status": 200, "duration_ms": 86, "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "time": "2026-11-13T08:02:47.486868+00:00"}
-{"level": "INFO", "logger": "notifications.deliveries", "message": "delivery_sent: 3", "request_id": "demo-check-3", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "my-team", "task_id": "7dbfae3c-c642-4c6e-a636-5b15427f683f", "task": "notifications.tasks.send_delivery", "time": "2026-11-13T08:02:47.497594+00:00"}
-```
+It prints the `request finished` line of `api` (`POST`, the path, `201`) and, for each
+of the organization's destinations, a `delivery_sent` line of `deliveries`, with its
+`task_id`.
 
 A scheduled check was queued by the tick (`beat` sends it, `scheduler` runs it),
 not by a request, so its lines have a `task_id` and no `request_id`. One

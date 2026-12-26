@@ -72,6 +72,17 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   follows the rule the 30- and 90-day ones already did. No field changes and nothing is to be done, but the
   figure can move at the upgrade with no change in the service: 19 checks of 100 ms and one timeout of 30 s gave
   1,595 and give 100; checks of 100, 200 and 300 ms gave 290 and give 300.
+- **"Check now" no longer counts** ([ADR 0002](../adr/0002-layering.md), amended 2026-12-25).
+  `POST /t/<slug>/monitors/<id>/check/` calls the URL and answers what it found, and records nothing: uptime,
+  latency, coverage, targets, the status page, incidents and alerts come from scheduled checks only. Its answer
+  keeps its fields and adds `recorded` (always `false`), `state`, `open_incidents` and `next_check_at`.
+  - A script that called it to add checks, or to open or close an incident, no longer does. An incident ends when
+    enough scheduled checks in a row pass (the monitor's `time_to_resolve_s`). To confirm a repair sooner on a slow
+    monitor, shorten its `interval_s`: it is due at once if its last result is older than the new interval.
+  - Manual checks made before the upgrade stay in the figures: 7 days in the raw checks
+    (`PULSE_RAW_CHECK_DAYS`), 91 days in the hourly sums, 400 days in the daily ones (`PULSE_DAILY_ROLLUP_DAYS`).
+    They were stored like scheduled ones, so Pulse cannot tell them apart or remove them. An `api` still on v0.2.0
+    during the upgrade, or after a rollback, records them as before.
 - **A check reads at most 1 MiB of an answer, decompressed** ([ADR 0010](../adr/0010-check-deadline.md)). A
   monitor with `assertions` whose body is longer fails with `assertion_failed` and opens an incident as any
   failure does. One without `assertions` on a page over 1 MiB is judged once its first MiB has come, so one that
@@ -109,5 +120,5 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 
 ## Deprecated
 
-None. Nothing in v0.2.0's API was deprecated, given a sunset or removed in this release: the one change a client
-may notice, the invite answer's `token`, is listed above.
+None. Nothing in v0.2.0's API was deprecated, given a sunset or removed in this release: the changes a client
+may notice, the invite answer's `token` and a "check now" that records nothing, are listed above.

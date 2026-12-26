@@ -97,19 +97,6 @@ def test_patch_answers_with_the_latest_check(api, monitor):
     assert body["latest_check"]["ok"] is True
 
 
-def test_check_now_becomes_the_latest_check(api, monitor, fake_check):
-    fake_check(ok=False, error_type="timeout")
-    api.post(f"/monitors/{monitor.pk}/check/")
-
-    latest = api.get(f"/monitors/{monitor.pk}/").json()["latest_check"]
-
-    assert (latest["outcome"], latest["ok"], latest["error_type"]) == (
-        "down",
-        False,
-        "timeout",
-    )
-
-
 @pytest.mark.parametrize("count", [1, 5])
 def test_listing_monitors_takes_four_queries_however_many_there_are(
     api, db, django_assert_num_queries, count
