@@ -6090,7 +6090,9 @@ paths:
         and `next_check_at` say where the monitor stands. Always 200 once the monitor
         is found and your role allows it: a target that is down is a result, with
         `outcome` `down`, `ok` false and the reason in `error_type`. Takes up to `timeout_s`
-        seconds. No request body. Who may: a lead or a member of the monitor''s team,
+        seconds. One runs at a time in an organization, and only a few in all of Pulse:
+        with no place free, 429 with `limit` `checks_now_at_once`, and nothing is
+        called. No request body. Who may: a lead or a member of the monitor''s team,
         an admin or the owner; for a monitor in no team, an admin or the owner.'
       summary: Check a monitor now
       parameters:
@@ -6273,11 +6275,17 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                     limit: organization_requests_per_minute
                   summary: organization over its limit
-          description: Over a rate limit. `Retry-After` says in how many seconds to
-            try again. A person is counted per address. An API key is counted per
+                AnotherCheckNowRunning:
+                  value:
+                    detail: Request was throttled. Expected available in 5 seconds.
+                    limit: checks_now_at_once
+                  summary: another check now running
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
-            `limit` for any key.
+            `limit` for any key. Or another check now is still running, in this organization
+            or elsewhere in Pulse: `limit` is `checks_now_at_once`.'
   /t/{slug}/monitors/{id}/uptime/:
     get:
       operationId: monitors_uptime
@@ -14227,7 +14235,7 @@ components:
             every key of the organization''s together; `invite_resends_per_hour`:
             the resends of one invite; `destination_pings_per_minute`, `destination_pings_per_hour`:
             the tests of one destination; `manual_retries_per_hour`: the deliveries
-            sent again by hand.'
+            sent again by hand; `checks_now_at_once`: another check now is still running.'
       required:
       - detail
       - limit

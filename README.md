@@ -1862,6 +1862,13 @@ checks in a row pass (`time_to_resolve_s`). On a slow monitor, shorten `interval
 if the last result is older than the new interval, the next check is due at once. Why:
 [ADR 0002](docs/adr/0002-layering.md), amended 2026-12-25.
 
+The api waits for the target meanwhile, so one "check now" runs at a time in an
+organization, and `WEB_CONCURRENCY` - 1 in all of Pulse (1 by default). With no place
+free the answer is `429` with `Retry-After: 5` and `"limit": "checks_now_at_once"`, and
+nothing is called; the api logs `check_now_refused`. Scheduled checks run in the worker
+and never wait for one. Why:
+[ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-26.
+
 ### Incidents and flap protection
 
 Every scheduled check's result feeds a small state machine (`monitors/incidents.py`):
@@ -3474,7 +3481,8 @@ period; why, and what would repair the lost alert better:
   revoked because one of its refresh tokens was sent twice (a `refresh token
   reused` warning in the api's log). Log in again.
 - **429 Too Many Requests**: the rate limit. `Retry-After` says how many seconds
-  are left in the minute. A 429 on `/login` with the right password, from an
+  are left in the minute. With `"limit": "checks_now_at_once"`: another "check now"
+  is still running. A 429 on `/login` with the right password, from an
   address that has not tried 5 times: someone has made 10 wrong guesses at that
   email this minute. `GET /me/activity`, once logged in, shows them as
   `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts

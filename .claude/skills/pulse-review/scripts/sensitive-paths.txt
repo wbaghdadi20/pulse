@@ -70,6 +70,7 @@ monitors/status_page.py
 
 # Redis locks and per-organization tasks
 monitors/locks.py
+monitors/at_once.py
 monitors/tasks.py
 
 # Raw SQL

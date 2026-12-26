@@ -86,6 +86,8 @@ TENANT_REJECT_EXISTING_SCHEMA = True
 TENANT_LIMIT_SET_CALLS = True
 # Tenants are migrated oldest first, so a failure always stops at the same one.
 TENANT_MIGRATION_ORDER = ["id"]
+# The API's processes, each answering one request at a time (gunicorn.conf.py).
+WEB_CONCURRENCY = env_int("WEB_CONCURRENCY", default=2)
 # How long a signup waits for any lock (its turn to clone, or another signup with
 # the same email) before answering 503. A waiting signup holds a worker.
 PULSE_SIGNUP_LOCK_TIMEOUT_MS = env_int("PULSE_SIGNUP_LOCK_TIMEOUT_MS", default=2000)

@@ -136,6 +136,12 @@ def test_out_of_range_proxy_count_is_reported(settings, value):
     assert [e.id for e in pulse_errors()] == ["pulse.E009"]
 
 
+@pytest.mark.parametrize("value", [-1, 0, 51])
+def test_out_of_range_api_processes_are_reported(settings, value):
+    settings.WEB_CONCURRENCY = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E046"]
+
+
 @pytest.mark.parametrize("value", [-1, 63_072_001])
 def test_out_of_range_hsts_seconds_is_reported(settings, value):
     settings.PULSE_HSTS_SECONDS = value

@@ -1,7 +1,7 @@
 # 10. A check has a total deadline, not only a timeout per wait
 
-- Status: accepted; amended 2026-12-02 (an answer after `timeout_s` is judged a timeout, ADR 0037)
-  and 2026-12-14 (a body is read up to 1 MiB, decompressed)
+- Status: accepted; amended 2026-12-02 (an answer after `timeout_s` is judged a timeout, ADR 0037),
+  2026-12-14 (a body is read up to 1 MiB, decompressed) and 2026-12-26 (how many "check now" run at once)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -127,3 +127,72 @@ checks fail with `assertion_failed` while the body holds): then a bounded
 `PULSE_*` setting with a start check (ADR 0032). Also when a worker runs so many
 checks at once that four times the limit each matters, and when checks are to
 say why an assertion failed (ADR 0023): the cut is then stored with the check.
+
+## Amended 2026-12-26: how many "check now" run at once
+
+A "check now" keeps an API process waiting for the target: up to `timeout_s` (30 s at most), twice that at worst, and
+60 s when gunicorn kills it. Two processes are the default. Two calls on a target that accepts and never answers kept
+`GET /health` and another organization's status page waiting for 29.6 s (measured). Two colleagues trying the same
+site do it without meaning to. A limit per minute does not help: 2 calls are enough, and 10 a minute would be 300 s of
+waiting for two processes that have 120.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A limit on how many run at once** (chosen) | one process always free of them; a few lines; the endpoint keeps its contract | a second person waits, or tries again |
+| Run it in the worker, the request waiting for the result | nothing: the process of the API waits all the same | the scheduled checks' processes too |
+| Run it in the worker, the client asking for the result | the API never waits | a new contract for a public endpoint, a stored result with an end, and diagnostics competing with scheduled checks |
+| gunicorn threads | more requests at once | still a finite number; Pulse was never run with threads |
+
+| Number | From |
+| --- | --- |
+| 1 in an organization | two people of one organization look at the same incident; the first answer serves both. It also keeps one organization from taking every place where there are several |
+| `WEB_CONCURRENCY` - 1 in the installation, at least 1 | what leaves one process for everything else. With 1 process there is none to leave: a "check now" then stops the API until it ends, and refusing it always would remove the endpoint |
+| `Retry-After` 5 s | nobody knows when the running one ends. Assumed: most targets answer in under a second, so 5 s is long enough; someone waiting for a target that hangs asks 12 times a minute at most, each refused in milliseconds. The check: `check_now_refused` lines of one organization that follow each other every few seconds |
+| `WEB_CONCURRENCY` from 1 to 50 (`pulse.E046`) | with 0 gunicorn starts and answers nobody. Each process holds a Postgres connection while it answers, and Postgres' default is 100: half is left for the workers and a second api container |
+
+One at a time is room for hundreds an hour when targets answer, and one a minute when they hang.
+
+| Where the places are kept | Gives | Costs |
+| --- | --- | --- |
+| **Locks of the request's database session** (`pg_try_advisory_lock`, `monitors/at_once.py`; chosen) | a killed process frees its place with its connection (measured: 0.4 s after a container's kill); no expiry to choose; works with Redis down | needs a connection per request, which Pulse has: a pooler that shares one between transactions would break it, as it would `migrate_all`; a host that vanishes keeps its place until Postgres' TCP keepalive gives up, which matters only with api containers on several hosts |
+| The Redis lock of [ADR 0008](0008-one-check-per-interval.md) | already written | a killed request keeps its place until an expiry above 60 s; a rule for when Redis is down |
+| A count in each process | nothing to share | processes do not see each other's |
+
+Refused before anything is called, after the role's 403. Each refusal logs `check_now_refused` with `limit` and
+`place`: `organization` when its own "check now" is running, `process` when others hold every place.
+
+Tried on the image, two api containers of two processes on one database, and once more behind the shipped proxy: while
+one "check now" waited, every other got its 429 within 0.1 s, on both containers, and `/health` answered in 0.05 s at most.
+
+**Why not three processes by default**, which would leave one free even while another slow request holds the second:
+they do not fit in the api's 512 MB. One container each, no swap, 500 monitors with 90 days of figures, all processes
+busy at once (measured 2026-12-26):
+
+| Peak of the container | 2 processes | 3 processes |
+| --- | --- | --- |
+| At rest | 178 MiB | 248 MiB |
+| A login in each | 379 MiB | 549 MiB |
+| After the 90-day report, the status page and `/schema`, a login in each | 447 MiB | 638 MiB |
+| With `PULSE_API_MEMORY=512m` | nothing killed | 9 processes killed in about a minute, 5 of the first 30 logins lost |
+
+So gunicorn takes about 50 MiB and each process about 200, half of it for the length of a login: argon2 fills 100 MiB for
+each password. gunicorn's `--preload`, which shares the code between processes, peaked at 644 MiB. An operator with the memory
+sets `WEB_CONCURRENCY=3` and `PULSE_API_MEMORY=768m`.
+
+Known limits:
+
+- One member can keep the only place busy with a target that hangs, for up to a minute a call, and call again; everybody's
+  "check now" then answers 429. Scheduled checks go on.
+- The process left free is not kept for anything: with two, another slow request at the same moment makes the rest of the
+  API wait until one of them ends (measured: `/health` waited as long as the check). With three it answered in 0.02 s.
+- Making or changing a monitor or a destination waits for DNS ([ADR 0015](0015-ssrf-guard.md)). This limit does not fit
+  there: it would refuse ordinary creations that happen together. Destination tests, alerts and mail are sent by
+  `deliveries`, never by the API.
+
+When to revisit:
+
+- `check_now_refused` with `place` `process` on most days: other organizations are in the way. Raise `WEB_CONCURRENCY`,
+  with 200 MiB of `PULSE_API_MEMORY` for each process. Lines with `organization` are one organization's own, and more
+  processes do not change them.
+- `/health` takes seconds while a "check now" runs: three processes, with the memory above.
+- The API moves to threads or an asynchronous server: a waiting request then costs little, and the limit can rise.

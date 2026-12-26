@@ -48,6 +48,7 @@ from teams.services import given_team
 
 from . import (
     alerting,
+    at_once,
     breakdown,
     incident_rules,
     reliability,
@@ -558,7 +559,9 @@ def check_monitor_now(actor: Actor, monitor: Monitor) -> CheckNowResult:
     """A diagnostic: probes and judges as a scheduled check does, and writes nothing
     (docs/adr/0002)."""
     policy.require(actor, Action.CHECK_MONITOR, monitor.team_id)
-    result = _result(*_probe_and_judge(monitor, thresholds.degraded_latency(monitor)))
+    with at_once.place_for_a_check_now():
+        found = _probe_and_judge(monitor, thresholds.degraded_latency(monitor))
+    result = _result(*found)
     log.info(
         "check_now: monitor %d outcome=%s error=%s, not recorded",
         monitor.pk,

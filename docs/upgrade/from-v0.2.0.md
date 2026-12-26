@@ -72,6 +72,10 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   untagged `main` whose `.env` says `PULSE_GRACE_DAYS=7` keeps 7 until the line is changed. The setting is how long
   something can be restored, not how long raw checks or backups are kept
   ([OPERATIONS.md → What the grace period keeps](../OPERATIONS.md#what-the-grace-period-keeps)).
+- **One "check now" at a time in an organization**, and `WEB_CONCURRENCY` - 1 in the installation
+  ([ADR 0010](../adr/0010-check-deadline.md)): with no place free, `POST …/check/` answers 429 with `Retry-After: 5` and
+  `limit` `checks_now_at_once`. Before, two on slow targets stopped the API. A script that checks several monitors calls
+  them one after another. `WEB_CONCURRENCY` must now be from 1 to 50 (`pulse.E046`).
 - **New values in answers.** A client that rejects values it does not know must accept: `invalid` in a check's
   `outcome` and `tls` in its `error_type` (monitor answers and `POST …/check/`), `unknown` in a monitor's
   `state` on `GET /t/<slug>/status`, and `password_reset` and the `mfa_*` actions in `GET /me/activity`.
