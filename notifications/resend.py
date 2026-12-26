@@ -15,8 +15,9 @@ from audit.actions import Action as Audited
 from audit.recording import Target
 from core import ratelimit
 from core.errors import TooManyAttemptsError
-from orgs import lookup, policy
+from orgs import policy
 from orgs.limits import limits_of
+from orgs.models import Organization
 from orgs.policy import Action, Actor
 from orgs.tenancy import current_schema, on_commit
 
@@ -95,8 +96,8 @@ def _refusal(order: ItsOrder) -> NotRetried | None:
 
 
 def _count() -> None:
-    org = lookup.serving(current_schema())
-    assert org is not None, "a request is served in its organization"
+    # In any state: one deleted meanwhile lets this request finish (docs/adr/0061).
+    org = Organization.objects.get(schema_name=current_schema())
     with ratelimit.fail_closed():
         decision = ratelimit.fixed_window(
             f"delivery-retry:{current_schema()}",
