@@ -13,6 +13,7 @@ from datetime import datetime
 from django.db import connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
+from psycopg import sql
 
 from accounts.mfa import with_second_factor
 from accounts.models import User, session_is_open
@@ -86,13 +87,20 @@ def roles_held_by(user: User) -> list[str]:
     )
 
 
-def require_active_member(membership_id: int, field: str = "contact_id") -> Membership:
+def require_active_member(
+    membership_id: int, field: str = "contact_id", *, lock: bool = False
+) -> Membership:
     """The membership, with its user and organization, if it is active in the
     organization the connection is in; NotAnActiveMember on `field` otherwise.
+    `lock`: it cannot end before the caller's transaction does, so what is stored
+    about it is there for its end to clear. Taken before any monitor's row, as the
+    end of a membership takes them.
 
     Tenant rows reference memberships without a database constraint (no foreign key
     crosses schemas), so every service that stores one calls this first.
     """
+    if lock:
+        _lock_for_share("memberships", membership_id)
     membership = (
         Membership.objects.active()
         .select_related("user", "organization")
@@ -104,6 +112,27 @@ def require_active_member(membership_id: int, field: str = "contact_id") -> Memb
     if membership is None:
         raise NotAnActiveMember(membership_id, field)
     return membership
+
+
+def _lock_for_share(table: str, pk: int) -> None:
+    """Readers of the row do not wait for each other; whoever changes it waits for
+    them. Django's select_for_update has no FOR SHARE."""
+    assert connection.in_atomic_block, "a lock lasts one transaction"
+    with connection.cursor() as cursor:
+        cursor.execute(
+            sql.SQL("SELECT FROM {} WHERE id = %s FOR SHARE").format(
+                sql.Identifier(table)
+            ),
+            [pk],
+        )
+
+
+def hold_active_account(user_id: int) -> bool:
+    """Whether the account is active, and it stays so until the transaction ends: a
+    deactivation refuses an owner, so whoever makes someone one, or brings back
+    their organization, holds their account first. After the organization's row."""
+    _lock_for_share("users", user_id)
+    return User.objects.filter(pk=user_id, is_active=True).exists()
 
 
 def members_of(org: Organization) -> QuerySet[Membership]:
@@ -191,9 +220,10 @@ def role_again(
     return fresh
 
 
-def active_member_with_email(email: str) -> Membership:
+def active_member_with_email(email: str, *, lock: bool = False) -> Membership:
     """The active member with this email of the organization the connection is in,
-    with their account and the organization; NoActiveMemberWithEmail otherwise."""
+    with their account and the organization; NoActiveMemberWithEmail otherwise.
+    `lock`: as require_active_member's."""
     membership = (
         Membership.objects.active()
         .select_related("user", "organization")
@@ -207,6 +237,11 @@ def active_member_with_email(email: str) -> Membership:
     )
     if membership is None:
         raise NoActiveMemberWithEmail
+    if lock:
+        try:
+            return require_active_member(membership.pk, lock=True)
+        except NotAnActiveMember:
+            raise NoActiveMemberWithEmail from None
     return membership
 
 
@@ -215,7 +250,7 @@ def log_change(
     actor_id: int | None,
     target: str,
     org: Organization,
-    **fields: int | str,
+    **fields: int | str | list[int],
 ) -> None:
     """One line per change, who did what to what, where, with the ids of what it
     changed and any field to filter on. Never a token. The audit log's entry is the
@@ -263,7 +298,7 @@ def change_role(
         after: dict[str, object] = {"role": role}
         revoked: list[tuple[int, str]] = []
         if role == Membership.Role.MEMBER:
-            revoked = _revoke(
+            revoked = revoke(
                 Invite.objects.pending(now).filter(
                     organization=org, created_by_id=target.user_id
                 ),
@@ -281,7 +316,7 @@ def change_role(
                 after,
                 subject=target,
             )
-            _record_revoked(revoked, now)
+            record_revoked_with(revoked, now)
         target.role = role
     log_change(
         "member_role_changed",
@@ -307,7 +342,7 @@ def transfer_ownership(
     with transaction.atomic():
         org = lock_organization(caller.organization_id)
         actor = require_again(caller, policy.Action.TRANSFER_OWNERSHIP, factor)
-        revoked = _revoke(
+        revoked = revoke(
             Invite.objects.pending(now).filter(
                 organization=org,
                 created_by_id=actor.user_id,
@@ -334,7 +369,9 @@ def transfer_ownership(
             target is None
             or target.pk == owner.pk
             or target.user_id is None
+            or target.removed_at is not None
             or target.role != Membership.Role.ADMIN
+            or not hold_active_account(target.user_id)
         ):
             raise NotTransferable
         # Demoted first: uq_membership_one_owner is checked at each statement.
@@ -354,7 +391,7 @@ def transfer_ownership(
                 },
                 subject=new_owner,
             )
-            _record_revoked(revoked, now)
+            record_revoked_with(revoked, now)
     log_change(
         "ownership_transferred",
         actor.user_id,
@@ -367,7 +404,7 @@ def transfer_ownership(
     return new_owner
 
 
-def _revoke(pending: QuerySet[Invite], now: datetime) -> list[tuple[int, str]]:
+def revoke(pending: QuerySet[Invite], now: datetime) -> list[tuple[int, str]]:
     """The invites revoked, with their emails, by id. Under the organization's lock:
     no invite is made, used or revoked between the read and the UPDATE."""
     revoked = list(pending.order_by("pk").values_list("pk", "email"))
@@ -375,11 +412,18 @@ def _revoke(pending: QuerySet[Invite], now: datetime) -> list[tuple[int, str]]:
     return revoked
 
 
-def _record_revoked(revoked: list[tuple[int, str]], now: datetime) -> None:
+def record_revoked_with(revoked: list[tuple[int, str]], now: datetime) -> None:
     """Pulse's own entries for the invites a change revoked with it (docs/adr/0044):
     the same request id as the change's."""
-    for pk, email in revoked:
-        record_revoked(audit.SYSTEM, pk, email, now)
+    audit.record_consequences(
+        Audited.INVITE_REVOKED,
+        [
+            audit.Consequence(
+                Target("invite", pk), {"revoked_at": None}, {"revoked_at": now}, email
+            )
+            for pk, email in revoked
+        ],
+    )
 
 
 def record_revoked(actor: audit.Acting, pk: int, email: str, now: datetime) -> None:

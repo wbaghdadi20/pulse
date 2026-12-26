@@ -142,7 +142,7 @@ def _mint(user_id: int) -> Minted | None:
     token = secrets.token_urlsafe(32)
     with transaction.atomic():
         user = User.objects.select_for_update(no_key=True).filter(pk=user_id).first()
-        if user is None or not user.has_usable_password():
+        if user is None or not user.is_active or not user.has_usable_password():
             return None
         PasswordReset.objects.update_or_create(
             user=user,

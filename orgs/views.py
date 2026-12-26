@@ -13,7 +13,7 @@ from accounts.permissions import sensitive
 from core.pagination import DefaultPagination
 from teams import services as team_services
 
-from . import invites, members, openapi, services
+from . import departures, invites, members, openapi, services
 from .permissions import (
     Allows,
     RoleAllows,
@@ -218,12 +218,17 @@ class MemberListView(ActionsByMethod):
 
 
 class MemberDetailView(APIView):
-    """/t/<slug>/members/<pk>/ : promoting a member or demoting an admin."""
+    """/t/<slug>/members/<pk>/ : promoting a member or demoting an admin, and
+    removing one. An admin's removal is the owner's: the service checks that, then
+    the second factor and the password."""
 
     def get_permissions(self) -> list[Any]:
         if self.request.method == "PATCH":
             return [permission() for permission in sensitive(Allows(Action.SET_ADMIN))]
-        return list(super().get_permissions())
+        permissions = list(super().get_permissions())
+        if self.request.method == "DELETE":
+            permissions.append(RoleAllows(Action.REMOVE_MEMBER)())
+        return permissions
 
     @openapi.members_partial_update
     def patch(self, request: Request, pk: int) -> Response:
@@ -236,6 +241,30 @@ class MemberDetailView(APIView):
             factor=current_factor(request),
         )
         return Response(OrganizationMemberSerializer(member).data)
+
+    @openapi.members_destroy
+    def delete(self, request: Request, pk: int) -> Response:
+        departures.remove_member(
+            current_membership(request),
+            pk,
+            recent_password=accounts.password_is_recent(current_access(request)),
+            factor=current_factor(request),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class LeaveView(APIView):
+    """/t/<slug>/leave : the caller leaves the organization; its owner, once alone,
+    deletes it by leaving."""
+
+    @openapi.organization_leave
+    def post(self, request: Request) -> Response:
+        departures.leave(
+            current_membership(request),
+            recent_password=accounts.password_is_recent(current_access(request)),
+            factor=current_factor(request),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class OwnershipView(APIView):

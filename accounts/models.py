@@ -38,6 +38,9 @@ class User(AbstractBaseUser):
     email = models.EmailField()
     password = models.CharField(max_length=128, db_column="password_hash")
     created_at = models.DateTimeField(auto_now_add=True)
+    # Off once an operator deactivated the account (accounts/deactivation.py): Django's
+    # authenticate() then refuses its password as a wrong one.
+    is_active = models.BooleanField(default=True, db_default=True)
     last_login = None  # inherited from AbstractBaseUser, not kept
 
     objects: ClassVar[UserManager] = UserManager()

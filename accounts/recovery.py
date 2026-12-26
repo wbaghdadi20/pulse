@@ -181,7 +181,7 @@ def lock_account(email: str) -> User:
         .filter(email=User.objects.normalize_email(email))
         .first()
     )
-    if user is None or not user.has_usable_password():
+    if user is None or not user.is_active or not user.has_usable_password():
         raise NoAccountToRecover
     return user
 
