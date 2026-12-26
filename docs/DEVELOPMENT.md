@@ -468,14 +468,11 @@ are green on the pull request's head, for everyone ([HANDOVER.md](HANDOVER.md#le
 says how to check that it is on). Reviews are the project's rule only
 ([AGENTS.md](../AGENTS.md), _Git and pull requests_): GitHub does not stop a merge without one.
 
-`.github/workflows/jira.yml` fails a pull request whose description names no Jira
-issue (`BGERP-<number>`), unless it has the label `no-jira` (dependency bumps, pure
-chores). GitHub does not require its check, `jira`. A pull request opened in
-the browser starts from `.github/pull_request_template.md`, which begins with that link.
+A pull request opened in the browser starts from `.github/pull_request_template.md`.
 
 Every action in the workflows is pinned by commit, with its version in a comment
 (`actions/checkout@<40 hex> # v7.0.1`); `tests/test_supply_chain.py` fails on any
-other form. Dependabot (`.github/dependabot.yml`) opens PRs, labelled `no-jira`,
+other form. Dependabot (`.github/dependabot.yml`) opens PRs, labelled `dependencies`,
 for new versions of the Python packages (weekly, minor and patch together), the
 base images (daily, one PR per image across every Dockerfile), the compose images
 and the actions (weekly). Updates that are not security fixes wait 7 days. It

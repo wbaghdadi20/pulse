@@ -1,7 +1,3 @@
-Jira: https://acksession.atlassian.net/browse/BGERP-
-
-<!-- No Jira issue (a dependency bump, a pure chore)? Delete the line above and add the label no-jira. -->
-
 ## What and why
 
 <!-- What changed, and the reason for it. -->
