@@ -114,8 +114,10 @@ def test_ci_scans_with_the_gitleaks_version_the_pre_commit_hook_runs():
     ]
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     (step,) = [
-        s for s in ci["jobs"]["ci"]["steps"] if s.get("name") == "Secrets (gitleaks)"
+        s
+        for s in ci["jobs"]["checks"]["steps"]
+        if s.get("name") == "Secrets (gitleaks)"
     ]
 
     assert hook["rev"] == f"v{step['env']['GITLEAKS_VERSION']}"
-    assert ci["jobs"]["ci"]["steps"][0]["with"]["fetch-depth"] == 0
+    assert ci["jobs"]["checks"]["steps"][0]["with"]["fetch-depth"] == 0

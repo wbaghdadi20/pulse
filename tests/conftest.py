@@ -26,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
 from urllib.parse import urlsplit
+from zlib import crc32
 
 import celery
 import httpx
@@ -113,6 +114,39 @@ def postgres_schema() -> str:
 def schema_of(slug: str) -> str:
     """acme's or globex's schema: org_ and an id that depends on the database."""
     return _schemas[slug]
+
+
+def part_of(value: str) -> tuple[int, int]:
+    part, parts = map(int, value.split("/"))
+    if not 1 <= part <= parts:
+        raise ValueError(value)
+    return part, parts
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--part",
+        type=part_of,
+        default=(1, 1),
+        metavar="N/M",
+        help="run only the N-th of M parts of the tests; the M parts hold each once",
+    )
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    part, parts = config.getoption("part")
+    kept: list[pytest.Item] = []
+    left: list[pytest.Item] = []
+    for item in items:
+        # By the function's name, not its parameters: an id made from a date or a
+        # random value would differ from one part's run to the other's.
+        function = item.nodeid.partition("[")[0]
+        (kept if crc32(function.encode()) % parts == part - 1 else left).append(item)
+    if left:
+        config.hook.pytest_deselected(items=left)
+        items[:] = kept
 
 
 @pytest.fixture(scope="session")

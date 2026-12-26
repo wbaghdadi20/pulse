@@ -174,7 +174,7 @@ def ci_step(job: str, name: str) -> Any:
 
 def test_the_audit_reads_both_requirement_files():
     """With --disable-pip, requirements-dev.txt's `-r requirements.txt` is not followed: Django would go unread."""
-    step = ci_step("ci", "Known vulnerabilities in the packages (pip-audit)")
+    step = ci_step("checks", "Known vulnerabilities in the packages (pip-audit)")
     lines = step["run"].splitlines()
 
     assert step.keys() == {"name", "run"}, (
