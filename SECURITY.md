@@ -148,7 +148,10 @@ credentials at all.
   CSRF token and the redirect to a path with its slash, both Django's, likewise
   (`core.views.csrf_failure`, `orgs/middleware.py`).
   `tests/orgs/test_deleted_organization_requests.py` compares each answer with
-  `/t/nosuch/`'s, byte for byte.
+  `/t/nosuch/`'s, byte for byte. Two traces remain for at most 300 s, in a process
+  that still remembers the organization: its 404 comes about 1 ms sooner, and outside
+  the status pages it replaces a malformed `csrftoken` cookie, which an unknown slug's
+  does not (ARCHITECTURE.md, _Known limits_).
 - **Only its owner learns a deleted organization can be restored** (since
   2026-12-17, ADR 0061, Part 3): `POST /me/organizations/<slug>/restore` answers
   the same 404, body and all, for a slug that does not exist, an active
@@ -166,8 +169,8 @@ credentials at all.
   token or without. It is random, so nobody can list status pages by counting, and it is
   never given again, so a page embedded there never shows another organization's status
   ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)). A malformed
-  id, an unknown one and a deleted organization's answer the unknown slug's 404
-  (`tests/orgs/test_status_by_id.py`).
+  id, an unknown one and a deleted organization's answer the unknown slug's 404, and
+  no status page sets a cookie (`tests/orgs/test_status_by_id.py`).
 - A missing, malformed, expired or forged token, one whose session ended, or one
   whose account was deleted, answers 401 with `WWW-Authenticate: Bearer`.
 - An unknown email and a wrong password get the same 401 and the same body, and

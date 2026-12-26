@@ -221,6 +221,47 @@ def test_once_deleted_a_refused_csrf_token_answers_as_an_unknown_slug(acme):
     assert answer(ours) == answer(client.post("/t/nosuch/status/live"))
 
 
+@pytest.mark.parametrize("cookie", [None, "bad!", "a" * 32], ids=str)
+@pytest.mark.parametrize("path", STATUS_PATHS)
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_a_csrf_cookie_never_tells_a_deleted_organization_from_an_unknown_one(
+    acme, cookie, path, method
+):
+    """Django replaces a malformed one on the way out, once past the middleware."""
+
+    def refused(prefix: str) -> tuple[int, bytes, dict[str, str]]:
+        client = Client(enforce_csrf_checks=True)
+        if cookie is not None:
+            client.cookies["csrftoken"] = cookie
+        response = getattr(client, method)(f"{prefix}{path}")
+        assert response.status_code == 404
+        assert not response.cookies
+        return answer(response)
+
+    prefixes = [f"/s/{acme.public_id}", "/t/acme"]
+    for prefix in prefixes:
+        assert ask(f"{prefix}{path}").status_code == 200  # remembered
+    mark_deleted(acme)
+    cache.clear()
+
+    unknown = refused("/t/nosuch")
+    assert refused(f"/s/{uuid.uuid4()}") == unknown
+    for prefix in prefixes:
+        assert refused(prefix) == unknown
+
+
+@pytest.mark.parametrize("path", STATUS_PATHS)
+def test_no_status_page_sets_a_cookie(acme, path):
+    for prefix in (f"/s/{acme.public_id}", "/t/acme"):
+        client = Client()
+        client.cookies["csrftoken"] = "bad!"
+        response = client.get(f"{prefix}{path}")
+
+        assert response.status_code == 200
+        assert not response.cookies
+        assert "Cookie" not in response.headers.get("Vary", "")
+
+
 def test_once_restored_it_answers_again(acme):
     mark_deleted(acme)
     assert ask(stable(acme)).status_code == 404

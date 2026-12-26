@@ -81,7 +81,7 @@ class PipelineView(PublicAPIView):
         )
 
 
-# Django's error handlers (named in both URLconfs), rendered as DRF renders: a 404
+# Django's error handlers (named in every URLconf), rendered as DRF renders: a 404
 # here and DRF's NotFound are the same bytes.
 
 

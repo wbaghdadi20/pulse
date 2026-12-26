@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 PREFIX = f"/{settings.TENANT_SUBFOLDER_PREFIX}/"
 # The status pages at the address that never changes (config/urls_status.py).
 STATUS_PREFIX = "/s/"
+# What follows the organization in a status page's address, under either prefix.
+STATUS_PAGES = frozenset({"status", "status/live"})
 # How long a process routes a slug or a public id without reading it again
 # (docs/adr/0033).
 SLUG_CACHE_SECONDS = 300
@@ -140,6 +142,10 @@ class TenantMiddleware:
             # Answered, not raised: with DEBUG on, Django would answer a raised
             # Http404 with its HTML page.
             return not_found(request)
+        if request.path_info.split("/", 3)[-1] in STATUS_PAGES:
+            # Django replaces a malformed CSRF cookie in the answer, which would tell a
+            # deleted organization from an unknown one. These pages never read it.
+            request.COOKIES.pop(settings.CSRF_COOKIE_NAME, None)
         # Read by authentication and IsMember: which organization the request is for.
         request.tenant_schema = tenant.schema_name  # type: ignore[attr-defined]
         # Until the request is over, Django's own lines after this middleware
