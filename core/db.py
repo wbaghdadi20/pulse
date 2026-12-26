@@ -9,7 +9,6 @@ from django.db.models import (
     Aggregate,
     CharField,
     DateTimeField,
-    FloatField,
     Func,
     QuerySet,
 )
@@ -17,20 +16,20 @@ from django.db.models.expressions import Combinable
 from psycopg import errors, sql
 
 
-class PercentileCont(Aggregate):
-    """Postgres percentile_cont(fraction) WITHIN GROUP (ORDER BY expression).
+class PercentileDisc(Aggregate):
+    """Postgres percentile_disc(fraction) WITHIN GROUP (ORDER BY expression): the
+    nearest rank, always one of the values.
 
     Django has no built-in percentile aggregate. Unlike avg() or count(), this one
     takes the column in a WITHIN GROUP clause, so it needs its own SQL template.
     """
 
-    function = "percentile_cont"
+    function = "percentile_disc"
     # Django writes an aggregate's FILTER (WHERE ...) where %(filter)s is: without
     # it, a filter is dropped and its values are still sent.
     template = (
         "%(function)s(%(fraction)s) WITHIN GROUP (ORDER BY %(expressions)s)%(filter)s"
     )
-    output_field = FloatField()
 
     def __init__(
         self, expression: Combinable | str, fraction: float, **extra: Any

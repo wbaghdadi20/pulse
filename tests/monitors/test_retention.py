@@ -520,8 +520,7 @@ def test_a_window_the_raw_checks_cover_is_exact_and_a_longer_one_is_within_5_per
     week = uptime.totals(Q(monitor=monitor), 7, NOW)[monitor.pk]
     longer = uptime.totals(Q(monitor=monitor), 30, NOW)[monitor.pk]
 
-    # percentile_cont over the rows themselves: between the 19th and the 20th
-    assert week.p95_latency_ms == pytest.approx(110)
+    assert week.p95_latency_ms == 100  # the 19th of 20, from the rows themselves
     assert longer.p95_latency_ms == latency.value_of(int(B100))  # the 19th of 20
     assert longer.p95_latency_ms == pytest.approx(100, rel=0.05)
 
@@ -564,7 +563,7 @@ def test_a_window_no_longer_than_the_keep_never_reads_the_sums(monitor, settings
     after = month(monitor)
 
     assert after is not None
-    assert after.p95_latency_ms == 290.0  # exact: percentile_cont over two rows
+    assert after.p95_latency_ms == 300  # exact: the 2nd of 2
 
 
 ages = st.integers(min_value=0, max_value=29 * 24 * 60)  # minutes: inside 30 days

@@ -1666,12 +1666,13 @@ monitor checked every minute, it answers (each object on one line here):
 - `p95_latency_ms.passing` leaves the failures out: during an outage `all` is
   about the timeout, while `passing` still says how fast the service answers
   when it does.
-- Over 7 days the checks themselves are counted, and the p95s are exact. Over 30
-  and 90 days, once the hourly roll-up has reached into the window, its rows are
+- A p95 is the nearest rank: the smallest latency that at least 95% of the checks
+  did not exceed. Over 7 days the checks themselves are counted, and the p95s are
+  exact: a time one of them took. Over 30 and 90 days, once the hourly roll-up has reached into the window, its rows are
   read with the checks not summed up yet ([docs/OPERATIONS.md, _Data retention_](docs/OPERATIONS.md#data-retention)): the counts are the
   same, the window starts at the top of an hour (`from`), and the p95s are within
-  5%. Hours summed up before codes and causes were kept, which only development
-  and load-test databases have, count in `checks`, `outcomes`, the percentages
+  5% of that latency, then rounded to a whole millisecond. Hours summed up before
+  codes and causes were kept, which only development and load-test databases have, count in `checks`, `outcomes`, the percentages
   and `p95_latency_ms.all`, but have no codes, causes or `passing` latencies: there
   the classes and `no_response` add up to less than `checks`.
 
@@ -2167,7 +2168,8 @@ loaded into Python. A second read-only statement gives its coverage
 (`uptime.COVERAGE`, _Status page_), one row per day. The SQL and the plans below
 were measured when the index was added (migration `monitors.0002`), when a check
 still had an `ok` column; that column is gone (`monitors.0020`), and today's query
-counts `outcome` instead, as `make explain` shows, on the index
+counts `outcome` instead and takes the p95 with `percentile_disc`, as `make explain`
+shows, on the index
 `checks_monitor_checked_outcome` (ARCHITECTURE.md, _Data model_). The SQL the ORM
 generated then (`<since>` = now − days):
 

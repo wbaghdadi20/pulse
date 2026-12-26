@@ -12,7 +12,7 @@ from django.db.models import Aggregate, Count, Q, QuerySet, Sum
 from django.db.models.expressions import RawSQL
 from django.utils import timezone
 
-from core.db import PercentileCont
+from core.db import PercentileDisc
 
 from . import latency, retention, state
 from .models import Check, CheckHour, CheckOutcome, Monitor
@@ -49,7 +49,7 @@ def aggregates() -> dict[str, Aggregate]:
     """Over raw checks. Only outcome, during_maintenance and latency_ms are read: the
     index the query runs on carries them, so Postgres never visits the table
     (count(*), not count(id); a filtered count names a column, never null)."""
-    return {**_raw_counts(), "p95": PercentileCont("latency_ms", P95)}
+    return {**_raw_counts(), "p95": PercentileDisc("latency_ms", P95)}
 
 
 @dataclass(frozen=True)

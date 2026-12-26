@@ -13,7 +13,7 @@ from django.db.models import Count, Q, QuerySet, Sum
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import TruncDate
 
-from core.db import PercentileCont
+from core.db import PercentileDisc
 
 from . import latency, uptime
 from .models import Check, CheckHour, CheckOutcome, Monitor
@@ -279,8 +279,8 @@ def _summed_up(hours: QuerySet[CheckHour]) -> defaultdict[date, Counts]:
 
 def _p95(checks: QuerySet[Check]) -> tuple[float | None, float | None]:
     p95 = checks.aggregate(
-        all=PercentileCont("latency_ms", uptime.P95),
-        passing=PercentileCont("latency_ms", uptime.P95, filter=PASSING),
+        all=PercentileDisc("latency_ms", uptime.P95),
+        passing=PercentileDisc("latency_ms", uptime.P95, filter=PASSING),
     )
     return p95["all"], p95["passing"]
 
@@ -289,6 +289,6 @@ def _p95_passing_per_day(checks: QuerySet[Check]) -> dict[date, float | None]:
     rows = (
         checks.annotate(day=TruncDate("checked_at", tzinfo=UTC))
         .values("day")
-        .annotate(p95=PercentileCont("latency_ms", uptime.P95, filter=PASSING))
+        .annotate(p95=PercentileDisc("latency_ms", uptime.P95, filter=PASSING))
     )
     return {row["day"]: row["p95"] for row in rows}

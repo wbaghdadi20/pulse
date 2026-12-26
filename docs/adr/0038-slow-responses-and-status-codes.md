@@ -13,6 +13,7 @@
   maintenance as `maintenance` (question Q10). The reviewer's review the same
   day changed no decision; it corrected the storage estimate and settled how
   maintenance acts on latency incidents and which incidents the page lists.
+  Amended 2026-12-25 (the breakdown's p95s are the nearest rank).
 - Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
   sections 5.4 and 5.6 to 5.11, 6.3. The outcome of a check and what uptime
   means: [ADR 0037](0037-check-outcomes-and-expected-status.md).
@@ -397,7 +398,7 @@ A run of one hour is mostly the scan of the raw table, which has no index on
 | The days of `per_day` | (a) every UTC day of the window, those with no check included; (b) only the days with checks | (a): a day Pulse did not check (the worker stopped, the monitor not created yet) shows as 0 checks instead of vanishing, and a chart gets one point a day. Cost: up to 91 entries, mostly 0 for a new monitor |
 | `per_day` without `per=day` | (a) `null`; (b) left out of the answer; (c) two shapes of answer in the schema, as the monitor list's two kinds of page | (a): every field of an answer is always sent, `null` when it has no value, which the schema states for every answer (`core.openapi.answer_fields_required`), so a client generated from it has one type. Cost: a key that is `null` in most answers. (b) breaks that rule; (c) gives a client a union of two types for one endpoint |
 | Hours summed up before codes and causes were kept, in `no_response` | (a) left out: an hour whose `status_counts` and `error_counts` are both `{}` adds to `checks` and `outcomes` only; (b) counted as checks with no answer | (a): those checks were answered or failed for a reason nobody recorded; counting them as `no_response` would say something false. It uses the rule of the first amendment of 2026-12-03 (every check saved since has a code or a cause) and costs one `FILTER`. Cost: on such data the classes and `no_response` do not add up to `checks`. Only development and load-test databases have such hours |
-| The p95s within the raw checks' 7 days | (a) exact, `percentile_cont`, as uptime's; (b) from latency buckets, the same code as beyond 7 days | (a): `all` equals the uptime endpoint's 7-day figure, which is exact. Cost: one more query, two with `per=day`, and two ways of reading |
+| The p95s within the raw checks' 7 days | (a) exact, `percentile_cont`, as uptime's; (b) from latency buckets, the same code as beyond 7 days | (a): `all` equals the uptime endpoint's 7-day figure, which is exact. Cost: one more query, two with `per=day`, and two ways of reading (one definition since the amendment of 2026-12-25) |
 | How the raw checks are counted | (a) one `GROUP BY` over day, outcome, maintenance mark, code and cause (and the latency bucket when added to hours), summed in Python; (b) one aggregate per figure | (a): as many rows as combinations, 76 for a week of one monitor checked every minute in the measurement below, whatever the number of checks; codes are not known before reading, so (b) cannot name them. Cost: the sums are made in Python, and with latency buckets (the checks not summed up yet, usually an hour's) the combinations are a few hundred |
 | How the hours' four `jsonb` columns are read | (a) one statement unpacking all four with `jsonb_each_text` over a `VALUES` list, added up per day and key; (b) one statement per column, as uptime's buckets; (c) every hour's row added up in Python | (a): one query. (b) is four; (c) sends 2,160 rows for 90 days instead of their sums. Cost: SQL written by hand around the ORM's query of the hours, as uptime's buckets already are |
 | Where the window is decided | (a) `uptime.Window`, used by uptime and the breakdown; (b) a copy of uptime's rule | (a): the two read the same rows, so they cannot disagree on where hours end and checks begin. Cost: uptime's code changed, with its tests unchanged. Like uptime's, the queries are not one snapshot: a check saved between two of them is in one and not the other, and a roll-up more than 7 days behind that catches up between them can delete checks the next one would have read. Both are rare and change a figure by a few checks; one transaction at `REPEATABLE READ` would close them for one more statement |
@@ -537,3 +538,20 @@ the monitor's read; the status page at most seven, its test unchanged.
   `monitors/incident_rules.py` become a table per kind instead of two branches.
 - People read the live page's colours only: the state's word is printed next to
   each monitor; a legend when someone asks for one.
+
+## Amended 2026-12-25: the breakdown's p95s are the nearest rank
+
+Within the raw checks' 7 days, `p95_latency_ms` (`all`, `passing`, and each day's) is
+read with `percentile_disc` where it was `percentile_cont`, so it is a latency one of
+the checks had, and the same day's figure over 30 days is within 5% of it. Before, the
+two could differ by any amount. `all` still equals the uptime endpoint's figure. The
+options and why: [ADR 0024](0024-check-retention.md)'s amendment of the same day.
+
+**Deferred: any percentile through the API**, such as
+`breakdown/?percentile=70&percentile=99`, with the number of checks behind each. The
+hourly buckets already answer any percentile, so waiting loses no data. It only
+adds to the answer, which any later release can do; this change settles what the p95
+means. The number of checks matters: the p99 of an hourly monitor's 168 checks
+a week is its second slowest one.
+
+When to revisit: a customer asks for another percentile than the p95.

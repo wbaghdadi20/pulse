@@ -1,7 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
-  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement)
+  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement); amended 2026-12-25 (a percentile is the nearest rank everywhere)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -79,7 +79,9 @@ Measured on a copy of the load-test database: 4,666,100 checks of 500 monitors.
 - Storage now depends on the number of monitors and how often they are checked,
   not on how long Pulse has run: a week of raw checks and 91 days of hours.
 - Counts and uptime stay exact. p95 over 30 and 90 days is within 5% of the
-  real one: 198 ms where the rows gave 193 ms. Over 7 days it is still exact.
+  nearest rank of the checks themselves: 198 ms where the rows gave 193 ms. Over 7
+  days it is still exact. (The 193 ms was interpolated, as every p95 over raw checks
+  was until the amendment of 2026-12-25; against such a figure the 5% did not hold.)
 - A 30- or 90-day window starts at the top of an hour, so it can include up to
   59 minutes more than asked for: 8,641 checks instead of 8,632 in the test.
 - Reads did not get faster at this check interval. Uptime over 30 days went
@@ -224,3 +226,38 @@ check dated in an hour can therefore arrive up to 75 s after that hour ends;
 `SETTLE` (5 minutes) still covers it, so the roll-up's rule does not change.
 
 When to revisit: if `CHECK_TIME_LIMIT_S` ever exceeds `SETTLE`.
+
+## Amended 2026-12-25: a percentile is the nearest rank everywhere
+
+Raw checks were read with `percentile_cont`, which interpolates between two checks;
+buckets with the nearest rank. The same 20 checks, 19 of 100 ms and one timeout of
+30 s, had a p95 of 1,595 ms over 7 days and 102 ms over 30, on the status page and in
+the reliability report. No check took 1,595 ms. A new monitor's figure on the status
+page fell from one to the other at its first roll-up, with no new check.
+
+The bucket was not the cause: its error stays under 5%. The two definitions differ by
+as much as the gap between two neighbouring latencies, which is large when slow
+checks are few (an hourly monitor) or about 5% of all.
+
+**One definition now**: the smallest latency that at least the given share of the
+checks did not exceed.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **`percentile_disc` over raw checks, the same rank from buckets beyond** (chosen) | a time a check really took over 7 days; "within 5%" is true; the same query and index | the 7-day and 30-day figures of the same checks can still differ by up to 4.9%, and by the rounding to a whole millisecond |
+| Buckets in every window | the same figure in every window | 7 days loses its exact value; more code changes |
+| Interpolate inside and between buckets | closer to the old 7-day figures when latencies are close together | still wrong across a gap: between 100 ms and 30 s every bucket is empty |
+
+- `core.db.PercentileCont` is now `PercentileDisc`. No field, migration or stored row
+  changes: the buckets already held what the nearest rank needs.
+- With few checks the p95 is the slowest one: below 20 checks, always. Three checks of
+  100, 200 and 300 ms gave 290 and now give 300.
+- A 30,000 ms timeout reads as 30,982 from buckets, the middle of its bucket: within
+  the 5%.
+- `tests/monitors/test_p95.py` compares the two readings through the API, before and
+  after the roll-up and the deletion of raw checks, for generated checks.
+
+When to revisit: someone needs a 30- or 90-day percentile closer than 5% (narrower
+buckets: a smaller `GROWTH`, which only hours summed up from then on would have, so
+both would be read until the older hours and days are deleted, after 91 days and 13
+months).
