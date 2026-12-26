@@ -3,7 +3,7 @@ name: pulse-django
 description: How Pulse builds an endpoint - service, serializer, view, route, extend_schema and docs/openapi.yaml, the tests every route needs, which domain error gives which status, the order of 404, 400 and 403, and where a role check goes through orgs.policy. Use when adding or changing an endpoint, a serializer, a service, an error or a role action ("add a route", "new endpoint", "which status", "who may do this", "regenerate the schema"). Not for locks, constraints or migrations (pulse-data), tasks (pulse-celery) or test fixtures (pulse-testing).
 metadata:
   sources: [core/exception_handler.py, core/openapi.py, core/serializers.py, config/api_description.py, config/settings.py, config/urls.py, config/urls_public.py, orgs/policy.py, orgs/permissions.py, orgs/views.py, orgs/openapi.py, accounts/permissions.py, teams/views.py, teams/services.py, docs/adr/0002-layering.md, docs/adr/0028-api-documentation.md, docs/adr/0035-roles-in-two-scopes.md, docs/adr/0036-visibility-inside-an-organization.md, docs/adr/0041-releases-that-stay-compatible.md, core/deprecation.py, core/middleware.py, .github/release-notes-template.md]
-  verified-at: f5cd26535af94633da1f29b2d7b8abb033a26f76
+  verified-at: 75bea3a1ea62c836a21de99508e08a4f98b18a85
 ---
 
 # Endpoints in Pulse
@@ -44,9 +44,9 @@ purpose.
    the read function, so it is what a `GET` returns. Actions on the organization's people are decided before the
    body, in `permission_classes`. Endpoints without a token subclass `core.views.PublicAPIView`.
 4. **Route.** Where its URL is served, not where its app's tables live. Under `/t/<slug>/`: `monitors/urls.py`,
-   `teams/urls.py`, `apikeys/urls.py` or `orgs/tenant_urls.py`, which `config/urls.py` includes. Outside it: `accounts/urls.py` or
+   `teams/urls.py`, `apikeys/urls.py`, `notifications/urls.py` or `orgs/tenant_urls.py`, which `config/urls.py` includes. Outside it: `accounts/urls.py` or
    `orgs/urls.py`, which `config/urls_public.py` includes. `orgs` is a shared app with tenant routes (members,
-   invites): those go in `orgs/tenant_urls.py`. `core` has no `urls.py`: its public routes (`health`, `ready`,
+   invites): those go in `orgs/tenant_urls.py`. `core` has no `urls.py`: its public routes (`health`, `ready`, `ready/pipeline`,
    `schema`, `docs`) are declared in `config/urls_public.py` itself. A new app's file joins one of those two lists.
 5. **Schema.** An `extend_schema` object in the app's `openapi.py` decorates the method; regenerate
    `docs/openapi.yaml` in this checkout and commit it (`references/openapi.md`).
@@ -55,7 +55,8 @@ purpose.
    - a `Case` in `TENANT_CASES` (`tests/orgs/test_every_route.py`) for a tenant route or method, and an entry in
      `READER_MAY_CHANGE`, with its reason, only if a member in no team may call an unsafe method, or in
      `READER_MAY_NOT_READ` if a member may not read it (people, keys, destinations);
-   - a route behind `RecentPassword`: its actions in `sensitive_routes` (`tests/orgs/test_policy.py`), each in
+   - a route behind `RecentPassword`: its route, method and actions in the dict of
+   `test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_does` (`tests/orgs/test_policy.py`), each in
      `KEY_NEVER`;
    - a `Use` in `tests/orgs/test_route_actions.py` if it changes something, and its audit entry in `tests/audit/`
      (one entry with the right actor, roles and changes; none when refused or when nothing changes); a new audit
@@ -87,7 +88,8 @@ until then the number is set by hand (README "Cutting one").
 
 ## Decisions the code does not show
 
-- Every member reads everything in the organization (ADR 0036). Never filter reads by role in a view; a future
+- Every member reads every monitor and team (ADR 0036); the member list, invites, API keys, destinations and the
+  delivery log are the owner's and admins', refused in `permission_classes`. Never filter reads by role in a view; a future
   per-team filter goes in the one read function.
 - Synchronous only: gunicorn (WSGI) and Celery prefork. No `async def` views or tasks.
 - Models hold fields, constraints, queryset filters and small derived values; rules that touch other rows, roles or

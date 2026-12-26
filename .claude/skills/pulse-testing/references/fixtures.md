@@ -8,7 +8,7 @@ In `tests/conftest.py` unless named otherwise. Read a fixture's docstring there 
 |---|---|
 | `user`, `membership` | The default owner of acme and their membership |
 | `api`, `anon` | A client logged in as `user`, and one with no token; paths without `/t/` go to `/t/acme/...` |
-| `client_for(user, slug, factor=)`, `token_for(user, now=, factor=)` | A client for another person or organization; a token of a session opened directly. `factor`: `"none"` (default), `"enrolled"` (the account has a second factor, the session has not proven it) or `"proven"` (proven, with a recent code) |
+| `client_for(user, slug, factor=)`, `token_for(user, now=, factor=)` | A client for another person or organization; a token of a session opened directly. `factor`: `"proven"` (default: a second factor, proven with a recent code), `"enrolled"` (the account has one, the session has not proven it) or `"none"` |
 | `enrol(user)`, `totp(steps=)`, `MFA_SECRET` | A confirmed second factor with the test secret; the code its app shows now, or `steps` steps of 30 s away (ADR 0056) |
 | `membership_of(user, org=None, role=None)` | Gets or creates; the first in an organization is its owner |
 | `alice` (owner), `bob` (admin), `carol` (member) | `tests/orgs/conftest.py`: accounts with a password in acme |

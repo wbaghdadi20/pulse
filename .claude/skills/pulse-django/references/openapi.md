@@ -6,7 +6,8 @@
   `monitors_list`), with `operation_id`, `summary`, `description`, `tags`, `parameters`, every status the method can
   answer and at least one example. It decorates the view method.
 - Tenant routes: `parameters=[*TENANT_PARAMETERS, ...]` and `**TENANT_ERRORS` from `orgs/openapi.py` (slug, token
-  errors, the shared 404). Role refusals: `ROLE_NOT_ALLOWED`, or `ROLE_OR_REAUTH` with `sensitive(...)`.
+  errors, the shared 404). Role refusals: `openapi.role_refused("...")` where a key may act; for an action in `KEY_NEVER`,
+  `ROLE_NOT_ALLOWED`, or `ROLE_OR_REAUTH` with `sensitive(...)` (both already include `key_not_allowed`).
 - Errors through `core/openapi.py`: `field_errors(...)` for a 400, `error(...)` for `{"detail"}`, `coded_error(...)`
   for a 403 with `code`, `limit_reached(...)` for an organization limit's 409. A tenant operation that does not use
   `TENANT_ERRORS` takes `**openapi.TENANT_TOKEN_ERRORS`, not `TOKEN_ERRORS`. Examples import the real message constants, so a changed message changes the schema.
