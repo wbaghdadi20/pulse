@@ -27,6 +27,7 @@ from . import deliveries
 from .errors import DestinationInactive
 from .messages import Message
 from .models import Destination, DestinationStatus, Reason
+from .router import router
 from .strategies import DeliveryRef, Outcome
 
 log = logging.getLogger(__name__)
@@ -152,7 +153,9 @@ def _sent(org: Organization, destination: Destination, ping_id: uuid.UUID) -> Ou
         return deliveries.send_with(
             destination,
             credentials,
-            message_for(destination, org, ping_id, database_clock()),
+            message_for(
+                destination, org, ping_id, database_clock(), _routed(destination)
+            ),
             DeliveryRef(ping_id, None, org),
         )
     except Exception as exc:
@@ -188,12 +191,32 @@ def error_code(outcome: Outcome) -> str:
     return outcome.error
 
 
+def _routed(destination: Destination) -> bool:
+    return router().destinations_routed().filter(destination=destination).exists()
+
+
 def message_for(
-    destination: Destination, org: Organization, ping_id: uuid.UUID, now: datetime
+    destination: Destination,
+    org: Organization,
+    ping_id: uuid.UUID,
+    now: datetime,
+    routed: bool,
 ) -> Message:
     """What each type receives: a webhook a signed body of its own event, Slack and
-    mail a line naming the destination."""
+    mail a line naming the destination. Each says when no route sends the destination
+    alerts: a test that arrives would otherwise read as "alerts arrive"."""
     line = f"Pulse test for destination {destination.name}"
+    arrives = "If you read this, mail from Pulse reaches this address."
+    if routed:
+        arrives += (
+            f" It gets the alerts that the routes of {org.slug} send it. Nothing "
+            "needs to be done."
+        )
+    else:
+        line += (
+            ". It gets no alert yet: no enabled route names it. An owner or admin adds one "
+            f'with POST /t/{org.slug}/routes/ and "destination_id": {destination.pk}.'
+        )
     return Message(
         body={
             "version": 1,
@@ -202,12 +225,12 @@ def message_for(
             "organization_id": str(org.public_id),
             "organization": org.slug,
             "destination_id": destination.pk,
+            "routed": routed,
             "sent_at": now.isoformat(),
         },
         line=one_line(line),
         subject=one_line(f"[Pulse] test for destination {destination.name}"),
-        text=f"{one_line(line)}.\n\nIf you read this, alerts from Pulse reach this "
-        "address. Nothing needs to be done.",
+        text=f"{one_line(line).removesuffix('.')}.\n\n{arrives}",
     )
 
 

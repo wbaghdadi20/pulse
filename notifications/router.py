@@ -5,12 +5,24 @@ from typing import Any, Protocol
 
 from django.db.models import QuerySet
 
+from orgs.policy import Actor
+
 from .models import Destination
 
 
 class Router(Protocol):
+    def destination_created(
+        self, actor: Actor, destination: Destination, first: bool
+    ) -> None:
+        """In its transaction, under the organization's lock. `first`: the
+        organization has no other."""
+
     def destinations_named(self) -> QuerySet[Any]:
         """The ids of the destinations some route sends to."""
+
+    def destinations_routed(self) -> QuerySet[Any]:
+        """The ids of the destinations an enabled route sends to: any other gets no
+        alert."""
 
     def lock_routes_to(self, destination: Destination) -> None:
         """Before its deliveries are locked: routes come first."""

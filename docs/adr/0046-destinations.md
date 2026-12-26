@@ -102,6 +102,10 @@ only to those who manage destinations.
 2. **As the key's role allows.** Provisioning from code works. Cost: the leak
    above, and a URL change a key could not finish.
 
+With routes (2026-12-26) a new destination receives nothing until one names it, and a
+key manages neither ([ADR 0070](0070-alert-routes.md)): the reason above holds, since a
+key that could do both would do the same.
+
 ### How the private-host allow list is passed
 
 The outbound path takes the allow list as an argument (`allowed_private_hosts`),

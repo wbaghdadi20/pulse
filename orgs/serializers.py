@@ -1,6 +1,6 @@
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from rest_framework import serializers
 
@@ -110,26 +110,49 @@ if TYPE_CHECKING:
     from apikeys.models import ApiKey
 
 
+class OrganizationWarning(TypedDict):
+    code: str
+    detail: str
+
+
+NO_DEFAULT_DESTINATION: OrganizationWarning = {
+    "code": "no_default_destination",
+    "detail": "Alerts that match no route are not delivered.",
+}
+
+
 @dataclass(frozen=True)
 class AsSeen:
     """The organization as its caller sees it: their role there, none for a team
-    key, and their places in teams."""
+    key, their places in teams, and what everyone in it should know."""
 
     organization: Organization
     role: str | None
     teams: Sequence[TeamMember]
+    warnings: Sequence[OrganizationWarning]
 
     @classmethod
-    def by_member(cls, membership: Membership, teams: Iterable[TeamMember]) -> AsSeen:
+    def by_member(
+        cls,
+        membership: Membership,
+        teams: Iterable[TeamMember],
+        warnings: Sequence[OrganizationWarning],
+    ) -> AsSeen:
         """`teams`: teams.services.teams_of() the membership."""
-        return cls(membership.organization, membership.role, list(teams))
+        return cls(membership.organization, membership.role, list(teams), warnings)
 
     @classmethod
-    def by_key(cls, organization: Organization, key: ApiKey) -> AsSeen:
+    def by_key(
+        cls,
+        organization: Organization,
+        key: ApiKey,
+        warnings: Sequence[OrganizationWarning],
+    ) -> AsSeen:
         if key.team is None:
-            return cls(organization, key.role, [])
+            return cls(organization, key.role, [], warnings)
         # The key's one place, as a team member's would read: never saved.
-        return cls(organization, None, [TeamMember(team=key.team, role=key.role)])
+        place = TeamMember(team=key.team, role=key.role)
+        return cls(organization, None, [place], warnings)
 
 
 class DeletedOrganizationSerializer(serializers.ModelSerializer[Organization]):
@@ -156,9 +179,20 @@ class DeletedOrganizationSerializer(serializers.ModelSerializer[Organization]):
         }
 
 
+class OrganizationWarningSerializer(serializers.Serializer[OrganizationWarning]):
+    """Something in the organization that needs an owner or admin."""
+
+    code = serializers.CharField(
+        help_text="`no_default_destination`: no active destination has an enabled "
+        "route without filters, so an alert that matches no other route goes to "
+        "nobody. Values may be added."
+    )
+    detail = serializers.CharField(help_text="The same in words.")
+
+
 class OrganizationSerializer(serializers.Serializer[AsSeen]):
     """The organization as you see it: its public id, slug and name, your role and
-    your teams, and when it was created."""
+    your teams, when it was created, and its warnings."""
 
     organization_id = serializers.UUIDField(
         source="organization.public_id", read_only=True, help_text=ORGANIZATION_ID_HELP
@@ -180,6 +214,12 @@ class OrganizationSerializer(serializers.Serializer[AsSeen]):
         read_only=True,
         help_text="The teams you are in, by name, with your role in each. `[]` for "
         "none.",
+    )
+    warnings = OrganizationWarningSerializer(
+        many=True,
+        read_only=True,
+        help_text="What needs an owner or admin; every member and API key sees it. "
+        "`[]` for none.",
     )
 
 

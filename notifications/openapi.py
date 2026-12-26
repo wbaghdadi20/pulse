@@ -9,6 +9,7 @@ from drf_spectacular.utils import (
 )
 
 from core import openapi
+from orgs.limits import Limits
 from orgs.openapi import SAME_404, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .errors import NotRetried, RetryRefused
@@ -60,9 +61,28 @@ NOT_FOUND = openapi.error(
     no_organization="Not found.",
     no_destination="Destination 6 not found.",
 )
-NAME_TAKEN = openapi.error(
-    "A live destination of the organization has this name.",
-    name_taken='A destination named "On-call" exists.',
+MOST = Limits().max_organization_destinations
+FULL = {
+    "detail": f"This organization has reached its limit of {MOST} for "
+    "max_organization_destinations.",
+    "code": "limit_reached",
+    "limit": "max_organization_destinations",
+    "value": MOST,
+}
+TAKEN_OR_FULL = OpenApiResponse(
+    PolymorphicProxySerializer(
+        component_name="DestinationNotAdded",
+        serializers=[openapi.ErrorSerializer, openapi.LimitReachedSerializer],
+        resource_type_field_name=None,
+    ),
+    "A live destination of the organization has this name. `limit_reached`: the "
+    f"organization has as many live destinations as it may, {MOST} by default "
+    "(`max_organization_destinations`), or, for its first one, as many routes "
+    "(`max_organization_routes`): delete one first.",
+    openapi.examples(
+        name_taken={"detail": 'A destination named "On-call" exists.'},
+        limit_reached=FULL,
+    ),
 )
 OPEN_INCIDENTS = {
     "detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.",
@@ -88,6 +108,7 @@ WEBHOOK = {
     "status_reason": "",
     "secret_created_at": "2026-12-14T09:00:00Z",
     "created_at": "2026-12-14T09:00:00Z",
+    "routed": True,
     "last_ping": {
         "at": "2026-12-14T09:00:01Z",
         "status_code": 200,
@@ -131,6 +152,7 @@ EMAIL = {
     "url": None,
     "to": "ops@acme.example",
     "secret_created_at": None,
+    "routed": False,
     "last_ping": None,
     "health": {"state": "untested", "since": None, "observed_at": None, "reason": None},
 }
@@ -146,7 +168,7 @@ destinations_list = extend_schema(
     operation_id="destinations_list",
     summary="List the destinations",
     description=(
-        "Where the organization's alerts go, oldest first, deleted ones left out. "
+        "Where the organization's alerts can go, by its routes, oldest first, deleted ones left out. "
         "Never a sealed URL or a secret: a webhook's and a Slack destination's URL "
         "show only their scheme and host. Pages: `?after=<last id>&limit=`; "
         f"follow `next` until it is null. {FOR_OWNER_AND_ADMINS}"
@@ -179,8 +201,13 @@ destinations_create = extend_schema(
         "as monitors' are, and is kept sealed; a Slack URL must start with this "
         "Pulse's Slack base and have three parts. A webhook's signing secret is in "
         "`secret`, in this answer only. Email needs mail set up on this Pulse. "
-        "Needs a recent password, asked before the body is read: a new "
-        f"destination receives every alert. {FOR_OWNER_AND_ADMINS}"
+        "Needs a recent password, asked before the body is read: it adds a "
+        "receiver.\n\n"
+        "The organization's first live destination gets a route without filters, so "
+        "it receives every alert. A later one is silent: it gets a test and no alert "
+        "until a route names it (`POST /t/<slug>/routes/` with its `id` as "
+        "`destination_id`). `routed` in the answer says which, and so does the test. "
+        f"{FOR_OWNER_AND_ADMINS}"
     ),
     tags=TAGS,
     parameters=[NO_STORE, *TENANT_PARAMETERS],
@@ -197,7 +224,7 @@ destinations_create = extend_schema(
             mail_off={"type": ["Email is not set up on this Pulse."]},
         ),
         403: ROLE_KEY_OR_REAUTH,
-        409: NAME_TAKEN,
+        409: TAKEN_OR_FULL,
         **TENANT_ERRORS,
         **openapi.LOOKUP_ERRORS,
     },
@@ -395,7 +422,8 @@ destinations_restore = extend_schema(
     operation_id="destinations_restore",
     summary="Restore a deleted destination",
     description=(
-        "Back as it was when deleted, an inactive one inactive. Until its "
+        "Back as it was when deleted, an inactive one inactive, its routes with it. "
+        "Until its "
         "`purge_after`; after that, 404. Needs a recent password, asked before "
         f"the lookup. No body. {FOR_OWNER_AND_ADMINS}"
     ),
@@ -405,7 +433,7 @@ destinations_restore = extend_schema(
     responses={
         200: DestinationSerializer,
         403: ROLE_KEY_OR_REAUTH,
-        409: NAME_TAKEN,
+        409: TAKEN_OR_FULL,
         **openapi.TENANT_TOKEN_ERRORS,
         404: NOT_FOUND,
     },
@@ -419,7 +447,8 @@ destinations_ping = extend_schema(
     description=(
         "Queues one test message to an active destination and answers 202 at once; "
         "the worker sends it the way it sends alerts (a webhook a signed `ping` "
-        "event, Slack and mail a line naming the destination) and writes the "
+        "event, Slack and mail a line naming the destination, each with whether a "
+        "route sends it alerts) and writes the "
         "result on the destination: `last_ping`, and `health`. Nothing appears in "
         "the delivery log. A new destination is tested once by itself. At most 1 "
         "test of a destination a clock minute and 10 a clock hour. No body. "

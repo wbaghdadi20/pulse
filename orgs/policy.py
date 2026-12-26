@@ -52,6 +52,7 @@ class Action(StrEnum):
     TRANSFER_OWNERSHIP = "transfer_ownership"
     MANAGE_API_KEYS = "manage_api_keys"
     MANAGE_DESTINATIONS = "manage_destinations"
+    MANAGE_ROUTES = "manage_routes"
     DELETE_ORGANIZATION = "delete_organization"
 
 
@@ -85,6 +86,7 @@ SCOPE: dict[Action, Scope] = {
     Action.TRANSFER_OWNERSHIP: Scope.ORGANIZATION,
     Action.MANAGE_API_KEYS: Scope.ORGANIZATION,
     Action.MANAGE_DESTINATIONS: Scope.ORGANIZATION,
+    Action.MANAGE_ROUTES: Scope.ORGANIZATION,
     Action.DELETE_ORGANIZATION: Scope.ORGANIZATION,
 }
 
@@ -143,6 +145,7 @@ MFA_ACTIONS = frozenset(
         Action.TRANSFER_OWNERSHIP,
         Action.MANAGE_API_KEYS,
         Action.MANAGE_DESTINATIONS,
+        Action.MANAGE_ROUTES,
         Action.DELETE_ORGANIZATION,
     }
 )
@@ -186,9 +189,11 @@ _KEYS_NEVER_ON_KEYS = frozenset({Action.MANAGE_API_KEYS})
 _KEYS_NEVER_ON_OWNERSHIP = frozenset(
     {Action.TRANSFER_OWNERSHIP, Action.NAME_CONTACT_BY_ID}
 )
-# Until routes, a destination receives every alert of the organization: a key that
-# leaked could copy every incident to its holder's URL (docs/adr/0046).
-_KEYS_NEVER_ON_DESTINATIONS = frozenset({Action.MANAGE_DESTINATIONS})
+# A key that leaked could copy every incident to its holder's URL, or silence the
+# on-call receiver (docs/adr/0046, 0070).
+_KEYS_NEVER_ON_DESTINATIONS = frozenset(
+    {Action.MANAGE_DESTINATIONS, Action.MANAGE_ROUTES}
+)
 # A key has no password to confirm.
 _KEYS_NEVER_NEED_A_RECENT_PASSWORD = frozenset({Action.INVITE_ADMIN, Action.SET_ADMIN})
 # Deleting the organization is its owner's, with a password confirmed.

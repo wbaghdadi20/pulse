@@ -1,21 +1,39 @@
 """Routes on two connections (docs/adr/0070): an opening reads its monitor as it is
-once locked, and two purges that meet at one route neither deadlock nor leave it half
-done. The scene and its cleaning up: test_soft_delete_races."""
+once locked; two purges that meet at one route neither deadlock nor leave it half
+done; the organization's lock decides who is the first destination and who takes the
+last place under a limit; a route is never made to something a purge is removing. The
+scene and its cleaning up: test_soft_delete_races."""
+
+from typing import Any
 
 import pytest
+from rest_framework.test import APIClient
 
 from core.db import database_clock
-from monitors import incident_rules
+from monitors import incident_rules, routes
 from monitors import purge as monitor_purge
 from monitors.models import AlertRoute, Monitor, Severity
 from notifications import purge as destination_purge
+from notifications import services as notifications
 from notifications.models import Delivery, Destination
+from orgs import limits
+from orgs.limits import Limits
+from orgs.policy import Actor, SecondFactor
 from orgs.purge import Purged
-from tests.conftest import create_destination, create_route, create_team
+from tests.conftest import (
+    client_for,
+    create_destination,
+    create_route,
+    create_team,
+)
+from tests.core.test_mail_limits import mail_rows  # noqa: F401
 from tests.monitors.test_purge import days_stored, deleted
 from tests.monitors.test_soft_delete_races import Scene, scene  # noqa: F401
 from tests.notifications.test_purge_destinations import past_purge_after
-from tests.teams.test_team_delete_race import while_the_first_holds
+from tests.teams.test_team_delete_race import (
+    mail_goes_out_while_a_change_waits,
+    while_the_first_holds,
+)
 
 
 def test_an_opening_waits_for_a_move_then_goes_to_the_new_team(scene: Scene):  # noqa: F811
@@ -66,3 +84,184 @@ def test_two_purges_that_meet_at_one_route_both_end(scene: Scene, monitor_first)
     assert not Monitor.all_objects.filter(pk=monitor.pk).exists()
     emptied = Destination.objects.get(pk=destination.pk)
     assert emptied.purged_at is not None and emptied.purged_at > before
+
+
+# --- the organization's lock ---------------------------------------------------------------
+
+
+HOOK = {"type": "webhook", "url": "https://hooks.example.com/x"}
+
+
+def owner_of(scene: Scene) -> tuple[Actor, APIClient]:  # noqa: F811
+    assert scene.owner.user is not None
+    actor = Actor.of(scene.owner, SecondFactor.PROVEN)
+    return actor, client_for(scene.owner.user)
+
+
+def forget_the_scenes_destination() -> None:
+    AlertRoute.objects.all().delete()
+    Destination.objects.all().delete()
+
+
+def test_of_two_first_destinations_at_once_one_gets_the_default_route(scene: Scene):  # noqa: F811
+    forget_the_scenes_destination()
+    actor, client = owner_of(scene)
+
+    answer = while_the_first_holds(
+        lambda: notifications.create_destination(actor, {"name": "first", **HOOK}),
+        lambda: client.post(
+            "/destinations/", {"name": "second", **HOOK}, format="json"
+        ),
+    )
+
+    assert answer.status_code == 201
+    assert [route.destination.name for route in AlertRoute.objects.all()] == ["first"]
+
+
+def test_of_two_destinations_at_the_limit_one_is_refused(scene: Scene, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        limits, "limits_of", lambda org: Limits(max_organization_destinations=2)
+    )
+    actor, client = owner_of(scene)
+
+    answer = while_the_first_holds(
+        lambda: notifications.create_destination(actor, {"name": "second", **HOOK}),
+        lambda: client.post("/destinations/", {"name": "third", **HOOK}, format="json"),
+    )
+
+    assert answer.status_code == 409
+    assert answer.json()["limit"] == "max_organization_destinations"
+    assert Destination.objects.count() == 2
+
+
+def test_of_two_restores_at_the_limit_one_is_refused(scene: Scene, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        limits, "limits_of", lambda org: Limits(max_organization_destinations=2)
+    )
+    actor, client = owner_of(scene)
+    one, other = (create_destination(name, deleted=True) for name in ("a", "b"))
+
+    answer = while_the_first_holds(
+        lambda: notifications.restore_destination(actor, one.pk),
+        lambda: client.post(f"/destinations/{other.pk}/restore/"),
+    )
+
+    assert answer.status_code == 409
+    assert Destination.objects.alive().count() == 2
+
+
+def test_of_two_routes_at_the_limit_one_is_refused(scene: Scene, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        limits, "limits_of", lambda org: Limits(max_organization_routes=2)
+    )
+    actor, client = owner_of(scene)
+    body = {"destination_id": Destination.objects.get().pk}
+
+    answer = while_the_first_holds(
+        lambda: routes.create_route(actor, body),
+        lambda: client.post("/routes/", body, format="json"),
+    )
+
+    assert (answer.status_code, answer.json()["limit"]) == (
+        409,
+        "max_organization_routes",
+    )
+    assert AlertRoute.objects.count() == 2
+
+
+# --- a route and what a purge removes ------------------------------------------------------
+
+
+@pytest.mark.parametrize("change", [False, True], ids=["create", "change"])
+def test_a_route_is_not_made_to_a_monitor_a_purge_is_removing(scene: Scene, change):  # noqa: F811
+    """Deleted and due since the route's request read it alive, as a clock set wrong
+    or a long wait can make it: the purge holds the row, and the route waits for it."""
+    days_stored()
+    _, client = owner_of(scene)
+    destination = Destination.objects.get()
+    existing = AlertRoute.objects.get()
+    body: dict[str, Any] = {"monitor_id": scene.monitor.pk}
+
+    def purged() -> None:
+        assert isinstance(monitor_purge.purge(deleted(scene.monitor).pk), Purged)
+
+    def named() -> Any:
+        if change:
+            return client.patch(f"/routes/{existing.pk}/", body, format="json")
+        return client.post(
+            "/routes/", {"destination_id": destination.pk, **body}, format="json"
+        )
+
+    answer = while_the_first_holds(purged, named)
+
+    assert (answer.status_code, list(answer.json())) == (400, ["monitor_id"])
+    assert AlertRoute.objects.count() == 1
+
+
+def test_a_route_waits_for_its_destinations_deletion_and_is_refused(scene: Scene):  # noqa: F811
+    actor, client = owner_of(scene)
+    destination = Destination.objects.get()
+
+    answer = while_the_first_holds(
+        lambda: notifications.delete_destination(actor, destination.pk),
+        lambda: client.post(
+            "/routes/", {"destination_id": destination.pk}, format="json"
+        ),
+    )
+
+    assert (answer.status_code, list(answer.json())) == (400, ["destination_id"])
+
+
+@pytest.mark.parametrize("purge_first", [True, False], ids=["purge", "change"])
+def test_a_route_changed_while_its_destination_is_purged(scene: Scene, purge_first):  # noqa: F811
+    """Neither deadlocks, and the route ends changed and enabled whichever came first."""
+    _, client = owner_of(scene)
+    actor, _ = owner_of(scene)
+    destination = past_purge_after(create_destination("erp", routed=False))
+    route = create_route(destination)
+
+    def purge() -> object:
+        return destination_purge.purge(destination.pk)
+
+    def change() -> Any:
+        return client.patch(
+            f"/routes/{route.pk}/", {"min_severity": "warning"}, format="json"
+        )
+
+    if purge_first:
+        assert while_the_first_holds(purge, change).status_code == 200
+    else:
+        while_the_first_holds(
+            lambda: routes.change_route(actor, route.pk, {"min_severity": 20}),
+            scene.in_org(purge),
+        )
+
+    route.refresh_from_db()
+    assert (route.min_severity, route.enabled) == (20, True)
+    assert route.disabled_reason == ""
+
+
+@pytest.mark.parametrize("what", ["create", "change", "delete"])
+def test_a_route_change_that_waits_for_a_purge_holds_up_no_mail(
+    scene: Scene,  # noqa: F811
+    mail_rows,  # noqa: F811
+    what,
+):
+    """Not its own organization's, nor another's."""
+    days_stored()
+    _, client = owner_of(scene)
+    destination = Destination.objects.get()
+    monitor = deleted(scene.monitor)
+    place = f"/routes/{create_route(destination, monitor=monitor).pk}/"
+    names_it = {"destination_id": destination.pk, "monitor_id": monitor.pk}
+    act, status = {
+        "create": (lambda: client.post("/routes/", names_it, format="json"), 400),
+        "change": (lambda: client.patch(place, names_it, format="json"), 400),
+        "delete": (lambda: client.delete(place), 204),
+    }[what]
+
+    answer = mail_goes_out_while_a_change_waits(
+        lambda: monitor_purge.purge(monitor.pk), act
+    )
+
+    assert answer.status_code == status

@@ -33,7 +33,7 @@ from rest_framework.views import APIView
 from accounts import services as accounts
 from accounts.models import Session, User
 from apikeys.models import ApiKey
-from monitors.models import Incident, Monitor
+from monitors.models import AlertRoute, Incident, Monitor
 from notifications import ping
 from notifications import services as notifications
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
@@ -67,7 +67,7 @@ UNSAFE = {"post", "put", "patch", "delete"}
 # in no team gets 403 for someone else's place (tests/teams/test_team_members.py).
 READER_MAY_CHANGE: set[tuple[str, str]] = {("monitor-contact", "delete")}
 # Safe tenant routes a member in no team may not call: the organization's people,
-# keys and destinations, the owner's and admins' to see.
+# keys, destinations and routes, the owner's and admins' to see.
 READER_MAY_NOT_READ = {
     ("invite-list", "get"),
     ("invite-list", "head"),
@@ -81,6 +81,10 @@ READER_MAY_NOT_READ = {
     ("destination-deleted-list", "head"),
     ("destination-detail", "get"),
     ("destination-detail", "head"),
+    ("route-list", "get"),
+    ("route-list", "head"),
+    ("route-detail", "get"),
+    ("route-detail", "head"),
     ("delivery-list", "get"),
     ("delivery-list", "head"),
     ("delivery-detail", "get"),
@@ -102,7 +106,8 @@ class Case:
     """What an active member of acme gets; `public`: everyone gets it. In `body`,
     "{caller}" becomes the caller's name, for bodies that must differ per caller,
     "{refresh}" their refresh token, "{invite}" the token of an invite for them and
-    "{admin}" the membership id of an admin of acme who is no caller.
+    "{admin}" the membership id of an admin of acme who is no caller and
+    "{destination}" the id of a destination of acme.
     `docs`: the API's documentation, whose examples are in acme's names; it holds
     no data, so instead of no other organization's secrets every caller gets the
     same bytes. `unenrolled`: on a public route, what a caller without a second
@@ -225,6 +230,15 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("destination-restore", "options"): Case(200),
     ("destination-ping", "post"): Case(202),
     ("destination-ping", "options"): Case(200),
+    ("route-list", "get"): Case(200),
+    ("route-list", "head"): Case(200),
+    ("route-list", "options"): Case(200),
+    ("route-list", "post"): Case(201, {"destination_id": "{destination}"}),
+    ("route-detail", "get"): Case(200),
+    ("route-detail", "head"): Case(200),
+    ("route-detail", "options"): Case(200),
+    ("route-detail", "patch"): Case(200, {"min_severity": "warning"}),
+    ("route-detail", "delete"): Case(204),
     ("delivery-list", "get"): Case(200),
     ("delivery-list", "head"): Case(200),
     ("delivery-list", "options"): Case(200),
@@ -330,6 +344,8 @@ class Rows:
     key: ApiKey
     destination: Destination
     deleted_destination: Destination
+    # To acme-hook.
+    alert_route: AlertRoute
     colleague: Membership
     # An admin, whom the organization can be handed to.
     admin: Membership
@@ -365,6 +381,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "destination-detail pk": lambda rows: rows.destination.pk,
     "destination-restore pk": lambda rows: rows.deleted_destination.pk,
     "destination-ping pk": lambda rows: rows.destination.pk,
+    "route-detail pk": lambda rows: rows.alert_route.pk,
     "delivery-detail pk": lambda rows: rows.delivery.pk,
     "delivery-retry pk": lambda rows: rows.failed.pk,
     "session_id": lambda rows: rows.member_session,
@@ -505,6 +522,7 @@ def rows(callers, acme, globex, fake_check, monkeypatch) -> Rows:
         key,
         destination,
         deleted_destination,
+        AlertRoute.objects.get(destination=destination),
         colleague,
         admin,
         teammate,
@@ -658,6 +676,7 @@ def filled(
         "refresh": caller.refresh_token,
         "invite": rows.invite_tokens.get(caller.name, ""),
         "admin": rows.admin.pk,
+        "destination": rows.destination.pk,
     }
     return {k: v.format(**values) if isinstance(v, str) else v for k, v in body.items()}
 

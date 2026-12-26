@@ -338,3 +338,8 @@ holds a URL Pulse will call with the organization's alerts; letting a leaked key
 read or move it gives that key every future alert. Why, the options and when to
 revisit: [ADR 0046](0046-destinations.md), "Whether an API key may manage
 destinations".
+
+## Amended 2026-12-26: nor alert routes
+
+`manage_routes` joins `KEY_NEVER` for the same reason: a leaked key could send an
+organization's alerts away from whoever is on call ([ADR 0070](0070-alert-routes.md)).

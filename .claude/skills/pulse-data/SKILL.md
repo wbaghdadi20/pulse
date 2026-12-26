@@ -50,7 +50,8 @@ applied migration, and never add to that list to make a new migration pass.
    (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
    (`FOR SHARE` to claim and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
    to change or delete it; ADR 0063), then the alert routes to it by id (`FOR NO KEY UPDATE`, `monitors/routes.py`; an
-   opening reads routes without a lock; ADR 0070), then delivery rows (a manual retry: every row of its order, in id order), then
+   opening reads routes without a lock; making or changing a route takes the organization row, then the monitor
+   `FOR KEY SHARE` and the destination `FOR SHARE` it names, then the route; ADR 0070), then delivery rows (a manual retry: every row of its order, in id order), then
    attempt rows.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live
    monitors in id order (`FOR NO KEY UPDATE`), their open interval periods (ADR 0065: a period is locked only after its

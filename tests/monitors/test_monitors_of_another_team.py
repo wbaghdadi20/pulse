@@ -216,7 +216,9 @@ def test_an_invalid_body_is_a_400_before_the_roles_403(carol, payrolls):
 def test_every_route_that_takes_a_monitor_id_is_in_the_list_above():
     """A new /monitors/<pk>/... route fails here until it is added to BY_ID."""
     taking_an_id = {
-        entry.name for entry in urls.urlpatterns if "pk" in entry.pattern.converters
+        entry.name
+        for entry in urls.urlpatterns
+        if str(entry.pattern).startswith("monitors/<int:pk>/")
     }
 
     assert taking_an_id == {route for _, route, _ in BY_ID} | ON_DELETED

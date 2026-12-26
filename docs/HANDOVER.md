@@ -41,7 +41,7 @@ backup service and an optional TLS proxy ([README](../README.md),
 | Account recovery an operator does | [docs/OPERATIONS.md, _Resetting someone's second factor_](OPERATIONS.md#resetting-someones-second-factor), [_Letting someone in during a password flood_](OPERATIONS.md#letting-someone-in-during-a-password-flood) |
 | Monitors, incidents and maintenance | [README, _Scheduled checks and alerts_](../README.md#scheduled-checks-and-alerts), [_The expected status_](../README.md#the-expected-status), [_Slow responses_](../README.md#slow-responses), [_Incidents and flap protection_](../README.md#incidents-and-flap-protection), [_Maintenance windows_](../README.md#maintenance-windows), [_Deleting a monitor_](../README.md#deleting-a-monitor) |
 | Status page and reliability reporting | [README, _Status page_](../README.md#status-page), [_Availability targets_](../README.md#availability-targets), [_The reliability report_](../README.md#the-reliability-report) |
-| Alert destinations, testing one, the delivery log | [README, _Alert destinations_](../README.md#alert-destinations), [_Sending to a destination_](../README.md#sending-to-a-destination), [_The delivery log_](../README.md#the-delivery-log); [docs/OPERATIONS.md, _Sending mail_](OPERATIONS.md#sending-mail) |
+| Alert destinations, testing one, who hears what, the delivery log | [README, _Alert destinations_](../README.md#alert-destinations), [_Alert routes_](../README.md#alert-routes), [_Sending to a destination_](../README.md#sending-to-a-destination), [_The delivery log_](../README.md#the-delivery-log); [docs/OPERATIONS.md, _Sending mail_](OPERATIONS.md#sending-mail) |
 | Alerts that did not arrive | [DEBUGGING.md, _An alert did not reach a destination_](../DEBUGGING.md#an-alert-did-not-reach-a-destination), [_Mail is not arriving_](../DEBUGGING.md#mail-is-not-arriving) |
 | The API and receiving webhooks | [README, _API_](../README.md#api), [_Compatibility_](../README.md#compatibility), [_API documentation_](../README.md#api-documentation), [_Alerts_](../README.md#alerts); the schema is [docs/openapi.yaml](openapi.yaml) |
 | Security: each threat, the attack tried and the fix | [SECURITY.md](../SECURITY.md) |
@@ -200,10 +200,9 @@ section that names a ticket says what is missing until it is built.
 | 70a | Production acceptance record |
 | - | Handover guide (this file is part of it) |
 
-Until tickets 49 to 53, from _Organization routes, severity and the default
-destination_ to _Additive, override and fallback routes_, are built, every alert of an
-organization goes to each of its destinations
-([README, _Alert destinations_](../README.md#alert-destinations)).
+Of tickets 49 to 53, the organization's routes, severity and the default destination
+are built ([README, _Alert routes_](../README.md#alert-routes)); the preview of who
+hears, tags, teams, personal and monitor destinations and fallback routes are not.
 
 Work decided against or left for later, with the signal to revisit it, is in the
 ADRs' _When to revisit_ sections and in

@@ -268,6 +268,9 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     run.seen |= {first, second, hook["secret"]}
     place = f"/destinations/{hook['id']}/"
     ok(owner.patch(place, {"url": second}, format="json"))
+    route = ok(owner.post("/routes/", {"destination_id": hook["id"]}, format="json"))
+    ok(owner.patch(f"/routes/{route['id']}/", {"enabled": False}, format="json"))
+    ok(owner.delete(f"/routes/{route['id']}/"))
     with Organization.objects.get(slug=SLUG):
         refused = notifications.notify(
             kind="report.ready",

@@ -21,10 +21,11 @@ from config.celery import app
 from core import mail as core_mail
 from core import ratelimit
 from core.models import OutgoingMail
+from monitors.models import AlertRoute
 from notifications import deliveries, ping, tasks
 from notifications.models import Delivery, Destination, DestinationStatus
 from notifications.secrets import credentials_of
-from orgs.models import Membership
+from orgs.models import Membership, Organization
 from tests.conftest import (
     as_the_worker,
     client_for,
@@ -96,6 +97,7 @@ def test_a_webhook_ping_is_signed_and_names_its_organization_and_destination(
         "organization_id": str(acme.public_id),
         "organization": "acme",
         "destination_id": hook.pk,
+        "routed": True,
         "sent_at": body["sent_at"],
     }
     assert request.headers["webhook-id"] == ping_id
@@ -192,6 +194,68 @@ def test_an_email_ping_is_a_test_mail_counted_and_accepted_by_the_relay(
     assert sent.subject == "[Pulse] test for destination Ops mail"
     assert OutgoingMail.objects.filter(kind="alert").count() == 1
     assert read(api, mailbox)["last_ping"]["confirmed_by"] == "relay"
+
+
+def unrouted(destination: Destination) -> Destination:
+    AlertRoute.objects.filter(destination=destination).delete()
+    return destination
+
+
+def pinged(destination: Destination) -> None:
+    acme = Organization.objects.get(slug="acme")
+    ping.run_ping(acme, destination.pk, uuid.uuid4())
+
+
+def test_a_test_of_a_destination_no_route_names_says_so_and_what_to_do(
+    acme, hook, mail_on, receiver
+):
+    slack = slack_destination("#ops")
+    mailbox = email_destination("oncall@acme.test")
+    for destination in (hook, slack, mailbox):
+        pinged(unrouted(destination))
+
+    (to_hook,), (to_slack,) = receiver.to(HOST), receiver.to(SLACK_HOST)
+    assert json.loads(to_hook.content)["routed"] is False
+    assert json.loads(to_slack.content)["text"] == (
+        "Pulse test for destination #ops. It gets no alert yet: no enabled route "
+        "names it. "
+        "An owner or admin adds one with POST /t/acme/routes/ and "
+        f'"destination_id": {slack.pk}.'
+    )
+    (sent,) = django_mail.outbox
+    assert sent.body.strip() == (
+        f"Pulse test for destination {mailbox.name}. It gets no alert yet: no enabled "
+        "route names it. An owner or admin adds one with POST /t/acme/routes/ and "
+        f'"destination_id": {mailbox.pk}.\n\n'
+        "If you read this, mail from Pulse reaches this address."
+    )
+
+
+def test_a_routed_mailbox_is_told_it_gets_what_its_routes_send(acme, mail_on):
+    mailbox = email_destination("oncall@acme.test")
+
+    pinged(mailbox)
+
+    (sent,) = django_mail.outbox
+    assert sent.body.strip() == (
+        f"Pulse test for destination {mailbox.name}.\n\n"
+        "If you read this, mail from Pulse reaches this address. It gets the alerts "
+        "that the routes of acme send it. Nothing needs to be done."
+    )
+
+
+def test_a_test_says_what_is_true_when_it_is_sent(
+    api, hook, receiver, published, django_capture_on_commit_callbacks
+):
+    """Asked for before the route is switched off, sent after."""
+    with django_capture_on_commit_callbacks(execute=True):
+        api.post(f"/destinations/{hook.pk}/ping/")
+    AlertRoute.objects.filter(destination=hook).update(enabled=False)
+
+    run_pings(published)
+
+    (request,) = receiver.to(HOST)
+    assert json.loads(request.content)["routed"] is False
 
 
 def test_a_mail_refused_for_good_shows_its_reply_code_only(

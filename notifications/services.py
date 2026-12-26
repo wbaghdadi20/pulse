@@ -16,7 +16,7 @@ from typing import Any
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import QuerySet
+from django.db.models import BooleanField, ExpressionWrapper, Q, QuerySet
 
 from accounts.errors import ReauthRequired
 from audit import recording as audit
@@ -24,7 +24,9 @@ from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import database_clock, violated_constraint
 from core.encryption import CannotDecrypt
-from orgs import policy
+from orgs import members, policy
+from orgs.limits import require_below
+from orgs.models import Organization
 from orgs.policy import Action, Actor
 from orgs.tenancy import on_commit
 
@@ -47,6 +49,7 @@ from .models import (
     Reason,
     Scope,
 )
+from .router import router
 from .strategies import STRATEGIES
 
 log = logging.getLogger(__name__)
@@ -71,24 +74,35 @@ def _restorable() -> QuerySet[Destination]:
     return Destination.objects.deleted_restorable().filter(scope=Scope.ORGANIZATION)
 
 
+def _shown(found: QuerySet[Destination]) -> QuerySet[Destination]:
+    """Each with `routed`: whether an enabled route sends it alerts."""
+    return found.annotate(
+        routed=ExpressionWrapper(
+            Q(pk__in=router().destinations_routed()), output_field=BooleanField()
+        )
+    )
+
+
 def list_destinations() -> QuerySet[Destination]:
-    return _alive().order_by("id")
+    return _shown(_alive()).order_by("id")
 
 
 def list_deleted() -> QuerySet[Destination]:
     """The deleted ones that can still be restored."""
-    return _restorable().order_by("id")
+    return _shown(_restorable()).order_by("id")
 
 
 def destination_by_id(pk: int) -> Destination:
-    found = _alive().filter(pk=pk).first()
+    found = _shown(_alive()).filter(pk=pk).first()
     if found is None:
         raise DestinationNotFound(pk)
     return found
 
 
 def create_destination(actor: Actor, data: Mapping[str, Any]) -> Created:
-    """`data` holds `name`, `type` and the type's fields."""
+    """`data` holds `name`, `type` and the type's fields. The organization's lock
+    makes the count hold and decides which destination is its first, the one that
+    gets a route without filters (docs/adr/0070)."""
     policy.require(actor, Action.MANAGE_DESTINATIONS)
     checked = STRATEGIES[data["type"]].validate(data, None)
     destination = Destination(
@@ -96,10 +110,15 @@ def create_destination(actor: Actor, data: Mapping[str, Any]) -> Created:
         name=data["name"],
         type=data["type"],
         config=checked.config,
+        # Its route is made below, not by the trigger for the previous release.
+        needs_route=False,
     )
     if checked.credentials is not None:
         destination_secrets.seal_credentials(destination, checked.credentials)
     with transaction.atomic():
+        org, actor = _in_turn(actor)
+        others = _alive().count()
+        require_below(org, "max_organization_destinations", others)
         if destination.type == DestinationType.WEBHOOK:
             destination.secret_created_at = database_clock()
         with _name_taken_as_conflict(destination.name):
@@ -111,9 +130,11 @@ def create_destination(actor: Actor, data: Mapping[str, Any]) -> Created:
             Target.destination(destination),
             after=_audited(destination),
         )
+        router().destination_created(actor, destination, first=others == 0)
         _log_after_commit("destination_created", destination)
         ping.queue_ping(destination, actor)
-    return Created(destination, checked.secret)
+        made = destination_by_id(destination.pk)
+    return Created(made, checked.secret)
 
 
 def change_destination(
@@ -238,7 +259,9 @@ def restore_destination(actor: Actor, pk: int) -> Destination:
     gone for this, whether or not a purge has run."""
     policy.require(actor, Action.MANAGE_DESTINATIONS)
     with transaction.atomic():
+        org, actor = _in_turn(actor)
         row = _locked(_restorable(), pk)
+        require_below(org, "max_organization_destinations", _alive().count())
         row.deleted_at = row.purge_after = None
         with _name_taken_as_conflict(row.name):
             row.save(update_fields=["deleted_at", "purge_after"])
@@ -249,7 +272,17 @@ def restore_destination(actor: Actor, pk: int) -> Destination:
             after=_audited(row),
         )
         _log_after_commit("destination_restored", row)
-    return row
+        restored = destination_by_id(pk)
+    return restored
+
+
+def _in_turn(actor: Actor) -> tuple[Organization, Actor]:
+    """The organization, locked: what is counted after this holds until the commit.
+    And the actor read again, still allowed."""
+    org = members.lock_this_organization()
+    actor, _ = members.again(actor)
+    policy.require(actor, Action.MANAGE_DESTINATIONS)
+    return org, actor
 
 
 def _locked(found: QuerySet[Destination], pk: int) -> Destination:

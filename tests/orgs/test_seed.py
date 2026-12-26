@@ -12,7 +12,7 @@ from django.core.management import CommandError, call_command
 from django_tenants.utils import schema_exists
 
 from accounts.models import User
-from monitors.models import Check, Monitor
+from monitors.models import AlertRoute, Check, Monitor
 from notifications.models import Destination
 from notifications.secrets import credentials_of
 from orgs.management.commands import seed_demo
@@ -207,6 +207,10 @@ def test_each_organization_gets_a_webhook_a_slack_and_an_email_destination(
                 f"{settings.PULSE_SLACK_WEBHOOK_BASE}T{slug}/BCHAT/{slug}chat"
             )
             assert made["on-call"].config == {"to": f"oncall@{slug}.test"}
+            assert sorted(
+                (route.destination.name, route.min_severity, route.enabled)
+                for route in AlertRoute.objects.all()
+            ) == [("chat", 10, True), ("general", 10, True), ("on-call", 10, True)]
             secret = sealed(made["general"])["secret"]
         assert (
             f"http://catcher:8000/inboxes/{slug}-general",

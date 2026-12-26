@@ -51,6 +51,43 @@ class ReportTooSlow(UnavailableError):
         )
 
 
+class RouteNotFound(NotFoundError):
+    def __init__(self, pk: int) -> None:
+        super().__init__(f"Route {pk} not found.")
+        self.pk = pk
+
+
+class UnknownMonitor(InvalidInputError):
+    """A monitor named in a body: another organization's, a deleted one's and an
+    unknown id read the same."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No monitor of this organization has this id.", field="monitor_id"
+        )
+
+
+class UnknownDestination(InvalidInputError):
+    """As UnknownMonitor; one of another layer too."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No destination of this organization has this id.", field="destination_id"
+        )
+
+
+class RouteLostItsTarget(InvalidInputError):
+    """A purge removed the monitor the route named. Enabled as it is, it would send
+    every monitor's alerts there: whoever enables it says which monitor's it sends."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Pulse switched this route off because the monitor it named was purged. "
+            "To enable it, send the monitor_id it is for, or null for every monitor.",
+            field="monitor_id",
+        )
+
+
 class DaysNotStoredYet(UnavailableError):
     """More days of a report's period than report_sums.LIVE_DAYS are not stored
     yet: after the upgrade, or after the hourly job stopped."""

@@ -40,6 +40,7 @@ class Action(StrEnum):
     DESTINATION_RESTORED = "destination.restored"
     DESTINATION_PURGED = "destination.purged"
     DELIVERY_RETRIED = "delivery.retried"
+    ROUTE_CREATED = "route.created"
     ROUTE_UPDATED = "route.updated"
     ROUTE_DELETED = "route.deleted"
 

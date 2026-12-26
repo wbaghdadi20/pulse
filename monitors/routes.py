@@ -1,20 +1,55 @@
-"""What happens to an alert route when what it names is purged (docs/adr/0070): it
-never widens by losing a filter, and never stops matching because its destination went:
-the backup is told as on the day before. Called in the purge's
-transaction, which holds the monitor or the destination; route rows are locked after
-those, in id order, and before any delivery."""
+"""The organization's alert routes (docs/adr/0070): listing, making, changing and
+deleting them, the one its first destination gets, and what happens to a route when
+what it names is purged: it never widens by losing a filter, and never stops matching
+because its destination went, so the backup is told as on the day before.
 
+Locks: the organization, the monitor and the destination a change names, then route
+rows in id order, before any delivery. A purge holds the monitor or the destination."""
+
+import logging
+from collections.abc import Iterable, Mapping
 from typing import Any
 
-from django.db.models import QuerySet
+from django.db import transaction
+from django.db.models import (
+    BooleanField,
+    Case,
+    Exists,
+    OuterRef,
+    Q,
+    QuerySet,
+    Value,
+    When,
+)
 
 from audit import recording as audit
 from audit.actions import Action as Audited
-from audit.recording import Target
+from audit.recording import Acting, Target
 from core.db import delete_at_once
-from notifications.models import Destination
+from notifications.models import Destination, DestinationStatus, Scope
+from orgs import members, policy
+from orgs.limits import require_below
+from orgs.models import Organization
+from orgs.policy import Action, Actor
+from orgs.tenancy import on_commit
 
-from .models import AlertRoute, Monitor, MonitorTag, RouteDisabled, RouteLayer, RouteTag
+from .errors import (
+    RouteLostItsTarget,
+    RouteNotFound,
+    UnknownDestination,
+    UnknownMonitor,
+)
+from .models import (
+    AlertRoute,
+    Monitor,
+    MonitorTag,
+    RouteDisabled,
+    RouteLayer,
+    RouteTag,
+    Severity,
+)
+
+log = logging.getLogger(__name__)
 
 AUDITED_FIELDS = (
     "layer",
@@ -30,9 +65,211 @@ AUDITED_FIELDS = (
 )
 
 
+# --- the organization's routes ---------------------------------------------------
+
+
+def _routes() -> QuerySet[AlertRoute]:
+    return AlertRoute.objects.filter(layer=RouteLayer.ORGANIZATION)
+
+
+def _takes_everything() -> Q:
+    """Of an organization's route: it leaves out no alert, and its destination is
+    usable."""
+    return Q(
+        ~Exists(RouteTag.objects.filter(route=OuterRef("pk"))),
+        enabled=True,
+        is_fallback=False,
+        monitor=None,
+        team=None,
+        contact_id=None,
+        incident_kind="",
+        min_severity=Severity.INFO,
+        destination__status=DestinationStatus.ACTIVE,
+        destination__deleted_at=None,
+    )
+
+
+def list_routes() -> QuerySet[AlertRoute]:
+    """Each with its destination and whether it is a default, in one query."""
+    return (
+        _routes()
+        .select_related("destination")
+        .defer("destination__credentials_ciphertext", "destination__config")
+        .annotate(
+            is_default=Case(
+                When(_takes_everything(), then=Value(True)),
+                default=Value(False),
+                output_field=BooleanField(),
+            )
+        )
+        .order_by("pk")
+    )
+
+
+def route_by_id(pk: int) -> AlertRoute:
+    found = list_routes().filter(pk=pk).first()
+    if found is None:
+        raise RouteNotFound(pk)
+    return found
+
+
+def has_default() -> bool:
+    """Whether some usable destination hears of every alert."""
+    return _routes().filter(_takes_everything()).exists()
+
+
+def create_route(actor: Actor, data: Mapping[str, Any]) -> AlertRoute:
+    """`data` holds `destination_id` and any filter, `enabled` included."""
+    policy.require(actor, Action.MANAGE_ROUTES)
+    with transaction.atomic():
+        org, actor = _in_turn(actor)
+        _hold_what_is_named(data)
+        route = _insert(org, actor, AlertRoute(layer=RouteLayer.ORGANIZATION, **data))
+    return route
+
+
+def change_route(actor: Actor, pk: int, changes: Mapping[str, Any]) -> None:
+    """Any of what create_route takes. One a purge switched off is enabled only with
+    its `monitor_id` said again, null for every monitor."""
+    policy.require(actor, Action.MANAGE_ROUTES)
+    with transaction.atomic():
+        _, actor = _in_turn(actor)
+        _hold_what_is_named(changes)
+        route = _locked_route(pk)
+        before = _audited(route)
+        if changes.get("enabled") and not route.enabled:
+            _require_enableable(route, changes)
+            route.disabled_reason = ""
+        for name, value in changes.items():
+            setattr(route, name, value)
+        after = _audited(route)
+        if after == before:
+            return
+        route.save(update_fields=[*changes, "disabled_reason"])
+        audit.record(actor, Audited.ROUTE_UPDATED, Target.route(route), before, after)
+        _log_after_commit("route_updated", route)
+
+
+def delete_route(actor: Actor, pk: int) -> None:
+    """The last one naming a purged destination frees its row for the next purge."""
+    policy.require(actor, Action.MANAGE_ROUTES)
+    with transaction.atomic():
+        _, actor = _in_turn(actor)
+        route = _locked_route(pk)
+        _delete(route, actor)
+        _log_after_commit("route_deleted", route)
+
+
+def destination_created(actor: Actor, destination: Destination, first: bool) -> None:
+    """The organization's first destination hears everything; a later one what
+    somebody routes to it. Over the limit of routes the destination is refused with
+    it: made and deleted again and again, it would add a route each time."""
+    if not first:
+        return
+    org = members.lock_this_organization()
+    _insert(
+        org, actor, AlertRoute(layer=RouteLayer.ORGANIZATION, destination=destination)
+    )
+
+
+def _in_turn(actor: Actor) -> tuple[Organization, Actor]:
+    """The organization, locked: what is counted after this holds until the commit.
+    And the actor read again, still allowed."""
+    org = members.lock_this_organization()
+    actor, _ = members.again(actor)
+    policy.require(actor, Action.MANAGE_ROUTES)
+    return org, actor
+
+
+def _insert(org: Organization, actor: Actor, route: AlertRoute) -> AlertRoute:
+    require_below(org, "max_organization_routes", _routes().count())
+    route.save(force_insert=True)
+    route.refresh_from_db()
+    audit.record(
+        actor, Audited.ROUTE_CREATED, Target.route(route), after=_audited(route)
+    )
+    _log_after_commit("route_created", route)
+    return route
+
+
+def _hold_what_is_named(data: Mapping[str, Any]) -> None:
+    """What a change names exists, and stays until the commit: a purge of the monitor
+    skips it meanwhile, a deletion of the destination waits. The foreign keys alone
+    would refuse a row gone meanwhile at the commit, as a 500."""
+    if data.get("contact_id") is not None:
+        members.require_active_member(data["contact_id"], "contact_id")
+    if data.get("monitor_id") is not None:
+        monitor = _first(
+            Monitor.all_objects.raw(
+                "SELECT id, deleted_at FROM monitors WHERE id = %s FOR KEY SHARE",
+                [data["monitor_id"]],
+            )
+        )
+        if monitor is None or monitor.deleted_at is not None:
+            raise UnknownMonitor
+    if "destination_id" in data:
+        destination = _first(
+            Destination.objects.raw(
+                "SELECT id, scope, deleted_at FROM destinations WHERE id = %s FOR SHARE",
+                [data["destination_id"]],
+            )
+        )
+        if (
+            destination is None
+            or destination.scope != Scope.ORGANIZATION
+            or destination.deleted_at is not None
+        ):
+            raise UnknownDestination
+
+
+def _first[T](rows: Iterable[T]) -> T | None:
+    return next(iter(rows), None)
+
+
+def _locked_route(pk: int) -> AlertRoute:
+    route = _routes().select_for_update(no_key=True).filter(pk=pk).first()
+    if route is None:
+        raise RouteNotFound(pk)
+    return route
+
+
+def _require_enableable(route: AlertRoute, changes: Mapping[str, Any]) -> None:
+    """What it names and the request does not is judged as it is now."""
+    if route.disabled_reason == RouteDisabled.TARGET_PURGED:
+        if "monitor_id" not in changes:
+            raise RouteLostItsTarget
+    if "contact_id" not in changes and route.contact_id is not None:
+        members.require_active_member(route.contact_id, "contact_id")
+
+
+def _log_after_commit(action: str, route: AlertRoute) -> None:
+    fields = {
+        "action": action,
+        "route_id": route.pk,
+        "destination_id": route.destination_id,
+    }
+    on_commit(
+        lambda: log.info(
+            "%s: route %s to destination %s",
+            action,
+            route.pk,
+            route.destination_id,
+            extra=fields,
+        )
+    )
+
+
+# --- what a purge does to a route ------------------------------------------------
+
+
 def destinations_named() -> QuerySet[Any]:
     """The ids of the destinations some route sends to."""
     return AlertRoute.objects.values("destination_id")
+
+
+def destinations_routed() -> QuerySet[Any]:
+    """The ids of the destinations an enabled route sends to."""
+    return AlertRoute.objects.filter(enabled=True).values("destination_id")
 
 
 def lock_routes_to(destination: Destination) -> None:
@@ -47,7 +284,7 @@ def destination_leaving(destination: Destination) -> int:
     """How many routes still name it: the organization's and a monitor's stay as they
     are, until somebody deletes them. A personal one goes with it."""
     theirs = AlertRoute.objects.filter(destination=destination)
-    _delete(theirs.filter(layer=RouteLayer.PERSONAL))
+    _delete_all(theirs.filter(layer=RouteLayer.PERSONAL))
     return theirs.count()
 
 
@@ -55,7 +292,7 @@ def monitor_leaving(monitor: Monitor) -> None:
     """Its own routes and its tags' links go; any other route naming it loses that
     filter, so it is disabled: enabled, it would match every monitor."""
     naming = AlertRoute.objects.filter(monitor=monitor)
-    _delete(naming.filter(layer=RouteLayer.MONITOR))
+    _delete_all(naming.filter(layer=RouteLayer.MONITOR))
     for route in _locked(naming):
         _disable_without_monitor(route)
     delete_at_once(MonitorTag.objects.filter(monitor=monitor))
@@ -80,16 +317,15 @@ def _disable_without_monitor(route: AlertRoute) -> None:
     )
 
 
-def _delete(routes: QuerySet[AlertRoute]) -> None:
+def _delete_all(routes: QuerySet[AlertRoute]) -> None:
     for route in _locked(routes):
-        audit.record(
-            audit.SYSTEM,
-            Audited.ROUTE_DELETED,
-            Target.route(route),
-            before=_audited(route),
-        )
-        delete_at_once(RouteTag.objects.filter(route=route))
-        delete_at_once(AlertRoute.objects.filter(pk=route.pk))
+        _delete(route, audit.SYSTEM)
+
+
+def _delete(route: AlertRoute, by: Acting) -> None:
+    audit.record(by, Audited.ROUTE_DELETED, Target.route(route), before=_audited(route))
+    delete_at_once(RouteTag.objects.filter(route=route))
+    delete_at_once(AlertRoute.objects.filter(pk=route.pk))
 
 
 def _audited(route: AlertRoute) -> dict[str, Any]:

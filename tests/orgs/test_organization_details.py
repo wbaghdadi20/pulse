@@ -24,6 +24,12 @@ def test_a_member_gets_the_organization_and_their_role(api, acme):
         "role": "owner",
         "created_at": acme.created_at.isoformat().replace("+00:00", "Z"),
         "teams": [],
+        "warnings": [
+            {
+                "code": "no_default_destination",
+                "detail": "Alerts that match no route are not delivered.",
+            }
+        ],
     }
 
 
@@ -68,15 +74,15 @@ def test_their_teams_in_another_organization_are_not_listed(api, membership, glo
 
 
 @pytest.mark.parametrize("teams", [0, 1, 20])
-def test_reading_it_takes_one_query_beyond_the_callers_membership(
+def test_reading_it_takes_two_queries_beyond_the_callers_membership(
     api, membership, django_assert_num_queries, teams
 ):
     for n in range(teams):
         create_team(f"team-{n}", {membership: TeamRole.MEMBER})
 
     # SET search_path, the token's user with their membership and organization, then
-    # their places in teams with the teams.
-    with django_assert_num_queries(3):
+    # their places in teams with the teams, then whether a default route exists.
+    with django_assert_num_queries(4):
         assert len(api.get("/t/acme/").json()["teams"]) == teams
 
 

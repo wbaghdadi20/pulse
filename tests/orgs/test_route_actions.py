@@ -21,7 +21,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors.models import Monitor
+from monitors.models import AlertRoute, Monitor
 from notifications import ping
 from notifications import services as notifications
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
@@ -481,6 +481,28 @@ ORGANIZATION_USES = [
         path=lambda rows: {"pk": rows.destination},
     ),
     OrganizationUse(
+        "route-list",
+        "post",
+        frozenset({C.MANAGE_ROUTES}),
+        201,
+        lambda rows: {"destination_id": rows.destination},
+    ),
+    OrganizationUse(
+        "route-detail",
+        "patch",
+        frozenset({C.MANAGE_ROUTES}),
+        200,
+        {"enabled": False},
+        path=lambda rows: {"pk": rows.alert_route},
+    ),
+    OrganizationUse(
+        "route-detail",
+        "delete",
+        frozenset({C.MANAGE_ROUTES}),
+        204,
+        path=lambda rows: {"pk": rows.alert_route},
+    ),
+    OrganizationUse(
         "delivery-retry",
         "post",
         frozenset({C.MANAGE_DESTINATIONS}),
@@ -557,6 +579,7 @@ class Rows:
     key: int  # a key no caller holds
     destination: int
     deleted_destination: int
+    alert_route: int  # to `destination`
     failed_delivery: int  # to `destination`
 
 
@@ -626,6 +649,7 @@ def rows(acme, fake_check, monkeypatch) -> Rows:
         other_key.pk,
         destination.pk,
         create_destination("Old", deleted=True).pk,
+        AlertRoute.objects.get(destination=destination).pk,
         failed_delivery_to(destination),
     )
 

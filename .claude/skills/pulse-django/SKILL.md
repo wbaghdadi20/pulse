@@ -54,7 +54,7 @@ purpose.
    - the behaviour and the order of answers;
    - a `Case` in `TENANT_CASES` (`tests/orgs/test_every_route.py`) for a tenant route or method, and an entry in
      `READER_MAY_CHANGE`, with its reason, only if a member in no team may call an unsafe method, or in
-     `READER_MAY_NOT_READ` if a member may not read it (people, keys, destinations);
+     `READER_MAY_NOT_READ` if a member may not read it (people, keys, destinations, alert routes);
    - a route behind `RecentPassword`: its route, method and actions in the dict of
    `test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_does` (`tests/orgs/test_policy.py`), each in
      `KEY_NEVER`;
@@ -88,7 +88,7 @@ until then the number is set by hand (README "Cutting one").
 
 ## Decisions the code does not show
 
-- Every member reads every monitor and team (ADR 0036); the member list, invites, API keys, destinations and the
+- Every member reads every monitor and team (ADR 0036); the member list, invites, API keys, destinations, alert routes and the
   delivery log are the owner's and admins', refused in `permission_classes`. Never filter reads by role in a view; a future
   per-team filter goes in the one read function.
 - Synchronous only: gunicorn (WSGI) and Celery prefork. No `async def` views or tasks.

@@ -106,6 +106,11 @@ OPERATIONS = {
     ("delete", "/t/{slug}/destinations/{id}/"): "destinations_destroy",
     ("post", "/t/{slug}/destinations/{id}/restore/"): "destinations_restore",
     ("post", "/t/{slug}/destinations/{id}/ping/"): "destinations_ping",
+    ("get", "/t/{slug}/routes/"): "routes_list",
+    ("post", "/t/{slug}/routes/"): "routes_create",
+    ("get", "/t/{slug}/routes/{id}/"): "routes_retrieve",
+    ("patch", "/t/{slug}/routes/{id}/"): "routes_partial_update",
+    ("delete", "/t/{slug}/routes/{id}/"): "routes_destroy",
     ("get", "/t/{slug}/deliveries/"): "deliveries_list",
     ("get", "/t/{slug}/deliveries/{id}/"): "deliveries_retrieve",
     ("post", "/t/{slug}/deliveries/{id}/retry/"): "deliveries_retry",
@@ -182,6 +187,11 @@ ERRORS = {
     "destinations_destroy": {"400", "401", "403", "404", "409", "429"},
     "destinations_restore": {"401", "403", "404", "409", "429"},
     "destinations_ping": {"401", "403", "404", "409", "429", "503"},
+    "routes_list": {"400", "401", "403", "404", "429"},
+    "routes_create": {"400", "401", "403", "404", "409", "429"},
+    "routes_retrieve": {"401", "403", "404", "429"},
+    "routes_partial_update": {"400", "401", "403", "404", "429"},
+    "routes_destroy": {"401", "403", "404", "429"},
     "deliveries_list": {"400", "401", "403", "404", "429"},
     "deliveries_retrieve": {"401", "403", "404", "429"},
     "deliveries_retry": {"401", "403", "404", "409", "429", "503"},
@@ -208,6 +218,11 @@ REFUSED_TO_KEYS = {
     "destinations_destroy",
     "destinations_restore",
     "destinations_ping",
+    "routes_list",
+    "routes_create",
+    "routes_retrieve",
+    "routes_partial_update",
+    "routes_destroy",
     "deliveries_list",
     "deliveries_retrieve",
     "deliveries_retry",
@@ -226,6 +241,7 @@ TAGS = {
     "teams",
     "api keys",
     "destinations",
+    "routes",
     "deliveries",
     "status",
     "health",
@@ -379,6 +395,9 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
 
 # Their 409 says which rule with a `code`, as a 403 does.
 CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping", "deliveries_retry"}
+# Their 409 names the organization's limit reached; or that, or a name taken.
+LIMITED = {"api_keys_create", "routes_create"}
+LIMITED_OR_TAKEN = {"destinations_create", "destinations_restore"}
 # Their 401 says what to do next with a `code`; /login's only for a second factor.
 CODED_401 = {"login_mfa"}
 
@@ -396,8 +415,11 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
                 assert [s["type"] for s in per_field] == ["array", "object"], where
             elif status == "403":
                 assert set(body["properties"]) == {"detail", "code"}, where
-            elif status == "409" and operation["operationId"] == "api_keys_create":
+            elif status == "409" and operation["operationId"] in LIMITED:
                 assert set(body["properties"]) == {"detail", "code", "limit", "value"}
+            elif status == "409" and operation["operationId"] in LIMITED_OR_TAKEN:
+                shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
+                assert shapes == [{"detail"}, {"detail", "code", "limit", "value"}]
             elif status == "409" and operation["operationId"] == "destinations_destroy":
                 assert set(body["properties"]) == {"detail", "code", "count"}, where
             elif (
@@ -524,6 +546,7 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
             ("members", "Member 4"),
             ("api-keys", "API key 9"),
             ("destinations", "Destination 6"),
+            ("routes", "Route 12"),
         ):
             if path.startswith(f"/t/{{slug}}/{kind}/{{id}}/"):
                 (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]

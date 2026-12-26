@@ -59,7 +59,7 @@ short, and it is the only place a role is compared.
 
 - Every member reads every monitor and team; teams decide who changes, not who reads. The owner's and admins'
   only: the member list and pending invites (`SEE_MEMBERS`), API keys (`MANAGE_API_KEYS`), destinations and the
-  delivery log (`MANAGE_DESTINATIONS`).
+  delivery log (`MANAGE_DESTINATIONS`), alert routes (`MANAGE_ROUTES`).
 - No credentials in monitor URLs (`validate_http_url`; `migrate_all` preflight `CREDENTIALS_IN_URLS`). A credential
   field added later is write-only: a `"set": true` marker, kept when an update sends `null`, never logged or sent
   in an alert, encrypted at rest.

@@ -63,8 +63,9 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    with the caller's membership read again after the organization lock, and it may name a membership that has ended
    (a key outlives its creator). A fourth, `Destination.membership_id` (for
    personal destinations), has no writer and no checker yet: the change that first writes it adds both. A fifth,
-   `AlertRoute.contact_id` (a route's filter), is the same: no writer and no checker yet (ADR 0070). A new such
-   column gets a checker next to `contact_problems()`,
+   `AlertRoute.contact_id` (a route's filter, ADR 0070), is written by `monitors.routes` after the organization lock,
+   with `require_active_member`: code that ends a membership disables those routes too. A new such
+   column gets a checker next to `contact_problems()`, `route_contact_problems()`,
    `team_member_problems()` and `api_key_creator_problems()` in `tests/conftest.py`, and a line in that amendment's
    SQL query.
 3. **Reverse accessors from a shared model** (`membership.monitors`, `membership.team_memberships`) query whatever

@@ -304,6 +304,10 @@ SPECTACULAR_SETTINGS = {
             "email.",
         },
         {
+            "name": "routes",
+            "description": "Which alerts go to which destination.",
+        },
+        {
             "name": "deliveries",
             "description": "What was sent to each destination, each attempt, and what "
             "was not sent.",

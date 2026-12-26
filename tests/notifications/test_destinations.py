@@ -20,7 +20,8 @@ from audit.models import AuditEvent
 from core import encryption
 from notifications.models import Destination
 from notifications.secrets import SECRET_PREFIX, credentials_of
-from orgs.models import Membership
+from orgs import members
+from orgs.models import Membership, Organization
 from teams.models import TeamRole
 from tests.conftest import (
     SAME_SHORT_SHA256,
@@ -114,6 +115,7 @@ def test_the_owner_and_admins_create_each_type(api, admin, mail_on, who):
         "status_reason": "",
         "secret_created_at": None,
         "created_at": mail.json()["created_at"],
+        "routed": False,  # the hook was the first
         "last_ping": None,
         "health": {
             "state": "untested",
@@ -884,3 +886,39 @@ def test_switching_a_destination_back_on_needs_a_recent_password(admin, stale_ad
     assert still_off == "inactive"
     assert back_on.json()["status"] == "active"
     assert again.status_code == 200
+
+
+# --- a role changed while the change waits --------------------------------------------------
+
+
+def demoted_when_the_lock_is_taken(monkeypatch, membership: Membership) -> None:
+    """Between the request's own check of the role and the service's, under the
+    organization's lock."""
+    lock = members.lock_this_organization
+
+    def demoted_meanwhile() -> Organization:
+        Membership.objects.filter(pk=membership.pk).update(role=Membership.Role.MEMBER)
+        return lock()
+
+    monkeypatch.setattr(members, "lock_this_organization", demoted_meanwhile)
+
+
+@pytest.mark.parametrize("what", ["create", "restore"])
+def test_an_admin_demoted_while_the_change_waits_changes_nothing(
+    acme, monkeypatch, what
+):
+    demoted = person("demoted@example.com", Membership.Role.ADMIN)
+    client = client_of(demoted)
+    gone = create_destination("old", deleted=True)
+    demoted_when_the_lock_is_taken(monkeypatch, demoted)
+
+    if what == "create":
+        body = {"name": "new", "type": "webhook", "url": "https://hooks.example.com/x"}
+        response = client.post("/destinations/", body, format="json")
+    else:
+        response = client.post(f"/destinations/{gone.pk}/restore/")
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "role_not_allowed"
+    assert not Destination.objects.alive().exists()
+    assert not AuditEvent.objects.filter(target_type="destination").exists()

@@ -154,8 +154,7 @@ def test_an_alert_that_reaches_nobody_is_logged_once_with_ids_and_the_reason(
     assert (vars(record)["alert_id"], vars(record)["reason"]) == (alert.pk, reason)
 
 
-def test_every_destination_made_since_hears_the_next_incident(monitor, general):
-    """Until routes are managed, a new destination receives everything."""
+def test_a_destination_routed_since_hears_the_next_incident(monitor, general):
     webhook("second", "second.acme.test")
 
     incident = incident_rules.open_incident_for(monitor)

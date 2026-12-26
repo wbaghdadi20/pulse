@@ -642,6 +642,17 @@ def contact_problems() -> list[str]:
     return problems
 
 
+def route_contact_problems() -> list[str]:
+    """The same rule for the contact an alert route filters by."""
+    problems = []
+    for org, valid in active_memberships_by_organization().items():
+        with org:
+            for pk, contact in AlertRoute.objects.values_list("pk", "contact_id"):
+                if contact is not None and contact not in valid:
+                    problems.append(f"{org.slug}: route {pk} -> membership {contact}")
+    return problems
+
+
 def team_member_problems() -> list[str]:
     """The same rule for the people of teams: each one's membership is an active
     membership of the team's organization. One line per team member that breaks it."""

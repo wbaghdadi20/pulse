@@ -1257,14 +1257,18 @@ The same monitor list with `$KEY` now answers 401.
 Where an organization's alerts will go: its webhooks, Slack channels and
 mailboxes ([ADR 0046](docs/adr/0046-destinations.md)). The owner and admins list,
 make, change, delete and restore them; a member gets `403` on every route, the
-lists too, and so does every API key (`key_not_allowed`). Every alert of the
-organization goes to each of them (_Alerts_); an organization with none is not
-alerted.
+lists too, and so does every API key (`key_not_allowed`). Which alerts each of them
+gets is said by routes (_Alert routes_): the organization's first destination gets
+every alert. **A second one is silent until a route names it**: add one with
+`POST /t/<slug>/routes/` and the destination's `id` as `destination_id`. Each answer
+says which with `routed`, the `201` too. An organization with none is
+not alerted. At most 40 live ones (`max_organization_destinations` in
+`orgs/limits.py`), then `409` `limit_reached`.
 
 - **A recent password** is needed to make, restore or delete one, to give one a
   new `url` or `to`, and to switch an inactive one back on: your password typed in the last 5 minutes, or `403`
-  `reauth_required`; then `POST /reauth` and send it again. A new or restored
-  destination receives every alert, as a new URL does.
+  `reauth_required`; then `POST /reauth` and send it again: each of these sends
+  alerts somewhere new.
 - **A webhook.** `POST /t/<slug>/destinations/` with
   `{"name": "On-call", "type": "webhook", "url": "https://hooks.example.com/T0/abc"}`.
   The answer (201) holds `secret`, `whsec_` and 43 characters, this once: the
@@ -1296,10 +1300,11 @@ alerted.
   `?confirm=true` while it has open incidents (the same `409`); what it was still
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
   with its `purge_after`, 30 days later (`PULSE_GRACE_DAYS`), and
-  `POST /t/<slug>/destinations/<id>/restore/` brings it back as it was until then;
+  `POST /t/<slug>/destinations/<id>/restore/` brings it back as it was, with its
+  routes, until then;
   `409` when a live one took its name meanwhile. The night after `purge_after` the
   purge clears its deliveries' error text and shown targets, then deletes it, or,
-  while a delivery still names it, removes its URL, secret and configuration from
+  while a delivery or a route still names it, removes its URL, secret and configuration from
   its row and keeps its name for the delivery log ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)). Its audit entries
   keep the address or shown URL they recorded.
 - Names are unique among an organization's live destinations (`409`). Every
@@ -1309,7 +1314,10 @@ alerted.
   (_Sending to a destination_): a webhook a signed body with `"event": "ping"`, its
   `delivery_id` also the `webhook-id` and new for each test; Slack the line
   `Pulse test for destination <name>`; a mailbox a mail with the subject
-  `[Pulse] test for destination <name>`, which counts against the mail limits.
+  `[Pulse] test for destination <name>`, which counts against the mail limits. A test
+  that arrives does not mean that alerts do: the webhook's body has `routed`, and while
+  it is false Slack's line and the mail say that no enabled route names the destination,
+  and how to add one.
   A new destination is tested once by itself. At most one test of a destination a
   clock minute and ten a clock hour (`destination_pings_per_minute`,
   `destination_pings_per_hour` in `orgs/limits.py`): past either, `429` with
@@ -1326,6 +1334,49 @@ alerted.
   `relay_unavailable`, ...). A failure on Pulse's side, such as the mail relay
   down, also shows `failing`, and its reason says so. An attempt cut short by a
   worker's end changes nothing.
+
+#### Alert routes
+
+A route says which alerts go to a destination
+([ADR 0070](docs/adr/0070-alert-routes.md)). The owner and admins list, make, change
+and delete them at `/t/<slug>/routes/`; a member and every API key get `403` on each,
+the list too. No recent password is asked: a route sends only to a destination that
+exists.
+
+- **Filters.** `monitor_id`, `contact_id` (a membership: monitors whose contact that
+  person is), `incident_kind` (`availability` or `latency`), each `null` for any, and
+  `min_severity` (`info`, for any, `warning` or `critical`). An alert must match them
+  all; several routes to one destination say "or", and it is told once.
+- **Severity** belongs to the monitor: `severity`, `critical` unless set, by whoever
+  may change the monitor. An incident keeps the one its monitor had when it opened.
+- **When it applies.** To incidents that open from then on. An ending goes to those told
+  the opening, whatever the routes say by then.
+- **The first destination** of an organization (none other live) gets a route without
+  filters by itself, so alerts arrive with no more setup. A later one gets only its test
+  until you route something to it.
+- **The default.** `is_default` is true on an enabled route without filters whose
+  destination is active. Nothing refuses to change or delete the last one; while there is none,
+  `GET /t/<slug>/` has a warning that every member and key sees:
+  `{"code": "no_default_destination", "detail": "Alerts that match no route are not delivered."}`.
+- **Switched off by Pulse.** When the monitor a route names is purged, the route is
+  disabled with `disabled_reason` `target_purged`, never widened. To enable it, send
+  `monitor_id` in the same request, a monitor's id or `null` for every monitor.
+- **When its destination is deleted or purged**, a route stays as it is and sends
+  nothing. Give it another `destination_id`, or delete it: a purged destination that
+  nothing else names is then removed for good the next night.
+- At most 200 (`max_organization_routes`), then `409` `limit_reached`. Every change is
+  in the audit log.
+
+Everything to one destination, the critical alerts to another as well (the second
+destination's `id` in place of `7`):
+
+```bash
+curl -X POST localhost:8100/t/my-team/routes/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"destination_id": 7, "min_severity": "critical"}'
+curl localhost:8100/t/my-team/routes/ -H "Authorization: Bearer $TOKEN"
+```
+
+The first answers 201 with the route; the second lists both.
 
 #### Sending to a destination
 
@@ -2046,6 +2097,9 @@ Monitor, team, invite, member, ownership, API key, destination and delivery path
 | `PATCH /destinations/<id>/`, `?confirm=true` too | yes          | it sets fields; the same values again write nothing, and `?confirm=true` only lets a new address through while incidents are open |
 | `DELETE /destinations/<id>/`, `?confirm=true` too | yes         | after the first call it is deleted; a second answers 404 and changes nothing: `purge_after` keeps the first deletion's time |
 | `POST /destinations/<id>/restore/`            | yes            | after the first call it is live; a second answers 404 and changes nothing |
+| `POST /routes/`                               | no             | each call makes another route; a destination that several routes match is still told once, so a second one like the first changes nothing for it |
+| `PATCH /routes/<id>/`                         | yes            | it sets fields; the same values again write nothing |
+| `DELETE /routes/<id>/`                        | yes            | after the first call it is gone; a second answers 404 and changes nothing |
 | `POST /destinations/<id>/ping/`               | no             | each call sends a new test, with a new `delivery_id`; at most one a clock minute and ten a clock hour |
 | `POST /deliveries/<id>/retry/`                | no             | the first call starts a new cycle of attempts; a second answers 409 while that cycle runs (`in_progress`) or once it was sent (`already_sent`), but starts another after it failed again. The same `webhook-id` lets a receiver drop a repeat |
 | `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |
@@ -2503,12 +2557,12 @@ isn't visible yet. The message names the organization's schema, and the
 `deliveries` container sends from there.
 
 **Who is told.** An opening goes to each active destination that a route sends it to
-([ADR 0070](docs/adr/0070-alert-routes.md)). Until routes can be managed through the
-API, every destination of the organization has one that takes everything. When each
+(_Alert routes_). When each
 destination a route would send it to is switched off or deleted, it goes to the
-organization's fallback routes; when a filter leaves it out, it does not. A monitor that
-overrides the organization's routes and has no enabled route of its own, because none
-was made or an admin disabled them all, uses the fallback routes too. An opening told to
+organization's fallback routes, which nothing can make yet; when a filter leaves it out,
+it does not. A monitor that overrides the organization's routes and has no enabled route
+of its own, because none was made or an admin disabled them all, uses the fallback routes
+too. An opening told to
 no destination of the organization or of the monitor is logged, `alert_not_routed`, with
 the monitor's and the alert's ids and the reason. Its ending, `resolved` or `closed`, goes to each destination told the opening (at
 least one attempt, or still being tried), even one whose URL changed since, and
@@ -2541,8 +2595,7 @@ Webhook body, for example:
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
 is what Pulse wrote when it opened the incident. `severity` is `info`, `warning` or
-`critical`: its monitor's when the incident opened, kept until it ends. A monitor is
-`critical` unless its `severity` is set, by whoever may change it. `downtime_seconds`, `null` in
+`critical`: its monitor's when the incident opened, kept until it ends. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow; for an intermittent fault, how
 long until it was steady again, not how long it was down. Its name stays until the
@@ -3088,9 +3141,9 @@ connection held by Pulse in `pg_stat_activity`.
 ### Pulse watches itself
 
 A monitor in acksession's own organization can check Pulse's `/ready/pipeline`, so a
-stopped part of Pulse opens an incident like any other target. Every alert of an
-organization goes to each of its destinations (_Alert destinations_), so give that
-organization a destination on another channel than the one most likely to fail: a
+stopped part of Pulse opens an incident like any other target. Give that
+organization a second destination, on another channel than the one most likely to
+fail, and a route to it (_Alert routes_): a
 Slack channel beside the email, say. It is a setup, not code (ADR 0058).
 
 - **The monitor.** `http://api:8000/ready/pipeline`, `interval_s` 60 and `timeout_s` 15:
@@ -3870,6 +3923,13 @@ Rolling back the release that brought the time per hour (`monitors.0041`,
 [ADR 0065](docs/adr/0065-reports-by-time.md), part 2): the previous version sums hours
 up without it, and the next upgrade measures them from their raw checks, or estimates
 those whose raw checks are gone.
+
+Upgrading to the release that brought alert routes changes nobody's alerts: each
+destination there is gets a route without filters, an inactive or a deleted one too.
+**A destination made after the upgrade gets no alert until a route names it**, unless it
+is the organization's only live one: a script that makes destinations also calls
+`POST /t/<slug>/routes/`. An organization that already has more than 40 destinations
+keeps them all, and can add or restore none until it has fewer.
 
 Rolling back the release that brought alert routes (`notifications` 0010, `monitors`
 0046 to 0049, [ADR 0070](docs/adr/0070-alert-routes.md)): the previous version reads no route,

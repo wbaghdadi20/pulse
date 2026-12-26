@@ -146,7 +146,10 @@ a delivery (the same address checks, signature, timeout and mail limits) and wri
 - A webhook receives `{"version": 1, "event": "ping", "delivery_id": <ping id>,
   "organization_id", "organization", "destination_id", "sent_at"}`, signed; Slack
   `Pulse test for destination <name>`; a mailbox a mail with the subject
-  `[Pulse] test for destination <name>`, counted as an alert mail.
+  `[Pulse] test for destination <name>`, counted as an alert mail. Since 2026-12-26 the
+  webhook's body also has `routed`, whether an enabled route names the destination when
+  the test is sent; while none does, Slack's line and the mail say so and how to add one
+  ([ADR 0070](0070-alert-routes.md)).
 - The ping id is new for each test and is also the `webhook-id`. It is logged, never
   stored: a test makes no notification, delivery or attempt.
 - Limits per destination, as `orgs.limits` defaults: 1 a clock minute and 10 a clock

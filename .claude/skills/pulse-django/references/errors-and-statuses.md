@@ -41,7 +41,7 @@ Published in `config/api_description.py`; held by `tests/orgs/test_response_cont
 Where a later answer would tell the caller about the organization's people, the 403 comes first:
 
 - The member list, invites, promote/demote, ownership transfer, deleting the organization, API keys,
-  destinations and deliveries: decided in `permission_classes`, before the id or body is read.
+  destinations, alert routes and deliveries: decided in `permission_classes`, before the id or body is read.
 - `POST /teams/<id>/members/`: 404 team, 400 body form, 403, 400 for an email that is no active member's, 409
   already in the team. Whether an email belongs to a member is only for those allowed to add.
 

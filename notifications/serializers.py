@@ -181,6 +181,11 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
     last_ping = serializers.SerializerMethodField(
         help_text="The last test sent to it (POST .../ping/); null before the first."
     )
+    routed = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether an enabled route sends it alerts. `false`: it gets its "
+        "tests and no alert, until a route names it (`POST /t/<slug>/routes/`).",
+    )
     health = DestinationHealthSerializer(
         source="*",
         read_only=True,
@@ -200,6 +205,7 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
             "status_reason",
             "secret_created_at",
             "created_at",
+            "routed",
             "last_ping",
             "health",
         ]
