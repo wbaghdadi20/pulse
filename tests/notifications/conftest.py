@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -9,6 +11,7 @@ import pytest
 from core import outbound
 from notifications import deliveries, services, sweep, tasks
 from notifications.models import Delivery, DeliveryStatus, Destination
+from notifications.secrets import credentials_of
 from tests.conftest import FakeTransport, create_destination
 
 START = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
@@ -88,6 +91,19 @@ def receiver(monkeypatch) -> Receiver:
 
 def webhook(name: str, host: str, **fields: Any) -> Destination:
     return create_destination(name, f"https://{host}/hook/t0ken?key=s3cret", **fields)
+
+
+def secret_of(destination: Destination) -> str:
+    credentials = credentials_of(destination)
+    assert credentials is not None
+    secret: str = credentials["secret"]
+    return secret
+
+
+def verifies(request: httpx.Request, secret: str) -> bool:
+    """As a receiver checks it."""
+    expected = hmac.new(secret.encode(), request.content, hashlib.sha256).hexdigest()
+    return bool(request.headers["X-Pulse-Signature"] == expected)
 
 
 def notify(destinations: list[Destination], **fields: Any):

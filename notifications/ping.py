@@ -149,11 +149,20 @@ def _sent(org: Organization, destination: Destination, ping_id: uuid.UUID) -> Ou
     if isinstance(credentials, Outcome):
         return credentials
     try:
+        now = database_clock()
         return deliveries.send_with(
             destination,
             credentials,
-            message_for(destination, org, ping_id, database_clock()),
-            DeliveryRef(ping_id, None, org),
+            message_for(destination, now),
+            DeliveryRef(
+                delivery_id=ping_id,
+                event_id=ping_id,
+                event="ping",
+                occurred_at=now,
+                attempt=1,
+                thread_of=None,
+                organization=org,
+            ),
         )
     except Exception as exc:
         log.error(
@@ -188,22 +197,12 @@ def error_code(outcome: Outcome) -> str:
     return outcome.error
 
 
-def message_for(
-    destination: Destination, org: Organization, ping_id: uuid.UUID, now: datetime
-) -> Message:
-    """What each type receives: a webhook a signed body of its own event, Slack and
-    mail a line naming the destination."""
+def message_for(destination: Destination, now: datetime) -> Message:
+    """What each type receives: a webhook its destination's id, Slack and mail a line
+    naming the destination."""
     line = f"Pulse test for destination {destination.name}"
     return Message(
-        body={
-            "version": 1,
-            "event": "ping",
-            "delivery_id": str(ping_id),
-            "organization_id": str(org.public_id),
-            "organization": org.slug,
-            "destination_id": destination.pk,
-            "sent_at": now.isoformat(),
-        },
+        body={"destination_id": destination.pk, "sent_at": now.isoformat()},
         line=one_line(line),
         subject=one_line(f"[Pulse] test for destination {destination.name}"),
         text=f"{one_line(line)}.\n\nIf you read this, alerts from Pulse reach this "

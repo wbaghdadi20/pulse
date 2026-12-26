@@ -19,7 +19,7 @@ LATE_AFTER = timedelta(minutes=2)
 
 @dataclass(frozen=True)
 class Message:
-    body: dict[str, Any]  # a webhook's JSON
+    body: dict[str, Any]  # what the producer adds to a webhook's JSON
     line: str  # Slack's message, and a mail's first line
     subject: str
     text: str  # a mail's body

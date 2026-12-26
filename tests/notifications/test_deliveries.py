@@ -4,8 +4,6 @@ shows the machine needs nothing of monitors. Times are the database's clock,
 pinned (`clock`); jitter is seeded. Races on two connections:
 test_delivery_races.py."""
 
-import hashlib
-import hmac
 import json
 import logging
 import uuid
@@ -33,7 +31,14 @@ from notifications.strategies import Outcome
 from orgs import limits
 from orgs.limits import Limits
 from tests.conftest import as_the_worker, schema_of
-from tests.notifications.conftest import START, due, notify, webhook
+from tests.notifications.conftest import (
+    START,
+    due,
+    notify,
+    secret_of,
+    verifies,
+    webhook,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -85,13 +90,10 @@ def test_a_kind_nothing_renders_is_sent_with_its_payload(
 
     (request,) = receiver.to(GENERAL)
     assert request.method == "POST"
-    assert request.content == b'{"report":7}'
+    assert json.loads(request.content)["report"] == 7
     assert request.headers["content-type"] == "application/json"
     assert request.headers["webhook-id"] == str(delivery.public_id)
-    assert (
-        request.headers["X-Pulse-Signature"]
-        == hmac.new(b"whsec_test", request.content, hashlib.sha256).hexdigest()
-    )
+    assert verifies(request, secret_of(general))
     assert delivery.status == DeliveryStatus.SENT
     assert delivery.sent_at == START
     assert (delivery.attempts, delivery.reason, delivery.last_status_code) == (
@@ -592,7 +594,7 @@ def test_a_send_that_raises_ends_the_delivery_failed_and_says_nothing_of_why(
 def opened_and_resolved(destination):
     opened = services.notify(
         kind="job.started",
-        payload={"body": {"event": "opened"}},
+        payload={},
         destination_ids=[destination.pk],
         dedup_key="alert:1",
         ordering_key="incident:1",
@@ -603,7 +605,7 @@ def opened_and_resolved(destination):
     )
     resolved = services.notify_ending(
         kind="job.finished",
-        payload={"body": {"event": "resolved"}},
+        payload={},
         dedup_key="alert:2",
         ordering_key="incident:1",
         sequence=2,
@@ -634,9 +636,9 @@ def test_the_ending_waits_for_the_opening_then_follows_it_even_failed(
 
     assert resolved.status == DeliveryStatus.SENT
     assert [json.loads(r.content)["event"] for r in receiver.requests] == [
-        "opened",
-        "opened",
-        "resolved",
+        "job.started",
+        "job.started",
+        "job.finished",
     ]
 
 

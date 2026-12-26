@@ -38,6 +38,8 @@ INVALID_ADDRESS = "Enter a valid email address."
 
 
 SIGNATURE_HEADER = "X-Pulse-Signature"
+# Of the webhook's body: a change that breaks a receiver takes the next number.
+BODY_VERSION = 1
 # The webhook answers that retrying cannot change; every other one is retried.
 WEBHOOK_REFUSALS = frozenset({400, 405, 410, 413, 415, 422})
 # Slack's, for a webhook removed, revoked, archived or sent a bad payload.
@@ -93,9 +95,13 @@ class ConfirmedBy(StrEnum):
 
 @dataclass(frozen=True)
 class DeliveryRef:
-    """What a strategy knows of the delivery it sends."""
+    """What a strategy knows of the attempt it makes and of its delivery."""
 
-    public_id: uuid.UUID  # the delivery_id: `webhook-id`, a mail's Message-ID
+    delivery_id: uuid.UUID  # `webhook-id`, a mail's Message-ID
+    event_id: uuid.UUID
+    event: str  # the notification's kind
+    occurred_at: datetime
+    attempt: int  # its number, from 1
     # The delivery of the same ordering key to this destination that came first.
     thread_of: uuid.UUID | None
     # Whose it is: mail is counted against its limits.
@@ -184,14 +190,31 @@ class Webhook:
         timeout: float,
     ) -> Outcome:
         assert credentials is not None
-        body = json.dumps(message.body, sort_keys=True, separators=(",", ":")).encode()
+        body = webhook_body(message, delivery)
         signature = hmac.new(credentials["secret"].encode(), body, "sha256").hexdigest()
         headers = {
             "Content-Type": "application/json",
-            "webhook-id": str(delivery.public_id),
+            "webhook-id": str(delivery.delivery_id),
             SIGNATURE_HEADER: signature,
         }
         return post(credentials["url"], headers, body, timeout, webhook_answer)
+
+
+def webhook_body(message: Message, delivery: DeliveryRef) -> bytes:
+    """The producer's fields under Pulse's own, which win on a name both have."""
+    own = {
+        "version": BODY_VERSION,
+        "event_id": str(delivery.event_id),
+        "event": delivery.event,
+        "organization_id": str(delivery.organization.public_id),
+        "organization": delivery.organization.slug,
+        "occurred_at": delivery.occurred_at.isoformat(),
+        "delivery_id": str(delivery.delivery_id),
+        "attempt": delivery.attempt,
+    }
+    return json.dumps(
+        message.body | own, sort_keys=True, separators=(",", ":")
+    ).encode()
 
 
 def webhook_answer(response: httpx.Response) -> Outcome:
@@ -423,7 +446,7 @@ class Email:
                 kind=MailKind.ALERT,
                 organization=delivery.organization,
                 headers=headers,
-                message_id=delivery.public_id,
+                message_id=delivery.delivery_id,
                 timeout=email_read_timeout_s(timeout),
             )
         except mail.MailRefused as exc:

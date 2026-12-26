@@ -461,7 +461,13 @@ def _send(claimed: Claimed) -> Outcome | None:
             credentials,
             message,
             DeliveryRef(
-                claimed.delivery.public_id, claimed.thread_of, claimed.organization
+                delivery_id=claimed.delivery.public_id,
+                event_id=claimed.notification.public_id,
+                event=claimed.notification.kind,
+                occurred_at=claimed.notification.occurred_at,
+                attempt=claimed.number,
+                thread_of=claimed.thread_of,
+                organization=claimed.organization,
             ),
         )
     except Exception as exc:

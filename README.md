@@ -2474,20 +2474,23 @@ then: an opening retried after the incident ended says how it ended.
 Webhook body, for example:
 
 ```json
-{"organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "acme",
- "alert_id": 52, "event": "incident.resolved", "monitor": "flaky",
+{"version": 1, "event_id": "5f0f7a52-3c1e-4d0b-8a57-9d3f2b6c1e84",
+ "event": "incident.resolved", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07",
+ "organization": "acme", "occurred_at": "2026-11-10T03:19:22Z",
+ "delivery_id": "c2a9e6d4-71b8-4f35-b0de-64f1a7c95d20", "attempt": 1,
+ "alert_id": 52, "monitor": "flaky",
  "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
  "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
  "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39,
- "closed_reason": "recovered", "incident_state": "resolved"}
+ "closed_reason": "recovered", "incident_state": "resolved", "fallback": false}
 ```
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
 is what Pulse wrote when it opened the incident. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow; for an intermittent fault, how
-long until it was steady again, not how long it was down. Its name stays until the
-payload gets a version. `closed_reason` says how the incident ended: `null` while it was
+long until it was steady again, not how long it was down. Its name stays until
+`version` 2. `closed_reason` says how the incident ended: `null` while it was
 open when the alert was made, `recovered` once it recovered. `incident_state` is
 the incident as it is at this attempt (`open`, `resolved` or `closed`). Values may
 be added: a receiver treats one it does not know as an ending.
@@ -2507,6 +2510,10 @@ never given to another organization. `organization` is its slug, for people read
 the alert; the slug of a purged organization can be given to a new one once its
 hold is over ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), so a receiver never tells organizations apart by it.
 `alert_id`, `monitor_id` and `incident_id` are counted per organization.
+`event_id` names the event, the same at every destination told of it; `delivery_id`,
+also the `webhook-id` header, one event for one destination, the same on every attempt;
+`attempt` counts them. A new field can appear without a new `version`: ignore one you do
+not know.
 
 **Receiving alerts: dropping repeats.** Drop a repeat by its `webhook-id`, the
 delivery's id: a random UUID, the same on every attempt of one delivery and never
