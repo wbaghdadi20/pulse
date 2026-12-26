@@ -203,7 +203,9 @@ def _claim(
     gone = unusable(destination)
     if gone is not None:
         return _end(delivery, DeliveryStatus.SKIPPED, gone)
-    if _waits_for_an_earlier(delivery):
+    if waiting_before(
+        delivery.destination_id, delivery.ordering_key, delivery.sequence
+    ).exists():
         log.info("delivery_waits_for_order: %s", delivery.pk, extra=_about(delivery))
         return Refused.WAIT_ORDER
     if _paced(org, delivery, now):
@@ -286,13 +288,28 @@ def unusable(destination: Destination) -> Reason | None:
     return None
 
 
-def _waits_for_an_earlier(delivery: Delivery) -> bool:
+def waiting_before(
+    destination_id: int | OuterRef,
+    ordering_key: str | OuterRef,
+    sequence: int | OuterRef,
+) -> QuerySet[Delivery]:
+    """The deliveries a delivery with these values waits for: earlier in its order
+    (the same destination and ordering key, by sequence) and not ended."""
     return Delivery.objects.filter(
-        destination_id=delivery.destination_id,
-        ordering_key=delivery.ordering_key,
-        sequence__lt=delivery.sequence,
+        destination_id=destination_id,
+        ordering_key=ordering_key,
+        sequence__lt=sequence,
         status__in=WAITING,
-    ).exists()
+    )
+
+
+def waits_for_an_earlier() -> Exists:
+    """`waiting_before` as a condition in a query on deliveries."""
+    return Exists(
+        waiting_before(
+            OuterRef("destination_id"), OuterRef("ordering_key"), OuterRef("sequence")
+        )
+    )
 
 
 def _paced(org: Organization, delivery: Delivery, now: datetime) -> bool:
