@@ -74,4 +74,4 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${PULSE_PROXY_MEMORY:-128m}
+          memory: ${PULSE_PROXY_MEMORY:-384m}

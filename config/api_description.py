@@ -110,7 +110,11 @@ missing its slash answers a redirect, which loses the body of a `POST`.
 
 ## Errors
 
-Every error answer is JSON:
+Every error answer is JSON. The proxy in front of Pulse can add its own: `413` to a
+body over 64 KiB, which no valid request reaches, `502` while Pulse is down, and `503`
+for `/docs`, `/schema` and `/static/` while Pulse is busy, each with a `detail` from
+the proxy Pulse ships. It closes the connection of a client that
+takes over 30 seconds to send a body, or stops reading an answer for 15.
 
 - `400`: one list of messages per field that was refused, all of them at once:
   `{"interval_s": ["Ensure this value is less than or equal to 86400."]}`. A field
@@ -154,6 +158,11 @@ once. These are the defaults; a server may set others. Over a limit the answer i
 `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
 `Retry-After` in seconds. `/health`, `/ready`, `/ready/pipeline` and the status API
 are not limited.
+
+Any `GET` whose answer is over 2 MB, the status API's too, can be a `429` with `limit`
+`large_answers_at_once` and `Retry-After: 5`, while Pulse is busy with another request
+that waits: another such answer, a check now, a slow lookup of a host, or a long
+reliability report.
 
 An API key's requests are counted per key, 120 a minute, and all the keys of an
 organization together, 600 a minute, not per address, whatever the answer: a

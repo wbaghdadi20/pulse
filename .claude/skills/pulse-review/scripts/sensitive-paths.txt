@@ -74,6 +74,7 @@ monitors/status_figures.py
 monitors/locks.py
 core/lookups.py
 core/places.py
+core/large_answers.py
 monitors/at_once.py
 monitors/report_time.py
 monitors/tasks.py

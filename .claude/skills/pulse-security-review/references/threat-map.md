@@ -199,7 +199,7 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
 - **Look for**: CORS headers on a non-public route; `Allow-Credentials`; a template that marks input safe; a CDN
   script; a cookie on a public page; an example with a real-looking token or host.
 
-## 11. Infrastructure and supply chain (ADRs 0019, 0020, 0032, 0043; SECURITY.md "Dependencies and images")
+## 11. Infrastructure and supply chain (ADRs 0019, 0020, 0032, 0043, 0053; SECURITY.md 9, "Dependencies and images")
 
 - **Held by**: `tests/test_supply_chain.py` (actions by commit, base images by digest, Dependabot covers every
   manifest, dated exceptions, the audit reads both files, the release's attestations), `tests/test_release_workflow.py`
@@ -237,7 +237,8 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
   memory limit in the overlay;
   `.env.production.example` gaining a default secret, `DEBUG` on, a demo host, an active `COMPOSE_PROFILES` or a
   default `PULSE_PROXY_TLS`; a release tag built from a commit outside `main`; a health
-  check that asks `/ready` (ADR 0018); a silenced deploy check beyond `security.W005` and `W021` (ADR 0042); broader CI permissions (only `build` and `promote` in `release.yml` have
+  check that asks `/ready` (ADR 0018); a buffer, a size or a time limit out of `deploy/Caddyfile`, or an endpoint whose body or answer
+  is larger than they allow (ADR 0053, "Slow clients"; `.github/slow_client_smoke.py`); a silenced deploy check beyond `security.W005` and `W021` (ADR 0042); broader CI permissions (only `build` and `promote` in `release.yml` have
   `packages: write`; a candidate pulled by tag instead of digest), `pull_request_target`, a secret echoed in a step; a new setting without a start-up bound; a reviewer agent's
   `disallowedTools` narrowed; a ruff banned API, a pre-commit hook, a review script or `sensitive-paths.txt` loosened; a review step or an `AGENTS.md`
   rule dropped or weakened.

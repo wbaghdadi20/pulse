@@ -112,8 +112,8 @@ disallow_untyped_calls = false
 django_settings_module = "config.settings_typecheck"
 
 [[tool.mypy.overrides]]
-# Neither ships type hints (no py.typed).
-module = ["django_tenants.*", "tenant_schemas_celery.*"]
+# None ships type hints (no py.typed).
+module = ["django_tenants.*", "gunicorn.*", "tenant_schemas_celery.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

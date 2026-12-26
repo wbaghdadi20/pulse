@@ -79,7 +79,7 @@ From `compose.yaml` and `compose.release.yaml`:
 | `backup` | `pulse-backup`, by digest | `PULSE_BACKUP_MEMORY`, 128m | `pulse_default` |
 | `redis` | `redis`, by digest | `PULSE_REDIS_MEMORY`, 128m | `pulse_default` |
 | `postgres` | `postgres`, by digest | none | `pulse_default` |
-| `proxy`, optional | `caddy`, by digest | `PULSE_PROXY_MEMORY`, 128m | `pulse_edge` only; ports 80 and 443 on IPv4 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`; keep them) |
+| `proxy`, optional | `caddy`, by digest | `PULSE_PROXY_MEMORY`, 384m | `pulse_edge` only; ports 80 and 443 on IPv4 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`; keep them) |
 
 A container past its limit is killed and restarted; Postgres has none, so the
 host's own out-of-memory killer never picks it first. The defaults are about
@@ -201,6 +201,14 @@ What the proxy must do:
 - pass the `Host` header as the client sent it;
 - set `X-Forwarded-Proto` to `https`, replacing any the client sent;
 - add the client's address to `X-Forwarded-For`;
+- **wait for slow clients itself.** The api answers `WEB_CONCURRENCY` requests at a time, so a
+  request reaches it only once its whole body has arrived, and an answer is taken from it at
+  once, however slowly its client reads. nginx does both unless `proxy_request_buffering` or
+  `proxy_buffering` is `off`; Caddy does neither until told to (`deploy/Caddyfile`);
+- refuse a body over 64 KiB (the API's largest documented one is 29 KB), and give up on a client
+  that takes more than 30 seconds to send a body, or 2 minutes to read an answer;
+- limit the connections of one client address and, over HTTP/2, the requests of one connection
+  (nginx: `limit_conn`, `http2_max_concurrent_streams`);
 - reach the api at `127.0.0.1:8100` from the host, or at `api:8000` from a container on
   `pulse_edge`, the network the release overlay gives the api for its proxy. The api is
   published on the host's loopback only.
@@ -292,7 +300,7 @@ behind a proxy or load balancer of its own leaves it off, and sets
 - it answers ports 80 and 443 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`)
   on every IPv4 address of the host, redirects HTTP to HTTPS (`308`), and forwards
   to `api:8000` over a network of its own, `pulse_edge`, which only `api` joins: it
-  cannot reach Redis or Postgres. HTTP/1.1 and HTTP/2;
+  cannot reach Redis or Postgres. HTTP/1.1 only, for the reason below;
 - IPv4 only: Docker hands an IPv6 connection to a published port through its
   userland proxy, and Caddy would see Docker's gateway instead of the client, so
   every IPv6 client would share one address and one rate limit. Give `PULSE_DOMAIN`
@@ -309,13 +317,68 @@ behind a proxy or load balancer of its own leaves it off, and sets
   own (no `trusted_proxies` in the Caddyfile), so `PULSE_NUM_PROXIES=1` is right.
   For the same reason it does not go behind a load balancer or CDN: every client
   would look like the load balancer, and share one rate limit;
+- slow clients wait in it, not in the api: it answers `413` to a body over 64 KiB, gives up
+  after 30 seconds on a body, 15 on a client that stops reading (or takes less than about 20 KB a
+  second of an answer over 650 KB) and 2 minutes on an answer. With 20 requests in progress,
+  `/docs`, `/schema` and `/static/` wait up to 5 seconds, then answer 503;
+- it speaks HTTP/1.1 only, so that each request takes a connection, and it does not limit
+  connections itself. **Limit them in the firewall in front of it: 75 for each client address**
+  (_Limiting connections_, below);
 - it stops at start, naming the setting, while `PULSE_DOMAIN` or `PULSE_PROXY_TLS`
   is missing.
 
 Turning it on, its checks and what to do when the certificate fails:
 _The proxy check_, below. CI's `compose` job runs it with
 `internal` on every pull request: redirect, HSTS, a forged `X-Forwarded-For` not
-believed. Why Caddy, and the other options: [ADR 0053](adr/0053-deployment-artefact.md).
+believed, slow clients. Why Caddy, and the other options: [ADR 0053](adr/0053-deployment-artefact.md).
+
+#### Limiting connections
+
+75 connections leave a quarter of the proxy's 384 MB free whatever they carry. That is a limit, not
+a reservation: the proxy ordinarily uses about 53 MB. Without a limit on connections, hundreds of
+full requests at once stop it until Docker starts it again
+([ADR 0053, _Slow clients_](adr/0053-deployment-artefact.md#amended-2026-12-26-slow-clients)).
+
+Docker's published ports do not pass the chain `INPUT`, where `ufw` and most rules are: a limit there
+does nothing. Docker keeps the chain `DOCKER-USER` for the host's own rules. The rules need the name of
+the interface that clients arrive on. On the host, this prints the one of its default route:
+
+```bash
+ip -4 route show default | sed 's/.* dev \([^ ]*\).*/\1/'
+```
+
+Then, also on the host, with that name in place of `eth0`, and once for each interface if clients arrive
+on several:
+
+```bash
+sudo iptables -I DOCKER-USER -i eth0 -p tcp --syn -m conntrack --ctorigdstport 443 -m connlimit --connlimit-above 75 --connlimit-mask 32 -j REJECT --reject-with tcp-reset
+sudo iptables -I DOCKER-USER -i eth0 -p tcp --syn -m conntrack --ctorigdstport 80 -m connlimit --connlimit-above 75 --connlimit-mask 32 -j REJECT --reject-with tcp-reset
+```
+
+- **`-i eth0` counts only what comes in from outside.** Never leave it out: Pulse's own checks pass the
+  same chain on their way out to ports 443 and 80, and after 75 without an answer the rule would refuse the
+  checks of healthy sites, as false incidents for every organization;
+- `--ctorigdstport` is the port published on the host (`PULSE_PROXY_HTTPS_PORT`, `PULSE_PROXY_HTTP_PORT`).
+  Port 80 only redirects, but thousands of connections there fill the same memory. Each rule counts its own port;
+- `--connlimit-above 75` refuses an address's 76th connection, `--connlimit-mask 32` counts each
+  IPv4 address by itself. The proxy publishes its ports on IPv4 only, so `ip6tables` needs no rule.
+
+To undo them, with the same name:
+
+```bash
+sudo iptables -D DOCKER-USER -i eth0 -p tcp --syn -m conntrack --ctorigdstport 443 -m connlimit --connlimit-above 75 --connlimit-mask 32 -j REJECT --reject-with tcp-reset
+sudo iptables -D DOCKER-USER -i eth0 -p tcp --syn -m conntrack --ctorigdstport 80 -m connlimit --connlimit-above 75 --connlimit-mask 32 -j REJECT --reject-with tcp-reset
+```
+
+The rules survive a container's restart, not the host's: keep them with whatever sets the host's
+firewall. Tried on Docker 29.10 inside a container, not on a production host: of 120 connections from
+each of two addresses, 75 each were let in, and 75 of 120 on each port; the same limit in `INPUT`
+let in all. With 100 unanswered connections going out from a container, a healthy server still
+answered it; without `-i` it was refused.
+
+Connections that carry nothing count too, for the 5 minutes Caddy keeps them. A browser opens up to 6,
+so a dozen people behind one office address can reach 75. For more, raise both together: 3.5 MB of
+`PULSE_PROXY_MEMORY` for each connection, and a third on top.
 
 ## The proxy check
 
@@ -326,7 +389,7 @@ name in place of `pulse.example.com`, from any machine:
    prints `308 https://pulse.example.com/health`: plain HTTP goes to HTTPS.
    Changes nothing.
 2. `curl --silent --show-error --head https://pulse.example.com/health` prints
-   `HTTP/2 200` and a `strict-transport-security` line, with no certificate
+   `HTTP/1.1 200 OK` and a `strict-transport-security` line, with no certificate
    error. A certificate error, or `curl: (35)`: step 3. Changes nothing.
 3. `make logs SERVICE=proxy`: Caddy's log, followed (Ctrl+C stops). An ACME
    error names its cause: the name does not resolve to this host, or port 80 or

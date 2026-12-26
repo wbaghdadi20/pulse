@@ -241,12 +241,13 @@ Measured on the image, two processes, worst wait of `/health`:
 
 Known limits:
 
-- Slow names can still slow the API for some seconds a minute, more with several organizations or with
-  `WEB_CONCURRENCY=1`, which leaves no process free.
+- Slow names can still slow the API: 7.9 s at worst from one organization and 18.2 s from two (above), more from more, or
+  with `WEB_CONCURRENCY=1`, which leaves no process free.
+- One member can keep their organization's lookups paused by repeating a slow name while no place is free.
 - The time is spent before the role is known, as the body is judged first ([ADR 0036](0036-visibility-inside-an-organization.md)):
   two people or keys together can use up their organization's minute, and its owners then wait for the next one.
-- The places are the installation's: while another organization's "check now" hangs, a name that takes over 0.5 s cannot
-  be saved, and the organization that tried waits 5 s before its next one, whatever its name.
+- The places are the installation's: while another organization's "check now" hangs, or somebody reads an answer over 2 MB
+  slowly ([ADR 0053](0053-deployment-artefact.md#amended-2026-12-26-slow-clients)), a name that takes over 0.5 s cannot be saved, and the organization that tried waits 5 s before its next one, whatever its name.
 - A fixed window lets twice the 15 s through around the turn of a minute, as every limit of ADR 0016.
 - With Redis down the time cannot be counted, and the request is refused with 503, as for destination tests.
 
