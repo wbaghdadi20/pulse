@@ -2207,8 +2207,8 @@ commands refuse.
   health` names the newest checked copy, or why copies fail. A failed prune is
   logged and shown there too, but leaves the service healthy: the copies are still
   fresh; the storage grows. DEBUGGING.md, _Backups unhealthy: the off-site copy_,
-  gives each reason with its fix. Nothing outside Docker is told yet: ticket 39
-  publishes `.offsite`'s fields as a metric with an alert rule.
+  gives each reason with its fix. `/metrics` and `/ready/pipeline` say it
+  outside Docker ([docs/HEALTH.md](docs/HEALTH.md)).
 - **Seeing and fetching them.** `make backups-offsite` lists the copies;
   `make backup-offsite-fetch FILE=<dump|latest>` brings one into the `backups`
   volume, whole or not at all, for `make restore-check` and the restores.
@@ -2912,6 +2912,13 @@ paused container, 4 s for a stopped one (the name lookup is slow to fail), 8 s
 with both stopped. The reason for a failure is in the log, with its traceback and
 the request id, and not in the response: `/ready` is public.
 
+### How late, how many, since when: `/metrics`
+
+Pulse's own numbers for Prometheus or a tool that reads its format, behind
+`PULSE_METRICS_TOKEN`: what each says, when to worry, example alert rules and how to
+scrape it are in [docs/HEALTH.md](docs/HEALTH.md), and what to do when a rule fires in
+[docs/RUNBOOK.md](docs/RUNBOOK.md).
+
 ### Is Pulse doing its work: `/ready/pipeline`
 
 `/ready` stays 200 with `scheduler` or `worker` stopped: the API can still serve, and
@@ -2925,6 +2932,7 @@ outside Pulse and alert on 503.
 | `checking` | checks were queued more than 120 s ago and none has ended since | `worker` stopped or stuck: checks are queued and not run |
 | `redis` | the broker's or the cache's Redis (`CELERY_BROKER_URL`, `PULSE_REDIS_URL`) does not answer a `PING` within `PULSE_DEPENDENCY_TIMEOUT_S` | Redis is down or unreachable |
 | `delivering` | a delivery has been due for 5 minutes in an organization where no attempt started in those 5 minutes (a webhook's only while no attempt holds it); or, in 15 minutes, 5 attempts of one type failed for a cause no organization produces and none of that type was sent: the email relay unreachable or refusing before it has the recipient (its greeting, Pulse's login or sender), Slack unreachable, webhook receivers unreachable in 3 organizations | `deliveries` stopped or stuck; or the relay, Slack or the network is down. A receiver's own refusal (a 500, a revoked Slack token, an address the relay refuses) never counts |
+| `backups` | the latest dump or off-site copy failed, or the last good one is over `PULSE_BACKUP_INTERVAL_HOURS` plus 2 hours old; outside development also with no dump, or while the off-site copy is off (_The off-site copy_) | `backup` stopped, a full disk, or the storage unreachable; or no off-site copy was ever set up |
 
 The thresholds are constants: each follows from the 10 s tick or a check's 75 s time
 limit. `checking` reads the worker's own record (two Redis keys, below), never the
@@ -2939,7 +2947,7 @@ The record, in the cache's Redis (`PULSE_REDIS_URL`), each key kept a day:
 $ curl -s -w ' [%{http_code}]\n' localhost:8100/ready/pipeline
 {"status":"ok"} [200]
 $ grep '^PULSE_METRICS_TOKEN=' .env | sed 's/^PULSE_METRICS_TOKEN=/Authorization: Bearer /' | curl -s -H @- localhost:8100/ready/pipeline
-{"status":"ok","signals":{"scheduler":"ok","checking":"ok","redis":"ok","delivering":"ok"}}
+{"status":"ok","signals":{"scheduler":"ok","checking":"ok","redis":"ok","delivering":"ok","backups":"ok"}}
 ```
 
 - **Without the token** the body is only `{"status": "ok"}` or
@@ -3119,7 +3127,7 @@ What notices each failure, and who is told. "The self-watch" is the monitor abov
 | Network down | no answer from outside | from outside, no answer; inside, `delivering` once the relay, Slack or receivers are unreachable | no: its alert cannot leave | nobody |
 | Hosting account lost | no answer | no answer | no | nobody |
 
-`/metrics` adds its column when it is built (ticket 39).
+What `/metrics` adds, with example alert rules: [docs/HEALTH.md](docs/HEALTH.md).
 
 **During a complete Pulse outage** (its host, network, database or hosting account
 gone), no monitor is checked and no notification is sent. Missed checks are not made

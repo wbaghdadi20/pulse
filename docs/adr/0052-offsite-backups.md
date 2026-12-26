@@ -328,3 +328,11 @@ golang.org/x/net@v0.64.0`. `restic version` prints `restic 0.20.0 compiled with
 go1.27.5`. The calls Pulse makes are unchanged and the backup tests pass against
 it. The options and their costs are in
 [ADR 0043](0043-supply-chain-checks.md), amendment 2026-12-17.
+
+## Amended 2026-12-26: the metric and its alert rules
+
+Both steps named under _The alert, before metrics exist_ are built
+([ADR 0066](0066-metrics.md)). `api` does not read `.offsite`, which is among the dumps:
+`backup.py` copies `last_good`, `last_good_at` and `failing_since` into the status file it
+shares with `api`, whenever they change. `/ready/pipeline`'s signal `backups` fails on a
+failed or late copy, and outside development while the copy is off.
