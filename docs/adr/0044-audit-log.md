@@ -133,7 +133,7 @@ the api and the worker order on one clock; ties break on `id`.
   `owner` (the owner's email before and after a transfer). API
   names were set aside: they belong to a version of the API and may be deprecated
   and renamed (ADR 0041), while an entry is kept for as long as the organization;
-  a reader (ticket 60) maps these names when it shows them.
+  `GET /t/<slug>/audit/` maps the two that are named otherwise (amended 2026-12-26).
 - **The before** of an update is read under the row lock the change takes, so two
   changes at once each record what the other left. `change_team` takes a row lock
   for that (`FOR NO KEY UPDATE`); monitors already had one.
@@ -191,18 +191,18 @@ and a person's own account (logins, sessions: `account_events`) are not audited.
   until `make migrate` completes; reads keep working (DEBUGGING.md).
 - Entries hold the origin of monitor URLs (amended 2026-12-25), invitee emails and
   the actor's email:
-  readers of the log (ticket 60) see them, and an API key reads none of the emails
+  readers of the log see them, and an API key reads none of the emails
   ([ADR 0039](0039-limits-as-data-and-api-keys.md): a key never reads people's
   emails). Credentials in URLs are already refused.
 - `create_organization` takes `by`: every caller names itself.
 
 ## Known limits
 
-1. Entries and operator events can be changed or deleted by anyone with database
-   access, and are kept without end, until ticket 60 adds the append-only trigger
-   and retention.
-2. Nobody reads entries through the API until ticket 60: they are read with SQL or
-   `make psql`; operator events with `make operator-log`.
+1. Whoever holds the database owner's password can drop the append-only triggers, or
+   set `pulse.audit_retention` themselves, and then change or delete entries (amended
+   2026-12-26, _Protection_).
+2. Operator events are read with `make operator-log` only: they are the operator's,
+   not an organization's.
 3. `request_id` may be chosen by the caller (`X-Request-ID`): grouping by it is a
    hint, not proof.
 4. A whole-database restore rewinds the operator log to the dump; `restore-tenant`
@@ -220,11 +220,12 @@ and a person's own account (logins, sessions: `account_events`) are not audited.
   changes people's data, an admin site): consider triggers (D1's fourth option) for
   that table, with the actor set per transaction.
 - **An organization writes more than about 100,000 entries a day**, or the
-  `audit_events` table passes a few GB in one schema: partition by month, or move
-  old entries out before ticket 60's retention removes them.
+  `audit_events` table passes a few GB in one schema: partition by month (a month is
+  then dropped, not deleted row by row), or move old entries out before the retention
+  removes them.
 - **A customer's auditors require a log the application cannot change**: a separate
-  database role that may only insert (ticket 60's second option), or shipping
-  entries to a write-once store.
+  database role that may only insert (amended 2026-12-26, _Protection_), or shipping
+  the `audit_event` log lines to a write-once store.
 - **A reader needs the actor's name after their account is deleted**: entries copy
   the email; copy the name too.
 - **Readers ask for changes grouped by request across organizations**: the request
@@ -346,10 +347,12 @@ docker compose exec api python manage.py migrate_schemas audit 0001_initial --sc
 docker compose exec api python manage.py migrate_schemas notifications 0008_destination_health --schema=org_<id>
 ```
 
-Then `make migrate`. Use them only while `audit.0002` and `notifications.0009` are the
-newest migrations of their apps: each command undoes every later one too. Rotate the
-token the entries' URLs held (below). The entries' part must happen before the log
-becomes append-only (ticket 60), whose trigger would refuse the `UPDATE`.
+Then `make migrate`. Each command undoes every later migration of its app too. For
+entries those are `audit.0003` and `0004` (amended 2026-12-26): the append-only triggers
+and two indexes go first, which is what lets `audit.0002` rewrite entries, and
+`make migrate` puts them back after it. Until it has, that organization's log can be
+changed. Use the commands only while no later migration of either app holds data. Rotate
+the token the entries' URLs held (below).
 
 Kept, as they are useful evidence and not credentials:
 
@@ -372,3 +375,216 @@ When to revisit: authenticated checks add credential fields (headers, passwords)
 they stay out of `AUDITED_FIELDS` and are recorded, if at all, as changed; or a
 reader of the log needs the path a monitor checked: record the path with its query
 dropped, accepting option (b)'s cost for path tokens.
+
+## Amended 2026-12-26: reading, protection, retention and a copy in the logs
+
+### Who reads what
+
+| Option | Gives | Costs |
+|---|---|---|
+| **The owner and admins read everything; a member reads the entries they made (chosen)** | the people who answer for the organization can answer "who changed this"; a member can check what they did | a member asks an admin about anyone else's change |
+| Every member reads everything | one rule | role changes, invitees' emails and who was removed, shown to everyone |
+| A member also reads the entries about them | they see who changed their role | an entry about someone names who did it, which is the admins' to explain |
+
+`GET /t/<slug>/audit/` serves both with two rows of the role table
+([ADR 0035](0035-roles-in-two-scopes.md)): `read_audit_log` (owner, admin) and
+`read_own_entries` (every role). The view asks for the second, so an owner or admin whose
+session has not proven its second factor gets 403 `mfa_required`: showing them their own
+entries only would look like the whole log. An API key has neither: entries hold people's
+emails, which no key is shown ([ADR 0039](0039-limits-as-data-and-api-keys.md)).
+
+"Their own" is the account's id (`actor_id`), not the email. A filter is applied after
+that rule, so it can only narrow: a member who asks about a colleague gets an empty page,
+as for an email nobody has.
+
+`changes` is shown as recorded, but for the two columns the API names otherwise:
+`expected_status.classes` and `expected_status.codes`. `team_id` and `contact_id` stay
+ids: the team or person may be gone, and an entry never joins.
+
+### Pages and filters
+
+Newest first, `?before=<id>` as the delivery log, 20 entries unless asked, 100 at most
+(every list's bound, `core.pagination`: a safety rule).
+
+| The order of a page | Gives | Costs |
+|---|---|---|
+| **By `at`, then id (chosen)** | a time window is read from its own end, and every index of the table ends in the order it is read in | `before` is an id, so a page first looks up its time: one query by primary key |
+| By id, as every other log | no lookup | `?to=` walks back from the newest entry to the window: Postgres does not know that ids and times move together |
+
+The two orders differ only for changes made at the same moment. A `before` that the caller
+cannot see, or that retention has deleted since, is compared by id.
+
+Measured on 1,000,000 entries of one organization over 800 days (50 people unevenly
+active; Postgres 16 in a container on a 16-core laptop at a load of 12, warm cache, the
+median of three runs). Rows and pages read do not depend on the machine:
+
+| Asked, a page of 20 | By id, two indexes ending in id | By time, the four indexes there were | By time, two more (chosen) |
+|---|---|---|---|
+| nothing; a busy person | 21 to 586 rows, 0.1 ms | the same | the same |
+| `?to=`, 790 days ago | 987,521 rows, 42,019 pages, 256 ms | 21 rows, 4 pages, 0.02 ms | the same |
+| one month, 330 days ago | 375,021 rows, 99 ms | 21 rows, 0.03 ms | the same |
+| that month, with a busy person or an action | 375,000 rows, 61 ms | 509 rows, 0.1 ms | 22 to 509 rows, 0.1 ms |
+| that month, with a rare person | 3 rows | 37,500 rows, 7 ms | none, 0.03 ms |
+| a member's own entries, that month | 375,522 rows, 33 ms | 22 rows, 0.05 ms | the same |
+| a page 700 days deep | 875,021 rows, 210 ms | 21 rows, 0.03 ms | the same |
+| `?person=` who did little, or nothing | 3 rows, 0.03 ms | 1,000,003 rows, 186 ms | 3 rows, 0.03 ms |
+| `?action=` that never happened | none, 0.02 ms | 1,000,003 rows, 96 ms | none, 0.02 ms |
+| `?monitor=` | 373 rows, 0.3 ms | 22 rows, 0.04 ms | the same |
+
+The slow ones are the questions the log is for ("what happened in March", "what did the
+person who left do", "who was made an admin"), and their cost grew with the log.
+`audit.0004` adds `(actor_email, at)` and `(action, at)`: 85 MB per million entries, 1 to
+3 microseconds more on the 20 to 25 that an insert takes, and 2.8 s per million entries to
+build, during which changes to that organization wait. Nobody has a million yet: v0.2.0
+has no audit table.
+
+### How large an entry may be
+
+A page is bounded in entries, so an entry must be bounded in bytes. It was not: a
+monitor's `assertions` had no limit of their own, and an entry holds them twice. In a
+container of the released size (512 MB, two processes), two pages of 100 such entries of
+2 MB, asked for at once by a member of one team, made the kernel kill a process.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **Bound `changes` where every entry is written, and again where a page is read (chosen)** | holds for any field, one added later included, and for an entry stored some other way | a very long value is cut in the log |
+| Rely on each field's own limit | nothing is cut | the next field without one brings the problem back |
+| Refuse the change | nothing is cut | the log decides what a customer may configure |
+| End a page early once it is large | whole values | one entry can still be too large |
+
+**`changes` takes 16 KiB of JSON at most** (`audit/bounds.py`: a safety rule). Over it, the
+largest values are cut to their first 200 characters until the rest fits, or left out
+where even that is too much, and each says so: `"shortened": true`. An object or a list that is cut becomes the beginning of its JSON as
+text. An entry already stored larger answers `"shortened": true` for each field that
+changed, without its values; Postgres measures it, so it never reaches the API's memory.
+
+Why 16 KiB: a monitor with every field at its limit, before and after, takes under 12 KiB
+(`tests/audit/test_bounds.py`; `assertions` are to take 2,048 bytes at most). The rest is
+for a field added later. The longest page is then 1.7 MB. Under the same limits as above,
+the container peaks at 277 MB with either kind of page, from 176 MB at rest, and nothing
+is killed. An ordinary page of 100 is 35 to 85 KB: 347 bytes for a renamed monitor, 847
+for a created one.
+
+### Protection
+
+| Option | Gives | Costs |
+|---|---|---|
+| **A trigger that refuses UPDATE, DELETE and TRUNCATE (chosen)** | a bug, a careless script or a stolen API process does not quietly rewrite history; nothing to configure | whoever owns the table can drop the trigger, or set the setting below |
+| A second database role that may only insert | the application itself cannot rewrite history | two passwords, grants in every organization's schema and the template, migrations and purges under another role |
+| Nothing in the database, as before | nothing to build | the log proves only that nobody touched it |
+
+`audit.0003` protects `audit_events` in every schema and the template; `orgs.0015`
+protects `account_events` and `operator_events`. An UPDATE is always refused. DELETE and
+TRUNCATE pass only in a transaction that set `pulse.audit_retention` to `on` for itself.
+Two things do: the retention below, and `make restore-tenant-undo`, which deletes the
+accounts its restore had added, and their events with them. The purge of an organization
+drops its schema, which the triggers do not see. This is a safety rule: it has no switch.
+
+### Retention
+
+One daily job, `core.tasks.apply_retention` (03:05 UTC), deletes entries, account events
+and operator events older than `PULSE_AUDIT_RETENTION_DAYS`. `core/retention.py` lists
+what it deletes, a line per kind of data, for the kinds that get a period later. It
+replaces `accounts.tasks.delete_old_account_events`, kept for one release as a stub that
+runs the same job: the previous release's beat may still queue it (ADR 0041).
+
+**The period is a product policy**: the installation's operator sets it, and it may one
+day differ between organizations. 400 days by default:
+
+| Option | Gives | Costs |
+|---|---|---|
+| 90 days | the least data; what account events had | a yearly review finds nine months missing |
+| **400 days (chosen)** | the 12 months a yearly review asks about, and a month to do it in; PCI DSS 4.0, requirement 10.5.1, asks for 12 months of audit history for such reviews (Pulse is not claimed to fall under it) | emails and addresses kept 4.4 times longer than account events were |
+| For ever | everything | personal data with no end, and a table with no end |
+
+Assumption: customers review yearly. To check it, ask the first customers' owners which
+period their auditors ask for. The bounds, 90 to 3,650 days, are a safety rule: under 90
+days a theft noticed weeks later leaves nothing to look at ([ADR 0030](0030-sessions.md));
+over ten years is a typing mistake.
+
+**Growth.** An ordinary entry takes about 660 bytes with its indexes (measured: 633 MB per
+million, written one after another); the largest takes some 17 KB.
+
+| Who | Entries a day | On disk a day | Kept at 400 days |
+|---|---|---|---|
+| ordinary: 10 people, 5 changes each | 50 | 33 KB | 20,000 entries, 13 MB |
+| busy: 50 people, 20 changes each | 1,000 | 660 KB | 400,000 entries, 260 MB |
+| an organization's API keys at their limit together, 600 requests a minute without stopping, one ordinary entry each | 864,000 | 570 MB | 346 million entries, 230 GB |
+| the same, each entry as large as it can be | 864,000 | 15 GB | 5.9 TB |
+| one member at the limit of one address, 60 a minute, each entry as large as it can be | 86,400 | 1.5 GB | 35 million entries, 590 GB |
+
+The first two are assumptions: `SELECT date_trunc('day', at), count(*) FROM audit_events
+GROUP BY 1` in a schema checks them. **The others are cases, not a ceiling: there is
+none.** People are counted per address, with no total for the organization, so each more
+address adds the last line again, and one request can write several entries (a demotion
+writes one for each invite it revokes). Without the bound on an entry, that member stored
+2 MB with each request: some 186 GB a day.
+
+Neither retention nor a rate limit prevents this, and refusing to record is not an answer:
+a change without its entry breaks this ADR's first rule. How often one thing may be
+changed is to be bounded where it is changed, not in its log. The signal is above, in
+_When to revisit_: 100,000 entries a day.
+
+**A batch is 1,000 rows, each in its own transaction: a safety rule.** Measured in the
+database, without the job's round trips:
+
+| Rows a batch | Median | 99th percentile | Rows a second |
+|---|---|---|---|
+| 100 | 2.5 ms | 11 ms | 35,000 |
+| **1,000 (chosen)** | 7 ms | 15 ms | 133,000 |
+| 10,000 | 47 ms | 136 ms | 190,000 |
+
+A larger batch gains little and holds its locks longer. The job stops after an hour
+(`RETENTION_TIME_LIMIT_S`), time for some 450 million rows at that rate. A
+run stopped halfway keeps what it deleted, and the next carries on. With nothing to
+delete it costs an organization one index lookup. `account_events` and `operator_events`
+have no index on `at` and are read whole once a day, as `account_events` was before.
+
+### A copy in the logs
+
+Once its change has committed, each entry is also one line, `audit_event`: its id, when,
+what, on what, by whom, and what changed. Where the logs are shipped off the machine, nobody
+inside the database can change that copy, and an entry's id in it leads to the rest.
+
+| How the line names people | Gives | Costs |
+|---|---|---|
+| **By account id: `actor_id` and `subject_id`; a key by its prefix, `actor_key` (chosen)** | the logs hold no email, as [ADR 0017](0017-json-logs-and-request-ids.md) says: a purge does not reach them, and nothing in Pulse sets how long they are kept | the copy alone does not say who: the account's row, or the entry, does. Someone invited who has no account is named by the invite, the entry's target |
+| By email | a copy that stands alone | personal data with no end, out of reach of a deletion |
+
+| What the line shows of `changes` | Gives | Costs |
+|---|---|---|
+| **Numbers, times, ids and words from a fixed list; any other text only by its field's name, in `changes_withheld` (chosen)** | a field added later is withheld until someone judges it | the line says that a name changed, not to what: that is in the entry |
+| Everything but a list of fields to withhold | shorter code | a field nobody listed leaks |
+| Everything | a full copy | names, addresses and URLs in the logs |
+
+The line is written whatever `PULSE_LOG_LEVEL` is. Entries without one in the containers'
+logs remain, and the entry is the record in both cases:
+
+- a process killed between the commit and the line leaves an entry alone;
+- an operator's command run with `docker compose exec` writes to that person's terminal,
+  not to a container's log: `make create-organization` records `organization.created` and
+  `invite.created` that way.
+
+A change rolled back leaves neither. Operator events and account events have no line of
+this kind.
+
+### The previous release on this schema
+
+v0.2.0 deletes account events older than 90 days itself, every day at 03:05 UTC. On this
+schema, during a roll that spans that minute or after a rollback, the trigger refuses it:
+the task fails with one ERROR a day, `account_events is append-only: DELETE refused`, and
+the events stay until this release runs again. Its `make restore-tenant-undo` is refused
+too when an account it would delete has events, that is, logged in since the restore: the
+undo is one transaction, so nothing is undone, and this release's `backup` image does it.
+Nothing else v0.2.0 does changes or deletes rows of these tables.
+
+### When to revisit this amendment
+
+- A customer needs a period of its own: a limit per organization
+  ([ADR 0039](0039-limits-as-data-and-api-keys.md)), read where `core/retention.py`
+  computes the date.
+- The `retention deleted` line comes more than ten minutes after 03:05: partition the
+  table that grew by month.
+- `account_events` passes 10 million rows: an index on `at`.
+- Members ask what was done to them: the third option of _Who reads what_, for changes of
+  their role.

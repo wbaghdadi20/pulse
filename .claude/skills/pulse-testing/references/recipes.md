@@ -37,7 +37,8 @@ Assert the status and the whole body where it is small. The route tests every en
 Copy `tests/teams/test_team_delete_race.py` (HTTP on both sides) or `tests/monitors/test_claim.py` (a service on the
 second connection). The helpers live in those files:
 
-- A fixture on top of `committed` creates the people and rows, and deletes what it made in public afterwards.
+- A fixture on top of `committed` creates the people and rows, and deletes what it made in public afterwards:
+  accounts and operator events with `delete_with_events(rows)`, as their append-only triggers refuse a plain delete.
 - `while_the_first_holds(first, second, second_waits=True)`: `first` runs in an open transaction; `second` runs on
   another connection; the helper waits until `second` is blocked on a lock (`wait_until_someone_waits_for_us`,
   `tests/monitors/test_timeout_below_interval.py`) before committing, and returns what `second` answered.

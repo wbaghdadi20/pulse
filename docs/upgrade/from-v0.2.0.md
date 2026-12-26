@@ -35,7 +35,7 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   (`PULSE_DELIVERY_TIMEOUT_S`, `PULSE_DELIVERY_RETRY_MINUTES`, `PULSE_DELIVERY_MAX_AGE_HOURS`), destinations
   (`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, `PULSE_SLACK_WEBHOOK_BASE`), deleting (`PULSE_GRACE_DAYS`, 30,
   `PULSE_PURGE_ENABLED`, `PULSE_SLUG_REUSE_DAYS`), `PULSE_DAILY_ROLLUP_DAYS`, `PULSE_LOW_COVERAGE_PERCENT`,
-  `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`, `PULSE_METRICS_TOKEN`. A value outside its bounds stops the services at
+  `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`, `PULSE_METRICS_TOKEN`, `PULSE_AUDIT_RETENTION_DAYS` (400, below). A value outside its bounds stops the services at
   start, naming it.
 - **New variables read by Compose on a release host, each with a default**: `PULSE_REGISTRY` (a mirror the
   images are pulled from instead; unset, each comes from where its release published it), the memory limits `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`,
@@ -45,6 +45,10 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 - **The template's `PULSE_BACKUP_INTERVAL_HOURS` is now 1** (hourly). An existing `.env` keeps its own value;
   change it if hourly dumps are wanted. Off-site copies are optional, set in `.env.backup`
   ([ADR 0052](../adr/0052-offsite-backups.md)).
+
+- **Account events are kept 400 days, no longer 90** (`GET /me/activity`: logins with their addresses), by the same
+  setting as the new audit log. To keep 90, set `PULSE_AUDIT_RETENTION_DAYS=90` before upgrading: it applies to
+  audit entries and the operator log too ([ADR 0044](../adr/0044-audit-log.md)).
 
 ### Application and API
 
@@ -167,6 +171,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   `check_hours` roughly doubles on disk meanwhile and does not shrink; later rows reuse the space. No figure
   changes. After a rollback and a second upgrade, the first run also sums up again the hours v0.2.0 did (6 s for
   two days of 500 monitors).
+- **Account events can no longer be changed, nor deleted but by the daily job.** Running v0.2.0 on the new schema,
+  its own daily job is refused: one ERROR a day in the worker's log, `account_events is append-only`, harmless.
 - **Rolling back to v0.2.0 keeps the new tables and columns**, and v0.2.0 ignores them. What v0.2.0 then does
   with soft-deleted monitors, deleted organizations, emptied destinations and slug holds, and why none of those
   migrations is unapplied, is in [README → Rolling back](../../README.md#rolling-back).

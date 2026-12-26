@@ -31,9 +31,9 @@ and no retry (ADR 0061); one whose schema the purge drops while it runs stops at
    `stop_grace_period` in `compose.yaml` in the same PR, with `tests/test_project_files.py` comparing the two. No soft
    limit on a task that uses `in_each_organization`: it would catch the exception. `notifications.tasks` run in the
    `deliveries` container instead (the queue `deliveries`, `CELERY_TASK_ROUTES`): its `stop_grace_period` is compared
-   with `notifications.deliveries.attempt_time_limit_s` at its largest (a mail's). The one exception: `orgs.tasks.purge_deleted`
-   (an hour) keeps the worker's grace, because a stop that kills it rolls back the object in progress and the next
-   night carries on (ADR 0059).
+   with `notifications.deliveries.attempt_time_limit_s` at its largest (a mail's). Two exceptions, `orgs.tasks.purge_deleted`
+   and `core.tasks.apply_retention` (an hour each), keep the worker's grace: a stop that kills one rolls back the
+   object or batch in progress, and the next night carries on (ADRs 0059, 0044).
 5. **`expires`** when a later message replaces this one (`run_check` with `expires=interval_s`, beat's tick 10 s).
 6. **Retries** only when the receiver fails; a monitored site being down is never a task failure. Something to tell
    an organization's destinations is a notification (`notifications.services.notify` in the producer's
@@ -72,8 +72,9 @@ message's queue follows its own task's route, never the queue of the task that s
 the container that consumes it, in every list that names Pulse's services (`tests/test_project_files.py`, the
 Makefile, docs/DEPLOY.md, CI's `compose` job), or its messages wait in Redis with nothing taking them.
 
-The daily ones, in UTC: `accounts.tasks.delete_ended_sessions` (03:00), `delete_old_account_events` (03:05) and
-`delete_old_recovery_proofs` (03:10) in public, then `apikeys.tasks.delete_ended_keys` (03:15) in each organization,
+The daily ones, in UTC: `accounts.tasks.delete_ended_sessions` (03:00) in public, `core.tasks.apply_retention` (03:05)
+in each organization and public (`core/retention.py`: a new kind of data to delete is one line there, not a new job),
+`accounts.tasks.delete_old_recovery_proofs` (03:10) in public, then `apikeys.tasks.delete_ended_keys` (03:15) in each organization,
 then `core.tasks.delete_old_outgoing_mail` (03:20) and
 `accounts.tasks.delete_expired_password_resets` (03:25) in public, then `orgs.tasks.purge_deleted` (03:30), which
 enters each organization itself (ADR 0059).

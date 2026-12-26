@@ -44,7 +44,7 @@ purpose.
    the read function, so it is what a `GET` returns. Actions on the organization's people are decided before the
    body, in `permission_classes`. Endpoints without a token subclass `core.views.PublicAPIView`.
 4. **Route.** Where its URL is served, not where its app's tables live. Under `/t/<slug>/`: `monitors/urls.py`,
-   `teams/urls.py`, `apikeys/urls.py`, `notifications/urls.py` or `orgs/tenant_urls.py`, which `config/urls.py` includes. Outside it: `accounts/urls.py` or
+   `teams/urls.py`, `apikeys/urls.py`, `notifications/urls.py`, `audit/urls.py` or `orgs/tenant_urls.py`, which `config/urls.py` includes. Outside it: `accounts/urls.py` or
    `orgs/urls.py`, which `config/urls_public.py` includes. `orgs` is a shared app with tenant routes (members,
    invites): those go in `orgs/tenant_urls.py`. `core` has no `urls.py`: its public routes (`health`, `ready`, `ready/pipeline`,
    `schema`, `docs`) are declared in `config/urls_public.py` itself. A new app's file joins one of those two lists.

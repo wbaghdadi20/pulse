@@ -687,8 +687,10 @@ Every change of a monitor, its maintenance window included (the window's start,
 its old and new end), of a team, a team's people, roles and the transfer of
 ownership writes one audit entry in the organization's schema, in the change's
 transaction, with who acted and with which organization and team role. The
-signals named under "When to revisit" are read from `audit_events` with SQL
-until ticket 60 serves them ([ADR 0044](0044-audit-log.md)).
+signals named under "When to revisit" are read from `audit_events` with SQL, or by an
+organization's owner and admins with `GET /t/<slug>/audit/`
+([ADR 0044](0044-audit-log.md), amended 2026-12-26: `read_audit_log` for them,
+`read_own_entries` for every role).
 
 ## Amended 2026-12-14: an organization has no owner until it is claimed
 

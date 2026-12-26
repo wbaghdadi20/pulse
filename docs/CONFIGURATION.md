@@ -17,7 +17,7 @@ name>` lists them.
 | `DJANGO_DEBUG`         | `true` for local development, `false` otherwise. Defaults to `false`. |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames Django will serve. Include `api` if Pulse monitors itself. Blank (the default): none, so every request is refused. |
 | `WEB_CONCURRENCY`      | gunicorn worker processes in `api`. Defaults to `2`.                  |
-| `PULSE_LOG_LEVEL`      | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, for every process. Defaults to `INFO`. |
+| `PULSE_LOG_LEVEL`      | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, for every process. Defaults to `INFO`. The audit log's copy, `audit_event`, is written at every level. |
 | `PULSE_DEPENDENCY_TIMEOUT_S` | Seconds to wait for Postgres (any connection) or Redis (the `/ready` ping) before calling it unreachable, and each signal's budget in `/ready/pipeline`. 1–10, default `2`. |
 | `PULSE_METRICS_TOKEN` | Shows which signal failed in `/ready/pipeline` to `Authorization: Bearer <it>`. Blank (the default): to nobody. At least 32 characters (`pulse.E041`); generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. |
 | `POSTGRES_DB`          | Database name. Required.                                              |

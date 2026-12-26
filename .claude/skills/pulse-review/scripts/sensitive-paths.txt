@@ -219,6 +219,9 @@ tests/notifications/
 tests/core/test_system_checks.py
 tests/test_project_files.py
 # Jobs that delete data for good, and the holds on a deleted organization's slug
+core/retention.py
+core/tasks.py
+tests/core/test_retention.py
 monitors/purge.py
 monitors/retention.py
 orgs/management/commands/purge.py
@@ -237,6 +240,10 @@ tests/monitors/test_purge*.py
 audit/
 orgs/operator_log.py
 tests/audit/test_guard.py
+tests/audit/test_protection.py
+tests/audit/test_reading.py
+tests/audit/test_log_copy.py
+tests/audit/test_bounds.py
 # The checks that refuse a start, and index operations that run outside a transaction
 core/startup.py
 core/migration_operations.py

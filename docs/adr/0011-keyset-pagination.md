@@ -58,4 +58,6 @@ same code as offset pagination (default 20, at most 100).
 
 Logs read newest first: the delivery log and a monitor's alerts take
 `core.pagination.BeforeIdPagination`, `?before=<id>&limit=`, the same keyset in the
-other direction, with no offset form (ADR 0063, D2).
+other direction, with no offset form (ADR 0063, D2). The audit log keeps
+`?before=<id>` and orders by time: its filters include a time window
+([ADR 0044](0044-audit-log.md)).
