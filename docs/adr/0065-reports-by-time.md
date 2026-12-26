@@ -352,7 +352,8 @@ periods each:
   first request after the upgrade on. A read first asks for the oldest hour without a
   time, of any monitor: a slow check's hours can wait without a row of their own. The
   partial index `ix_check_hour_waiting` (`monitors` 0044) holds those hours only, so the
-  question takes 0.3 ms (40 ms once after each of the three runs). When there is none, the
+  question takes 0.3 ms (40 ms once after each of the three runs; each time while a dump
+  or another old snapshot is open). When there is none, the
   estimate is not in the statement at all. While there are some, it cuts the rows, the
   periods and the runs of monitoring into hours and adds them up in one pass, never a
   join: the cost is their sum.

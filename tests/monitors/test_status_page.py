@@ -251,7 +251,8 @@ def test_building_the_page_takes_seven_queries_whatever_the_number_of_monitors(
     soft_delete(deleted)
 
     # how far the roll-up got, the checks, whether an hour waits for its estimate,
-    # coverage, the open incidents, the latest incidents, the monitors. Nine once hours are summed up: test_retention.py
+    # coverage, the open incidents, the latest incidents, the monitors. Nine once hours
+    # are summed up: test_retention.py
     with django_assert_num_queries(7):
         page = status_page.build_status_page()
 

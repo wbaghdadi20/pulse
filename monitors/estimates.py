@@ -17,12 +17,12 @@ PER_RUN = timedelta(days=31)
 # of its row; an invalid check's share is unknown. A check at an interval over an hour
 # also covers the hours without a row after it: up to the shortest interval in force in
 # its hour, and to a deletion, so never more than was measured where this release did.
-# CTEs after FIRST_READ, `rows`, the hourly rows from there on, and timeline.ALIVE, up to `estimated`: the
-# hours without a time, and those a check of a row covers after it, which can have a time
-# already. The hourly job stores them (ESTIMATE), a read before it gives the same ones
-# (uptime.TIME). `waiting`: first_missing(); no check from before REACH covers its hour.
-# Periods and runs are cut into hours and added up with the rows, never joined to them,
-# so the cost is their sum (as timeline.MEASURED).
+# CTEs after FIRST_READ, `rows`, the hourly rows from there on, and timeline.ALIVE, up
+# to `estimated`: the hours without a time, and those a check of a row covers after it,
+# which can have a time already. The hourly job stores them (ESTIMATE), a read before it
+# gives the same ones (uptime.TIME). `waiting`: first_missing(); no check from before
+# REACH covers its hour. Periods and runs are cut into hours and added up with the rows,
+# never joined to them, so the cost is their sum (as timeline.MEASURED).
 REACH = "interval '2 days'"
 FIRST_READ = f"""
     first_read AS (
