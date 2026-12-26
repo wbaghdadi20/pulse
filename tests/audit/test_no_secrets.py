@@ -1,4 +1,4 @@
-"""No entry and no operator event holds a password, an access or refresh token, an
+"""No entry, no operator event and no `audit_event` line holds a password, an access or refresh token, an
 invite token, an API key, a recovery proof, a monitor's or a destination's URL or a
 token in it, or a destination's secret, nor any of their sha256s
 or its first 8 characters, after every action
@@ -6,6 +6,7 @@ the logs record has been done once with known secrets."""
 
 import hashlib
 import json
+from collections import Counter
 from datetime import timedelta
 from io import StringIO
 from typing import Any
@@ -22,6 +23,7 @@ from rest_framework.test import APIClient
 from accounts import recovery
 from accounts import services as accounts
 from accounts.models import MfaFactor, User
+from audit import log_copy
 from audit.actions import Action
 from monitors import purge as monitor_purge
 from monitors.models import Monitor
@@ -131,7 +133,8 @@ def forms(secret: str) -> set[str]:
 
 
 @pytest.mark.usefixtures("open_signup")
-def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
+def test_no_secret_is_ever_recorded(anon, acme, globex, settings, logged, monkeypatch):
+    monkeypatch.setattr(log_copy, "on_commit", lambda work, name: work())
     run = Secrets(anon)
 
     # Signing up, inviting, joining by signup and by accepting, revoking.
@@ -380,6 +383,13 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     assert operator_actions == set(OperatorAction) - WRITTEN_BY_BACKUP
     joins = [row for row in recorded if row["action"] == "member.joined"]
     assert len(joins) == 3, "by signing up, twice, and by accepting"
-    written = "\n".join(rows)
+    lines = [line for line in logged() if line["message"] == "audit_event"]
+    entries = [row for row in recorded if "target_type" in row]
+    logged_once = Counter((line["audit_event_id"], line["action"]) for line in lines)
+    assert not Counter((row["id"], row["action"]) for row in entries) - logged_once, (
+        "every entry is a line; the others are of organizations dropped since"
+    )
+    assert all(line["organization"] for line in lines)
+    written = "\n".join([*rows, *map(json.dumps, lines)])
     found = {form for secret in run.seen for form in forms(secret) if form in written}
     assert found == set()
