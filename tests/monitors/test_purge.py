@@ -478,7 +478,9 @@ def test_the_report_gives_the_same_figures_after_the_purge(acme):
         purge_after=now - timedelta(minutes=1),
     )
     days_stored()
-    month = f"{now.year:04}-{now.month:02}"
+    # The incident's month, not today's: early in a month the monitor was deleted
+    # before the month began, and is not in its report.
+    month = f"{(now - timedelta(days=14)).astimezone(UTC):%Y-%m}"
     asked: list[dict[str, Any]] = [
         {"days": 30},
         {"month": month},
