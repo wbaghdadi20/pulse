@@ -486,3 +486,27 @@ release drops the three columns and the stub (the contract half).
   routes and the fallback are built: each reads this machine as it is.
 - Organizations that are not alerted because they have no destination (an
   opening with no delivery): a fallback destination.
+
+## Amended 2026-12-26: no index twice
+
+Django gives each foreign key an index of its own. Four of them repeated the start of
+another: `deliveries.destination_id` and `deliveries.notification_id`,
+`delivery_attempts.delivery_id` and `alerts.incident_id`. They are gone
+(`db_index=False`), and `tests/core/test_indexes.py` fails on the next one.
+
+Every index is written when a delivery is made, claimed and ended, because each step
+changes an indexed column. Measured on Postgres 16 with 160,590 deliveries, three
+rounds of 9 runs in turn, 200 deliveries made, claimed and sent:
+
+| Per delivery | Before | After |
+| --- | --- | --- |
+| Pages touched | 123 | 87 |
+| Write-ahead log, second and third round | 2.7 kB | 2.3 kB |
+
+The three on deliveries and attempts were 9.8 MB, about 64 bytes for each delivery
+kept. Purging a monitor with 9,000 deliveries touches 511,000 pages instead of 583,000,
+in about the same time. The delivery log, the claim, the sweep and the purge read by
+the other indexes: no plan got slower.
+
+When to revisit: the test fails on an index that is wanted all the same, such as a
+narrow one a hot query reads much faster than the wide one.
