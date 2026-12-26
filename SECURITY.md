@@ -633,7 +633,10 @@ How it decides:
    nothing in the API can add to it.
 4. The check connects to the address that was judged, not to the name, so a
    second DNS answer cannot differ from the first (DNS rebinding). The name still
-   goes in the `Host` header and the TLS handshake.
+   goes in the `Host` header and the TLS handshake. An international name has one
+   spelling in all of these and in the allow list, the encoded one the request
+   sends: Python would look `straße.example` up as `strasse.example`, another
+   domain, and accept its certificate.
 5. Redirects are not followed.
 6. Cookies are never stored or sent. Checks connect to an address (4). A cookie kept
    from one site could go to any other site on that address.

@@ -103,6 +103,30 @@ def test_the_name_is_looked_up_once_and_the_judged_address_is_called(dns: FakeDN
     assert request.extensions["sni_hostname"] == "example.com"
 
 
+@pytest.mark.parametrize(
+    ("host", "encoded"),
+    [
+        ("xn--strae-oqa.example", "xn--strae-oqa.example"),
+        ("straße.example", "xn--strae-oqa.example"),
+        ("xn--0xagbn4a.example", "xn--0xagbn4a.example"),
+        ("xn--mgba3gch31f060k.example", "xn--mgba3gch31f060k.example"),
+        ("münchen.example", "xn--mnchen-3ya.example"),
+    ],
+    ids=["ß, encoded", "ß", "a final sigma", "a joiner", "ü"],
+)
+def test_an_international_name_is_one_name_everywhere(dns, host, encoded):
+    """Python's own codec, which the lookup and TLS use on a decoded name, writes the
+    first four as other domains (straße.example as strasse.example)."""
+    target = Target()
+
+    send(target.client, f"https://{host}/hook")
+
+    (request,) = target.requests
+    assert dns.lookups == [encoded]
+    assert request.headers["host"] == encoded
+    assert request.extensions["sni_hostname"] == encoded
+
+
 def test_the_callers_headers_and_body_are_sent(dns):
     target = Target()
 

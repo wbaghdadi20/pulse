@@ -228,6 +228,25 @@ def test_the_allow_list_matches_whole_hostnames_only(allow_flaky, url):
         safe_address(url)
 
 
+@pytest.mark.parametrize("listed", ["straße.example", "xn--strae-oqa.example"])
+@pytest.mark.parametrize("asked", ["straße.example", "xn--strae-oqa.example"])
+def test_an_international_name_is_allowed_however_it_is_written(
+    settings, dns, listed, asked
+):
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = [listed]
+    dns["xn--strae-oqa.example"] = [DOCKER]
+
+    assert safe_address(f"http://{asked}/") == DOCKER
+
+
+def test_a_name_that_only_resembles_an_allowed_one_is_not_allowed(settings, dns):
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["strasse.example", "not a host/"]
+    dns["xn--strae-oqa.example"] = [DOCKER]
+
+    with pytest.raises(ssrf.BlockedAddress):
+        safe_address("http://straße.example/")
+
+
 def test_with_an_empty_allow_list_no_private_host_is_allowed(settings, dns):
     settings.PULSE_ALLOWED_PRIVATE_HOSTS = []
     dns["flaky"] = [DOCKER]

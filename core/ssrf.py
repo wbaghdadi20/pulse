@@ -38,6 +38,13 @@ def parsed(url: str) -> httpx.URL:
     return target
 
 
+def host_of(target: httpx.URL) -> str:
+    """The host's one name, for the lookup, the allow list, the Host header and TLS:
+    encoded, as httpx sends it. `target.host` is decoded, and Python's lookup and TLS
+    would encode it by older rules, which write some names as another domain."""
+    return target.raw_host.decode("ascii")
+
+
 def safe_address(url: str, *, allowed_private_hosts: Set[str]) -> str:
     """The one address a request to this URL may connect to.
 
@@ -49,11 +56,12 @@ def safe_address(url: str, *, allowed_private_hosts: Set[str]) -> str:
     lookup could get a different answer than the one judged here.
     """
     target = parsed(url)
-    addresses = resolve(target.host, target.port or DEFAULT_PORTS[target.scheme])
-    if not is_allowed_private_host(target.host, allowed_private_hosts) and any(
+    host = host_of(target)
+    addresses = resolve(host, target.port or DEFAULT_PORTS[target.scheme])
+    if not is_allowed_private_host(host, allowed_private_hosts) and any(
         is_forbidden(ipaddress.ip_address(address)) for address in addresses
     ):
-        raise BlockedAddress(target.host)
+        raise BlockedAddress(host)
     return addresses[0]
 
 
@@ -83,8 +91,15 @@ def is_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 def is_allowed_private_host(host: str, allowed_private_hosts: Set[str]) -> bool:
     """Our own targets live on private addresses. Exact names, from configuration only."""
-    allowed = {name.lower() for name in allowed_private_hosts}
+    allowed = {_as_httpx_writes(name) for name in allowed_private_hosts}
     return host.lower().rstrip(".") in allowed
+
+
+def _as_httpx_writes(name: str) -> str:
+    try:
+        return host_of(httpx.URL(scheme="http", host=name))
+    except httpx.InvalidURL:
+        return name.lower()  # not a host: it equals none
 
 
 def resolve(host: str, port: int) -> list[str]:
