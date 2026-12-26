@@ -121,7 +121,7 @@ With these changes to the library's defaults:
    uncommitted row with its email either. Past it, `OrganizationsBusy`, a 503 with
    `Retry-After: 5`. The advisory locks stay after the password hash. The loser of a
    race for one slug waits for the winner's commit, then gets a 409.
-9. **One locked organization does not hold up the tick.** `claim_due_monitors`
+9. **One locked organization does not hold up the tick.** `monitors.claims.claim_due`
    first sets `lock_timeout` to `CLAIM_LOCK_TIMEOUT_MS` (1000) for its transaction:
    `SKIP LOCKED` skips locked rows, not a locked table (a migration's `LOCK
    TABLE`). That organization fails the tick, logged; the others are claimed.
@@ -198,9 +198,9 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
   `check_template` refuses every signup (it does not read `replaces`), and deleting
   them before every schema has recorded the squash makes `migrate_all` apply it
   again. `check_template` must learn replacements first.
-- `run_check` and requests have no `lock_timeout` yet: a lock held on one
-  organization's table makes them wait. Enough stuck checks fill every worker
-  process, and ticks then expire behind them (the Reliability task). `migrate_all`
+- Requests have no `lock_timeout` yet: a lock held on one organization's table makes
+  them wait. A check's statements end after 10 s, and an organization's checks hold
+  a few processes at most since [ADR 0069](0069-fairness-between-organizations.md). `migrate_all`
   (5 s) and the roll-up (1 s, per organization) have one since the backups (ADR
   0029).
 - Django's `transaction.on_commit` runs work in whatever schema the connection is

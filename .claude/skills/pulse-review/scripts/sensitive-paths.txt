@@ -79,6 +79,8 @@ core/lookups.py
 core/places.py
 monitors/at_once.py
 monitors/report_time.py
+monitors/claims.py
+monitors/shares.py
 monitors/tasks.py
 
 # Raw SQL

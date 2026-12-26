@@ -10,7 +10,7 @@ from django.test.utils import CaptureQueriesContext
 
 from accounts.models import User
 from audit.models import AuditEvent
-from monitors import services as monitors
+from monitors.claims import claim_due
 from monitors.models import Monitor
 from orgs import invites
 from orgs.errors import InvalidInvite
@@ -101,7 +101,7 @@ def pending_from(
 
 @pytest.mark.parametrize("by", ["alice", "bob"])
 def test_a_removed_member_leaves_their_monitors_and_teams(
-    request, carol, work_of_carol, by
+    request, carol, work_of_carol, by, settings
 ):
     hers, teams = work_of_carol
     remover = request.getfixturevalue(by)
@@ -116,7 +116,9 @@ def test_a_removed_member_leaves_their_monitors_and_teams(
     stay_in = list(Monitor.objects.order_by("pk").values_list("team_id", flat=True))
     assert stay_in == [teams[0], teams[0], None]
     assert not TeamMember.objects.exists()
-    claimed = {pk for pk, _ in monitors.claim_due_monitors()}
+    settings.PULSE_WORKER_CONCURRENCY = 2 * len(hers)
+    settings.PULSE_CHECKS_PER_ORGANIZATION = len(hers)
+    claimed = {slot.monitor_id for slot in claim_due().slots}
     assert claimed == {monitor.pk for monitor in hers}
 
 

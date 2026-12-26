@@ -19,7 +19,7 @@ from accounts.models import User
 from audit.models import AuditEvent
 from core import logs
 from core.db import database_clock
-from monitors.services import claim_due_monitors
+from monitors.claims import claim_due
 from notifications.models import DeliveryStatus, Reason
 from orgs import operator_log
 from orgs.models import Invite, Membership, OperatorEvent, Organization
@@ -188,7 +188,7 @@ def test_checks_resume_at_the_next_tick(acme, alice):
 
     confirmed(org)
 
-    assert [pk for pk, _ in claim_due_monitors()] == [monitor.pk]
+    assert [slot.monitor_id for slot in claim_due().slots] == [monitor.pk]
 
 
 def test_nothing_still_waiting_is_sent_and_a_live_send_is_left_to_finish(acme, alice):

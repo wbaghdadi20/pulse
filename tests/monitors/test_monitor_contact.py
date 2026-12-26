@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from core.logs import ContextFilter
-from monitors import incident_rules, services
+from monitors import claims, incident_rules
 from monitors.models import Alert, Check, CheckHour, Incident, Monitor
 from orgs.models import Membership
 from teams.models import Team, TeamRole
@@ -342,7 +342,7 @@ def test_a_change_of_contact_keeps_every_check_hour_incident_and_alert_and_the_t
 def test_a_monitor_without_a_contact_is_still_checked(erp_login, erin):
     put(erin, erp_login, {"contact_id": None})
 
-    assert services.claim_due_monitors() == [(erp_login.pk, erp_login.interval_s)]
+    assert [slot.monitor_id for slot in claims.claim_due().slots] == [erp_login.pk]
 
 
 # --- stepping down and clearing ---------------------------------------------------

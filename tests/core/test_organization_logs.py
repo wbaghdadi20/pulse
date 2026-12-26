@@ -8,7 +8,7 @@ import logging
 import pytest
 
 from core import logs
-from monitors import alerting, services, tasks
+from monitors import alerting, claims, tasks
 from monitors.models import Alert, Incident
 from notifications import tasks as delivery_tasks
 from notifications.models import Delivery
@@ -170,7 +170,7 @@ def test_each_pass_of_the_tick_carries_its_organizations_slug(
 ):
     with acme:
         create_monitor(name="a")
-    real = services.claim_due_monitors
+    real = claims.claim_due
 
     def claim():
         log.info("claiming")
@@ -178,7 +178,7 @@ def test_each_pass_of_the_tick_carries_its_organizations_slug(
             raise RuntimeError("globex's claim broke")
         return real()
 
-    monkeypatch.setattr(services, "claim_due_monitors", claim)
+    monkeypatch.setattr(claims, "claim_due", claim)
 
     as_the_worker(tasks.enqueue_due_checks, "public")
 

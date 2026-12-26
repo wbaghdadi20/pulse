@@ -4,7 +4,7 @@ the services keep it valid (docs/adr/0026)."""
 import pytest
 
 from accounts.models import User
-from monitors import services
+from monitors import claims, services
 from monitors.models import Monitor
 from orgs.errors import KeyNotAllowed, NotAnActiveMember, RoleNotAllowed
 from orgs.members import require_active_member
@@ -209,7 +209,7 @@ def test_a_deleted_account_stays_the_contact_and_its_monitors_are_checked(
     membership.refresh_from_db()
     assert membership.user_id is None
     assert Monitor.objects.get(pk=monitor.pk).contact_id == membership.pk
-    assert services.claim_due_monitors() == [(monitor.pk, monitor.interval_s)]
+    assert [slot.monitor_id for slot in claims.claim_due().slots] == [monitor.pk]
 
 
 def test_setting_the_contact_is_a_leads_of_the_monitors_team(alice, acme):

@@ -19,6 +19,7 @@ from celery.worker.request import Request
 from django.utils import timezone
 
 from config.celery import app
+from core.db import database_clock
 from monitors import tasks
 from monitors.models import CheckOutcome, Monitor
 from tests.conftest import as_the_worker, schema_of
@@ -100,13 +101,22 @@ def test_a_healthy_check_held_up_before_it_began_leaves_its_line(
     assert float(line[1]) >= 1.1
 
 
+def due_after(monitor: Monitor, left: timedelta) -> None:
+    """The check it starts now is an interval late, less `left`: the next one is due
+    in `left`."""
+    interval = timedelta(seconds=monitor.interval_s)
+    Monitor.objects.filter(pk=monitor.pk).update(
+        next_check_at=database_clock() + left - interval
+    )
+
+
 def test_a_healthy_check_done_after_the_next_was_due_leaves_its_line(
     monitor, fake_check, written
 ):
-    """It waited in the queue behind others for almost a whole interval."""
-    due = timezone.now() - timedelta(milliseconds=1)
+    """It waited behind others for a whole interval."""
+    due_after(monitor, -timedelta(milliseconds=1))
 
-    as_the_worker(tasks.run_check, schema_of("acme"), monitor.pk, expires=due)
+    check(monitor)
 
     (message,) = written.messages()
     assert message.startswith(f"monitor {monitor.pk} outcome=up error=None in ")
@@ -116,9 +126,9 @@ def test_a_healthy_check_done_after_the_next_was_due_leaves_its_line(
 def test_a_healthy_check_done_before_the_next_is_due_writes_nothing(
     monitor, fake_check, written
 ):
-    due = timezone.now() + timedelta(seconds=30)
+    due_after(monitor, timedelta(seconds=30))
 
-    as_the_worker(tasks.run_check, schema_of("acme"), monitor.pk, expires=due)
+    check(monitor)
 
     assert written.lines() == []
 
@@ -176,14 +186,14 @@ def test_a_check_killed_at_its_time_limit_names_its_monitor_once(monitor, writte
     ]
 
 
-def test_a_check_that_waited_past_its_interval_names_its_monitor(monitor, written):
+def test_a_message_that_waited_too_long_names_its_monitor(monitor, written):
     expired = (timezone.now() - timedelta(seconds=1)).isoformat()
 
     received(tasks.run_check, monitor.pk, expires=expired)
 
     assert (
-        f"monitor {monitor.pk}: its check waited in the queue for a whole interval "
-        "and was not run"
+        f"monitor {monitor.pk}: the message for its check waited too long in the "
+        "queue and was dropped"
     ) in written.messages()
 
 

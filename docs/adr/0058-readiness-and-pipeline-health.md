@@ -93,7 +93,7 @@ so the cache needs no lock.
 
 | Option | Gives | Costs |
 |---|---|---|
-| **`PULSE_DEPENDENCY_TIMEOUT_S` per signal**, chosen: each statement gets what is left (`statement_timeout`, local to its transaction); organizations not reached in time are skipped and the signal fails "over budget" | a slow signal cannot fail another; the worst case is known: 2 s each for `scheduler` and `delivering`, 2 s for `checking`'s Redis read and 2 s more for its count of stale monitors once it fails, two Redis pings of 2 s: 12 s in all. Measured with Redis stopped: about 8 s, since a stopped container's name is slow to fail to resolve, as for `/ready` | a large installation could fail a signal by size alone (When to revisit) |
+| **`PULSE_DEPENDENCY_TIMEOUT_S` per signal**, chosen: each statement gets what is left (`statement_timeout`, local to its transaction); organizations not reached in time are skipped and the signal fails "over budget" | a slow signal cannot fail another; the worst case is known: 2 s each for `scheduler` and `delivering`, 2 s more for `scheduler`'s Redis read, only when monitors wait behind their own organization's checks, 2 s for `checking`'s Redis read and 2 s more for its count of stale monitors once it fails, two Redis pings of 2 s: 14 s in all. Measured with Redis stopped: about 8 s, since a stopped container's name is slow to fail to resolve, as for `/ready` | a large installation could fail a signal by size alone (When to revisit) |
 | One budget for every signal | a shorter worst case | one slow signal fails the others and hides which part broke |
 | A statement timeout only (the ticket's words) | simple | with N organizations the loop takes up to N times the timeout |
 
@@ -113,7 +113,8 @@ A test counts this process's locks in the other schemas during each visit: none.
 ### The thresholds
 
 The ticket fixes them as constants, and the README lists them: `scheduler` fails when a
-monitor is due since more than 60 s (the 10 s tick plus margin); `checking` when checks
+monitor is due since more than 60 s (the tick, 10 s then, 5 s now, plus margin), unless its
+organization's own checks used every slot it has and ticks still come ([ADR 0069](0069-fairness-between-organizations.md)); `checking` when checks
 were queued more than 120 s ago and none has finished since (a check's 75 s hard limit
 plus margin); `redis` when the broker's or the cache's Redis does not
 answer a PING within `PULSE_DEPENDENCY_TIMEOUT_S`; `delivering` when work is overdue
@@ -214,7 +215,7 @@ its answer. A signal reads only what Pulse's own processes write:
 
 | Signal | Reads | Written by |
 |---|---|---|
-| `scheduler` | each monitor's `next_check_at` and `deleted_at` | the tick, and the services, which never put `next_check_at` in the past (below) |
+| `scheduler` | each monitor's `next_check_at`, `check_held_until` and `deleted_at`; when the last tick ended (a Redis key) | the tick, the checks, and the services, which never put `next_check_at` in the past (below) |
 | `checking` | two Redis keys | the tick and the worker (below) |
 | `redis` | a PING to each Redis | nobody |
 | `delivering` | each organization's due deliveries (leases expired: email and Slack only), and the last 15 minutes of attempts, of which only the causes no organization produces (above) | `notifications.deliveries` and its strategies, from the SMTP step `core.mail` reports |
@@ -231,7 +232,8 @@ restoring a monitor make it due now; deleting it, never; claiming moves it forwa
 
 An organization can still load the pipeline. Enough monitors make a tick long, so
 monitors stay due for more than 60 s and `scheduler` fails, as for any other cause.
-Slow targets are different: they can fill every worker process, but each of their
+Slow targets are different: those of a few organizations can fill every worker process
+(2 each while others are active, [ADR 0069](0069-fairness-between-organizations.md)), but each of their
 checks still ends (killed at 75 s), so `checking` stays `ok` while other
 organizations' checks wait or expire unrun (Known limits; SECURITY.md, accepted
 risks).
@@ -249,7 +251,8 @@ schema, each kept a day: `pipeline:checks:waiting`, set by the tick when it queu
 checks and none has ended since (the first time kept, a later tick only keeps it
 alive), and `pipeline:checks:finished`, set when a `run_check` ends, which deletes the
 first. Both hold Redis's own clock, read in the script that writes them, so no two
-hosts' clocks are compared. A task's end is Celery's `task_postrun` (a result or an
+hosts' clocks are compared. A third, `pipeline:checks:ticked`, set when a tick ends, is
+`scheduler`'s ([ADR 0069](0069-fairness-between-organizations.md)). A task's end is Celery's `task_postrun` (a result or an
 exception) or `task_failure`, which Celery 5.7 also sends from the worker's main
 process when it kills a task at its hard limit (`celery/worker/request.py`,
 `on_timeout`); tests run that path. `checking` fails when the first key is older than

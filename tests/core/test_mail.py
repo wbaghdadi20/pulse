@@ -7,12 +7,14 @@ import pytest
 from django.core import mail as django_mail
 from django.core.mail import mailers
 from django.core.mail.backends.locmem import EmailBackend as InMemory
-from django.db import transaction
+from django.db import IntegrityError, connection, transaction
 
+from accounts import tasks as account_tasks
 from core import mail
 from core.mail import MailOff
 from core.models import OutgoingMail
 from core.views import HealthView
+from orgs import tasks as org_tasks
 
 TO = "bob@globex.test"
 
@@ -342,3 +344,44 @@ def test_a_mail_limit_shorter_than_the_schedule_keeps_the_schedule():
     delay = mail.retry_delay(1, SCHEDULE, retry_after=timedelta(seconds=1))
 
     assert delay is not None and 60 <= delay <= 66
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("task", "work", "args"),
+    [
+        (org_tasks.send_invite_mail, "orgs.invite_mail.attempt", (1, 1)),
+        (account_tasks.send_password_reset, "accounts.password_reset.send_link", (1,)),
+        (
+            account_tasks.send_password_notice,
+            "accounts.password_reset.send_notice",
+            (1,),
+        ),
+        (account_tasks.send_mfa_notice, "accounts.mfa_notices.send", (1,)),
+    ],
+)
+def test_a_mail_whose_statement_timed_out_is_tried_again(monkeypatch, task, work, args):
+    tried: list[int] = []
+
+    def stuck_once(*args: int) -> None:
+        tried.append(args[-1])
+        if len(tried) == 1:
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = '10ms'")
+                cursor.execute("SELECT pg_sleep(1)")
+
+    monkeypatch.setattr(work, stuck_once)
+
+    assert task.apply(args=args).successful()
+    assert tried == [0, 1]
+
+
+def test_a_mail_whose_statement_failed_otherwise_is_not(monkeypatch):
+    def broken(*args: int) -> None:
+        raise IntegrityError
+
+    monkeypatch.setattr("accounts.mfa_notices.send", broken)
+
+    result = account_tasks.send_mfa_notice.apply(args=(1,))
+
+    assert isinstance(result.result, IntegrityError)

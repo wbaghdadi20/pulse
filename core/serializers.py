@@ -58,6 +58,15 @@ class PipelineSignalsSerializer(serializers.Serializer[Any]):
         }
 
 
+class HeldBackSerializer(serializers.Serializer[Any]):
+    """Due checks that have waited more than 10 s behind their own organization's, at
+    the last tick."""
+
+    organizations = serializers.IntegerField(help_text="How many have such checks.")
+    checks = serializers.IntegerField(help_text="How many such checks, in all of them.")
+    longest_wait_s = serializers.IntegerField()
+
+
 class PipelineSerializer(serializers.Serializer[Any]):
     """Whether Pulse is doing its work."""
 
@@ -68,6 +77,12 @@ class PipelineSerializer(serializers.Serializer[Any]):
 
 
 class PipelineSignalsAnswerSerializer(PipelineSerializer):
-    """The same, and which signal failed: for the metrics token's holder only."""
+    """The same, which signal failed and what is held back: for the metrics token's
+    holder only."""
 
     signals = PipelineSignalsSerializer()
+    held_back = HeldBackSerializer(
+        allow_null=True,
+        help_text="Never makes the answer `degraded`: an organization's own share of "
+        "the worker is in use. `null` when the scheduler has not said so for 15 s.",
+    )

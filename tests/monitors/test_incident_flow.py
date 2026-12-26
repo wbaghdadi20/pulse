@@ -411,17 +411,18 @@ def test_a_check_in_a_window_reads_the_open_incident_and_nothing_more(
     fake_check(ok=False)
 
     # the database clock before the probe, the window read again with its open
-    # incident, the check, last_checked_at
-    with django_assert_num_queries(4):
+    # incident, the check, last_checked_at, and the transaction around the last three
+    with django_assert_num_queries(6):
         services.check_monitor(monitor)
 
 
-def test_a_check_outside_a_window_takes_as_many_queries_as_before(
+def test_a_check_outside_a_window_reads_the_latest_checks_and_nothing_more(
     monitor, fake_check, django_assert_num_queries
 ):
     fake_check(ok=True)
 
     # the database clock before the probe, the window read again with its open
-    # incident, the check, last_checked_at, the window's checks
-    with django_assert_num_queries(5):
+    # incident, the check, last_checked_at, the window's checks, and the transaction
+    # around the last four
+    with django_assert_num_queries(7):
         services.check_monitor(monitor)

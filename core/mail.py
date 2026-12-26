@@ -17,29 +17,38 @@ import smtplib
 import ssl
 import unicodedata
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
 
+from celery import Task
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.mail import EmailMessage, mailers, make_msgid
 from django.core.mail.backends.smtp import EmailBackend
 from django.core.validators import validate_email
-from django.db import InternalError, OperationalError, connection, transaction
+from django.db import (
+    DatabaseError,
+    InternalError,
+    OperationalError,
+    connection,
+    transaction,
+)
 from django.db.models import QuerySet
 from django.utils import timezone
 
 from core.db import (
     again_if_lost,
     database_clock,
-    delete_at_once,
+    delete_in_parts,
     idled_too_long,
     lock_not_granted,
     time_out_idling,
     time_out_lock_waits,
+    timed_out,
 )
 from core.middleware import serving_request
 from core.models import MailKind, MailResult, OutgoingMail
@@ -78,6 +87,8 @@ LOCK_WAIT_MS = 2000
 # How long a worker that stopped (frozen, cut off) keeps the lock. Shorter than a
 # delivery's first retry, which so finds it free (docs/adr/0045).
 LOCK_IDLE_MS = 5000
+# After a statement timed out: as the first retry of every mail's schedule.
+STUCK_RETRY_S = 30
 OUTGOING_MAIL_KEPT = timedelta(days=30)
 MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
@@ -403,7 +414,7 @@ def record(row: OutgoingMail, result: MailResult, code: int | None) -> None:
 
 def delete_old(now: datetime | None = None) -> int:
     now = now or timezone.now()
-    deleted = delete_at_once(
+    deleted = delete_in_parts(
         OutgoingMail.objects.filter(created_at__lt=now - OUTGOING_MAIL_KEPT)
     )
     log.info("deleted %d outgoing mail records", deleted)
@@ -453,6 +464,19 @@ def retry_delay(
     if retry_after is not None:
         delay = max(delay, retry_after.total_seconds())
     return delay
+
+
+@contextmanager
+def again_if_stuck(task: Task[Any, Any]) -> Iterator[None]:
+    """A statement of a mail's task that ran into the worker's timeout, behind a lock,
+    is a reason to try again, as a relay that does not answer is. The message goes
+    twice if the task's own statement after it is the one: at least once, as send()."""
+    try:
+        yield
+    except DatabaseError as exc:
+        if not timed_out(exc):
+            raise
+        raise task.retry(exc=exc, countdown=STUCK_RETRY_S) from exc
 
 
 def mail_on() -> bool:

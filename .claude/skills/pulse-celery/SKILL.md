@@ -2,7 +2,7 @@
 name: pulse-celery
 description: How Pulse writes background work - a task that runs in the schema it was queued from, ids not objects, queueing after commit, at-least-once effects made idempotent, retries with backoff, hard time limits and the grace period they need, beat entries run per organization, and Redis keys, locks and caches that carry the schema. Use when adding or changing a Celery task, a beat entry, a retry, a cache entry, a Redis lock or key ("add a task", "periodic job", "queue after commit", "retry", "Redis lock", "cache key"). Not for row locks, select_for_update or deadlocks (pulse-data), the schema model itself (pulse-tenancy) or test fixtures (pulse-testing).
 metadata:
-  sources: [config/celery.py, orgs/worker.py, monitors/tasks.py, monitors/locks.py, monitors/alerting.py, monitors/clients.py, compose.yaml, tests/test_project_files.py, tests/orgs/test_task_schemas.py, docs/adr/0005-scheduling.md, docs/adr/0058-readiness-and-pipeline-health.md, docs/adr/0006-alert-delivery.md, docs/adr/0008-one-check-per-interval.md, docs/adr/0021-early-ack-and-grace-period.md, apikeys/tasks.py, core/tasks.py, core/mail.py]
+  sources: [config/celery.py, orgs/worker.py, monitors/tasks.py, monitors/locks.py, monitors/claims.py, monitors/shares.py, monitors/alerting.py, monitors/clients.py, compose.yaml, tests/test_project_files.py, tests/orgs/test_task_schemas.py, docs/adr/0005-scheduling.md, docs/adr/0058-readiness-and-pipeline-health.md, docs/adr/0006-alert-delivery.md, docs/adr/0008-one-check-per-interval.md, docs/adr/0069-fairness-between-organizations.md, docs/adr/0021-early-ack-and-grace-period.md, apikeys/tasks.py, core/tasks.py, core/mail.py]
 ---
 
 # Tasks and Redis in Pulse
@@ -33,7 +33,8 @@ and no retry (ADR 0061); one whose schema the purge drops while it runs stops at
    with `notifications.deliveries.attempt_time_limit_s` at its largest (a mail's). The one exception: `orgs.tasks.purge_deleted`
    (an hour) keeps the worker's grace, because a stop that kills it rolls back the object in progress and the next
    night carries on (ADR 0059).
-5. **`expires`** when a later message replaces this one (`run_check` with `expires=interval_s`, beat's tick 10 s).
+5. **`expires`** when a later message replaces this one (beat's tick 5 s), or when it would be useless by then
+   (`run_check`, 10 minutes: its monitor stays due and is queued again).
 6. **Retries** only when the receiver fails; a monitored site being down is never a task failure. Something to tell
    an organization's destinations is a notification (`notifications.services.notify` in the producer's
    transaction, as `monitors.alerting.queue_alert` does), never a task of its own: the delivery machine claims each
@@ -91,6 +92,24 @@ carries the new one, so a copy of the message makes no second token and the mail
 limits are the only bound on a whole attempt: smtplib's timeout is per read, and a relay can trickle reply lines
 without end (ADR 0045, D8). `SoftTimeLimitExceeded` is a reason to retry, as in `accounts.mailing.attempt`.
 
+## Checks
+
+`monitors/claims.py` (ADR 0069): an organization has `shares.allowed()` slots (`monitors/shares.py`: the setting's cap, or
+every process when the tick noted it is alone). The claim holds one per
+monitor (`check_held_until`), `run_check` starts only while its monitor is due and held, and the end of a check frees
+the slot and claims the next due monitor. The header `lent_until` marks a slot
+beyond the share: `run_check` asks `shares.lending()` before it starts and otherwise gives the slot back. The header `holds_a_slot` tells a message of this claim from one the previous
+release queued. Anything else that runs checks from a queue takes a slot the same way. A slot that ran out was never
+freed, so its monitor is due again whatever `next_check_at` says; a check that raised `OperationalError` or
+`InterfaceError` is made again at the same time, its slot passed on. The next message is queued after the monitor's Redis
+lock is released: it may be for the same monitor.
+
+Statements of Celery's processes end after 10 s (`config/celery.py`, `STATEMENT_TIMEOUT_S`). A task whose statements
+need longer wraps them in `core.db.statements_timed_out` with its own bound, as the roll-up and the purge do; a delete
+of rows without a bound uses `core.db.delete_in_parts`. A timeout can stop a task between any two statements: what must
+agree goes in one transaction (a result and its incident decision, `services.check_monitor`), and a task that sends mail
+wraps its work in `core.mail.again_if_stuck`.
+
 ## Redis
 
 - One server: Celery's queue in db 0 (`CELERY_BROKER_URL`); caches, locks and rate limits in db 1
@@ -105,7 +124,9 @@ without end (ADR 0045, D8). `SoftTimeLimitExceeded` is a reason to retry, as in 
   purpose, kept a day (`KEPT_S`), written by Lua scripts that read Redis's `TIME`, through `bounded_redis_client()`
 (timeouts: its writer may be the worker's main process). The tick sets the first before it publishes; the
   `task_postrun` and `task_failure` receivers for `run_check` (`monitors/tasks.py` `a_check_ended`) set the second and
-  delete the first. `/ready/pipeline`'s `checking` reads them (ADR 0058).
+  delete the first. `/ready/pipeline`'s `checking` reads them (ADR 0058). Schema-free too: `pipeline:checks:ticked`,
+  when a tick last ended (`scheduler` reads it), and `pipeline:checks:alone` and
+  `pipeline:checks:held_back`, which the tick writes for 15 s (`monitors/shares.py`, ADR 0069).
 - A task that runs for every monitor writes nothing when all is well: its name in `core.logs.SPEAK_FOR_THEMSELVES`
   drops Celery's `received` and `succeeded`, so the task logs, with the object's id, whatever is not routine, and a
   `task_failure` receiver names it when it is killed (`run_check`, ADR 0017).
@@ -120,5 +141,5 @@ without end (ADR 0045, D8). `SoftTimeLimitExceeded` is a reason to retry, as in 
 
 ARCHITECTURE.md "Known limits": a lost `send_delivery` message, or a task that died after its claim, is queued
 again by `notifications.tasks.sweep_deliveries` (every minute, ADR 0062) about 3 minutes late, and not while the
-`deliveries` queue is more than a minute deep; a crash between claim and queue loses that slot's check. From the code: "check now" (`services.check_monitor_now`) runs in
+`deliveries` queue is more than a minute deep; a crash after the claim, or during the check, delays it until its slot ends (90 s). From the code: "check now" (`services.check_monitor_now`) runs in
 the request without the Redis lock, so it can overlap a scheduled check of the same monitor; it records nothing.

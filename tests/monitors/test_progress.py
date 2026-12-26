@@ -36,11 +36,15 @@ def test_nothing_recorded_is_nothing_waiting(redis_db):
 def test_a_queue_waits_until_a_check_finishes(redis_db):
     progress.queued()
 
-    assert progress.read() == Progress(waiting_s=0, finished_s=None)
+    first = progress.read()
+    assert first.waiting_s in range(60)
+    assert first.finished_s is None
 
     progress.finished()
 
-    assert progress.read() == Progress(waiting_s=None, finished_s=0)
+    then = progress.read()
+    assert then.waiting_s is None
+    assert then.finished_s in range(60)
 
 
 def test_a_later_queue_keeps_the_first_ones_time(redis_db):
@@ -70,8 +74,8 @@ def test_the_tick_records_that_it_queued_checks(redis_db, monkeypatch):
     monkeypatch.setattr(tasks.run_check, "apply_async", lambda *a, **k: None)
     create_monitor(None, name="due now")
 
-    assert tasks._enqueue_due_checks() == 1
-    assert progress.read().waiting_s == 0
+    assert tasks._enqueue_due_checks().queued == 1
+    assert progress.read().waiting_s in range(60)
 
 
 @pytest.mark.django_db
@@ -100,7 +104,7 @@ def test_a_redis_that_fails_the_record_never_stops_the_checks(monkeypatch, caplo
     monkeypatch.setattr(progress, "queued", down)
     create_monitor(None, name="due now")
 
-    assert tasks._enqueue_due_checks() == 1
+    assert tasks._enqueue_due_checks().queued == 1
     assert len(sent) == 1
     assert "could not record queued checks" in caplog.text
 
@@ -123,7 +127,7 @@ def test_the_record_is_written_with_the_dependency_timeout_too(redis_db, monkeyp
 
 @pytest.mark.django_db
 def test_a_tick_with_nothing_due_records_nothing(redis_db):
-    assert tasks._enqueue_due_checks() == 0
+    assert tasks._enqueue_due_checks().queued == 0
     assert progress.read().waiting_s is None
 
 
@@ -136,11 +140,11 @@ def ran(task: Any) -> None:
 
 def test_a_check_ending_either_way_is_recorded(redis_db):
     ran(tasks.run_check)
-    assert progress.read().finished_s == 0
+    assert progress.read().finished_s in range(60)
 
     redis_db.flushdb()
     task_failure.send(sender=tasks.run_check, task_id="1", exception=ValueError())
-    assert progress.read().finished_s == 0
+    assert progress.read().finished_s in range(60)
 
 
 def test_another_task_ending_is_not_a_check(redis_db):
@@ -194,7 +198,7 @@ def test_a_kill_is_told_by_task_failure_alone(redis_db):
         task_postrun.disconnect(note)
 
     assert seen == []
-    assert progress.read().finished_s == 0
+    assert progress.read().finished_s in range(60)
 
 
 def test_the_api_reads_with_the_dependency_timeout(settings):

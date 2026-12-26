@@ -8,7 +8,9 @@ import pytest
 from django.utils import timezone
 
 from accounts.models import User
+from core.db import database_clock
 from monitors import alerting, incident_rules, services, status_page, tasks
+from monitors.claims import Slot
 from monitors.incidents import Action
 from monitors.models import Alert, Check, CheckOutcome, Incident, Monitor
 from monitors.thresholds import Threshold, ThresholdSource, degraded_latency
@@ -382,15 +384,16 @@ def test_its_alert_carries_the_kind(acme, erp_login, fake_check):
     assert body["cause"] == "3 checks in a row slower than 800 ms (team default)"
 
 
-def test_a_check_with_a_threshold_takes_as_many_queries_as_before(
+def test_a_check_with_a_threshold_takes_no_more_queries_than_one_without(
     erp_login, fake_check, django_assert_num_queries
 ):
     fake_check(**SLOW)
     loaded = Monitor.objects.select_related("team").get(pk=erp_login.pk)
 
     # the database clock before the probe, the window read again with the open
-    # incidents of both kinds, the check, last_checked_at, the window's checks
-    with django_assert_num_queries(5):
+    # incidents of both kinds, the check, last_checked_at, the window's checks, and the
+    # transaction around the last four
+    with django_assert_num_queries(7):
         services.check_monitor(loaded)
 
 
@@ -398,10 +401,11 @@ def test_the_scheduled_check_loads_the_monitor_with_its_team(
     erp_login, fake_check, django_assert_num_queries
 ):
     fake_check(**SLOW)
+    slot = Slot(erp_login.pk, database_clock())
 
-    # the monitor with its team, then the five of a check (above)
-    with django_assert_num_queries(6):
-        tasks._check(erp_login.pk)
+    # the monitor with its team, then the seven of a check (above)
+    with django_assert_num_queries(8):
+        tasks._check(erp_login.pk, slot)
 
     assert outcomes(erp_login) == ["degraded"]
 

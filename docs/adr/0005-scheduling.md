@@ -1,6 +1,7 @@
 # 5. Celery with Redis, one beat tick that queues what is due
 
-- Status: accepted, due-detection superseded in D7, amended 2026-11-20 (Tenancy, "Organizations and their schemas") and 2026-12-15 (the tick on its own queue, ADR 0058)
+- Status: accepted, due-detection superseded in D7, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-15 (the tick on its own queue, ADR 0058)
+  and 2026-12-26 (a tick every 5 s, not 10: [ADR 0069](0069-fairness-between-organizations.md))
 - Date: 2026-11-10 (D6)
 
 ## Context
@@ -35,6 +36,9 @@ changes it with no redeploy. Tasks take ids and load the row fresh.
 > Replaced on 2026-11-11 by [ADR 0008](0008-one-check-per-interval.md): what is due is
 > `next_check_at`, claimed in one transaction before anything is queued, so neither the
 > 10 to 20 s nor the duplicate checks below remain.
+
+> Replaced on 2026-12-26 by [ADR 0069](0069-fairness-between-organizations.md): the tick comes every 5 s, and
+> queues as many of an organization's due monitors as its share allows, not all of them.
 
 ## Consequences
 

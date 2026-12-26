@@ -503,12 +503,16 @@ def test_every_production_service_but_postgres_has_a_memory_limit():
 
 
 def test_a_release_pins_the_workers_concurrency_and_changes_nothing_else():
-    """Celery's default is the host's CPU count, which a memory limit would not follow."""
+    """The default is the settings': the code divides the processes the worker runs."""
     command = overlay()["worker"]["command"]
     base = compose_service("worker")["command"]
 
     assert re.fullmatch(
-        re.escape(base) + r" --concurrency \$\{PULSE_WORKER_CONCURRENCY:-\d+\}", command
+        re.escape(base) + r" --concurrency \$\{PULSE_WORKER_CONCURRENCY:-4\}", command
+    )
+    assert (
+        'env_int("PULSE_WORKER_CONCURRENCY", default=4)'
+        in (ROOT / "config/settings.py").read_text()
     )
 
 
@@ -571,7 +575,6 @@ PRODUCTION_ONLY = {
     "PULSE_BEAT_MEMORY",
     "PULSE_REDIS_MEMORY",
     "PULSE_BACKUP_MEMORY",
-    "PULSE_WORKER_CONCURRENCY",
 }
 
 

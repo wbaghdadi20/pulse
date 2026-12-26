@@ -50,6 +50,8 @@ MIN_METRICS_TOKEN_LENGTH = 32
 # Each API process holds a Postgres connection while it answers: half of Postgres'
 # default of 100, the rest for the workers and a second api container.
 MAX_WEB_CONCURRENCY = 50
+# As for the API: each worker process holds a Postgres connection during its task.
+MAX_WORKER_CONCURRENCY = 50
 # 100 requests a second from one client is no longer a limit.
 MAX_RATE_LIMIT_PER_MINUTE = 6000
 # One password guess a second: above that the limit has stopped slowing guessing down.
@@ -222,6 +224,22 @@ def check_bounded_settings(
         id="pulse.E046",
         hint="Set it in .env. The API's processes; each needs about 200 MiB of "
         "PULSE_API_MEMORY.",
+    )
+    errors += _in_range(
+        "PULSE_WORKER_CONCURRENCY",
+        1,
+        MAX_WORKER_CONCURRENCY,
+        id="pulse.E047",
+        hint="Set it in .env. The worker's processes; each needs about 75 MiB of "
+        "PULSE_WORKER_MEMORY.",
+    )
+    errors += _in_range(
+        "PULSE_CHECKS_PER_ORGANIZATION",
+        1,
+        MAX_WORKER_CONCURRENCY,
+        id="pulse.E048",
+        hint="Set it in .env. The checks one organization runs at once while others "
+        "are active; more than half of PULSE_WORKER_CONCURRENCY counts as half.",
     )
     errors += _in_range(
         "PULSE_NUM_PROXIES",

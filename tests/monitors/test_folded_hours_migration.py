@@ -52,12 +52,17 @@ def migrate() -> None:
     call_command("migrate_all", "--no-input", verbosity=0)
 
 
-def monitor_with_a_history(org: Organization) -> int:
-    """Created a month before the history began; its interval changed on the 2nd, it
-    was deleted on the 3rd and restored on the 4th. The old trigger wrote the last."""
+def old_monitor(org: Organization) -> int:
+    """Made while the schema still has every column of this code's model."""
     with org:
         monitor = create_monitor(None, interval_s=10)
         Monitor.objects.filter(pk=monitor.pk).update(created_at=CREATED)
+    return int(monitor.pk)
+
+
+def write_its_history(org: Organization, monitor_id: int) -> None:
+    """Created a month before the history began; its interval changed on the 2nd, it
+    was deleted on the 3rd and restored on the 4th. The old trigger wrote the last."""
     query(org.schema_name, "DELETE FROM {}.monitor_interval_periods")
     for interval_s, since, until in (
         (10, HISTORY, HISTORY + DAY),
@@ -68,7 +73,7 @@ def monitor_with_a_history(org: Organization) -> int:
             org.schema_name,
             "INSERT INTO {}.monitor_interval_periods"
             " (monitor_id, interval_s, since, until) VALUES (%s, %s, %s, %s)",
-            monitor.pk,
+            monitor_id,
             interval_s,
             since,
             until,
@@ -76,9 +81,8 @@ def monitor_with_a_history(org: Organization) -> int:
     query(
         org.schema_name,
         "UPDATE {}.monitors SET interval_s = 60 WHERE id = %s",
-        monitor.pk,
+        monitor_id,
     )
-    return int(monitor.pk)
 
 
 def counting(org: Organization) -> list[tuple[int, datetime]]:
@@ -94,11 +98,13 @@ def counting(org: Organization) -> list[tuple[int, datetime]]:
 
 def test_it_applies_undoes_and_applies_again(acme, globex):
     every = [TEMPLATE_SCHEMA, acme.schema_name, globex.schema_name]
+    monitors = {org.slug: old_monitor(org) for org in (acme, globex)}
     for schema in every:
         assert added(schema) == (True, "NO")
         migrate_back(schema)
         assert added(schema) == (False, None)
-    monitors = {org.slug: monitor_with_a_history(org) for org in (acme, globex)}
+    for org in (acme, globex):
+        write_its_history(org, monitors[org.slug])
     # Five seconds after its creation, at the 10 s of then; ten after its restore.
     created, restored = CREATED + timedelta(seconds=5), HISTORY + 3 * DAY
     restored += timedelta(seconds=10)

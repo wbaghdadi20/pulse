@@ -4,6 +4,7 @@ clock, with any number of workers sending at once."""
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 from typing import Any
 
@@ -12,7 +13,7 @@ from django.core import mail as django_mail
 from django.db import connection, transaction
 
 from core import mail
-from core.db import database_clock
+from core.db import database_clock, statements_timed_out
 from core.mail import MailRateLimited, MailUnavailable
 from core.models import OutgoingMail
 from orgs import template
@@ -376,3 +377,54 @@ def wait_for_the_mail_lock(*, waiting: int) -> None:
                 return
         time.sleep(0.01)
     raise AssertionError("nothing waited")
+
+
+@contextmanager
+def outgoing_mail_locked(org: Organization) -> Iterator[None]:
+    """Another connection holds the table: nobody writes a row."""
+    taken, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute("LOCK TABLE outgoing_mail IN SHARE MODE")
+            taken.set()
+            done.wait(10)
+
+    other = Worker(org, hold)
+    other.start()
+    try:
+        assert taken.wait(5)
+        yield
+    finally:
+        done.set()
+        other.result()
+
+
+def test_a_message_the_relay_took_is_sent_though_its_result_cannot_be_recorded(
+    mail_on, mail_rows, monkeypatch
+):
+    relay = mail.deliver
+    with ExitStack() as locks:
+
+        def deliver(*args: Any, **kwargs: Any) -> mail.SentMail:
+            locks.enter_context(outgoing_mail_locked(mail_rows))
+            return relay(*args, **kwargs)
+
+        monkeypatch.setattr(mail, "deliver", deliver)
+        with statements_timed_out(connection, 200):
+            sent = send(mail_rows)
+
+    assert isinstance(sent, mail.SentMail)
+    assert len(django_mail.outbox) == 1
+    assert results() == [Result.SENDING]
+
+
+def test_a_reservation_stuck_behind_a_lock_is_the_relay_unavailable(mail_on, mail_rows):
+    with (
+        outgoing_mail_locked(mail_rows),
+        statements_timed_out(connection, 200),
+        pytest.raises(MailUnavailable),
+    ):
+        send(mail_rows)
+
+    assert django_mail.outbox == []

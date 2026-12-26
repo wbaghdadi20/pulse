@@ -15,9 +15,8 @@ from typing import Any, Literal, TypedDict
 
 from django.conf import settings
 from django.contrib.postgres.expressions import ArraySubquery
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, transaction
 from django.db.models import (
-    Case,
     DateTimeField,
     ExpressionWrapper,
     F,
@@ -27,10 +26,8 @@ from django.db.models import (
     QuerySet,
     Subquery,
     Value,
-    When,
 )
 from django.db.models.functions import Coalesce, Greatest, JSONObject, Least
-from django.db.models.lookups import GreaterThan
 from django.utils import timezone
 
 from audit import recording as audit
@@ -80,9 +77,6 @@ from .state import state_of
 from .thresholds import Threshold
 from .verdict import Observation, Verdict
 
-# How long a claim waits for a lock on the monitors table before its organization's
-# tick gives up; the next tick tries again.
-CLAIM_LOCK_TIMEOUT_MS = 1000
 # ?team=none: the monitors in no team, the organization's own.
 NO_TEAM = "none"
 # ?contact=none: the monitors nobody is the contact of.
@@ -681,46 +675,6 @@ def _read_again_locked(monitor: Monitor) -> dict[str, Any]:
     return current
 
 
-def claim_due_monitors(now: datetime | None = None) -> list[tuple[int, int]]:
-    """(id, interval_s) of every monitor that is due, each claimed for this worker.
-
-    Claiming moves next_check_at to the monitor's next slot in the same transaction
-    that found it due, so it is handed out once per interval however many workers
-    ask. Rows another worker is claiming right now are skipped, not waited for.
-    """
-    now = now or timezone.now()
-    interval = F("interval_s") * timedelta(seconds=1)
-    following_slot = ExpressionWrapper(
-        F("next_check_at") + interval, output_field=DateTimeField()
-    )
-    one_interval_from_now = ExpressionWrapper(
-        Value(now) + interval, output_field=DateTimeField()
-    )
-    with transaction.atomic():
-        with connection.cursor() as cursor:
-            # SKIP LOCKED skips locked rows, not a locked table: a migration's LOCK
-            # TABLE would hold up the tick for every organization after this one.
-            cursor.execute(
-                "SELECT set_config('lock_timeout', %s, true)",
-                [f"{CLAIM_LOCK_TIMEOUT_MS}ms"],
-            )
-        due = list(
-            Monitor.objects.select_for_update(skip_locked=True)
-            .filter(next_check_at__lte=now)
-            .values_list("id", "interval_s")
-        )
-        Monitor.objects.filter(pk__in=[pk for pk, _ in due]).update(
-            # Slots stay on a fixed grid (previous slot + interval), so a 10 s monitor
-            # is due at every 10 s tick. Only when a whole slot was missed (workers
-            # were down) does the grid restart from now, instead of catching up.
-            next_check_at=Case(
-                When(GreaterThan(following_slot, Value(now)), then=following_slot),
-                default=one_interval_from_now,
-            )
-        )
-    return due
-
-
 def check_monitor(monitor: Monitor) -> CheckResult:
     """Check once, judge and record the result, then let the incident rules react."""
     threshold = thresholds.degraded_latency(monitor)
@@ -741,23 +695,26 @@ def check_monitor(monitor: Monitor) -> CheckResult:
             # This one counts, whatever it says: a real failure fails twice.
             checked_at = database_clock()
             observation, found = _probe_and_judge(monitor, threshold)
-    # Before the check is saved: in a window, the open outage decides its mark.
-    standing = incident_rules.reread_window(monitor)
-    if standing is None:
-        raise MonitorNotFound(monitor.pk)
-    Check.objects.create(
-        monitor=monitor,
-        checked_at=checked_at,
-        outcome=found.outcome,
-        status_code=observation.status_code,
-        latency_ms=observation.latency_ms,
-        error_type=found.error_type,
-        during_maintenance=verdict.during_maintenance(
-            monitor, checked_at, standing.open_now.get(Incident.Kind.AVAILABILITY)
-        ),
-    )
-    _checked(monitor.pk, checked_at)
-    incident_rules.evaluate(monitor, standing, checked_at, threshold)
+    # Together or not at all: a failed result saved without its decision would be an
+    # outage without an alert.
+    with transaction.atomic():
+        _checked(monitor.pk, checked_at)
+        # Before the check is saved: in a window, the open outage decides its mark.
+        standing = incident_rules.reread_window(monitor)
+        if standing is None:
+            raise MonitorNotFound(monitor.pk)
+        Check.objects.create(
+            monitor=monitor,
+            checked_at=checked_at,
+            outcome=found.outcome,
+            status_code=observation.status_code,
+            latency_ms=observation.latency_ms,
+            error_type=found.error_type,
+            during_maintenance=verdict.during_maintenance(
+                monitor, checked_at, standing.open_now.get(Incident.Kind.AVAILABILITY)
+            ),
+        )
+        incident_rules.evaluate(monitor, standing, checked_at, threshold)
     return _result(observation, found)
 
 
@@ -805,7 +762,8 @@ def _result(observation: Observation, found: Verdict) -> CheckResult:
 
 
 def _checked(monitor_id: int, checked_at: datetime) -> None:
-    """last_checked_at never moves back, whichever result commits last."""
+    """last_checked_at never moves back, whichever result commits last. It locks the
+    monitor first, as every change of its incidents does."""
     # Postgres's GREATEST ignores NULL, so a first check sets it.
     Monitor.objects.filter(pk=monitor_id).update(
         last_checked_at=Greatest(F("last_checked_at"), Value(checked_at))

@@ -15,6 +15,7 @@ from accounts.models import User
 from apikeys.models import ApiKey
 from core.db import database_clock
 from monitors import folding, retention, uptime
+from monitors.claims import claim_due
 from monitors.models import (
     Check,
     FoldedHour,
@@ -22,7 +23,6 @@ from monitors.models import (
     Monitor,
     MonitorIntervalPeriod,
 )
-from monitors.services import claim_due_monitors
 from notifications.models import (
     AttemptOutcome,
     Delivery,
@@ -173,7 +173,7 @@ def test_checks_of_an_overdue_monitor_resume_at_the_next_tick(acme, alice):
 
     restore(alice)
 
-    assert [pk for pk, _ in claim_due_monitors()] == [monitor.pk]
+    assert [slot.monitor_id for slot in claim_due().slots] == [monitor.pk]
 
 
 @pytest.mark.parametrize("who", ["bob", "carol", "another_organizations_member"])

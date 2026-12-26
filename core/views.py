@@ -61,7 +61,8 @@ class ReadyView(PublicAPIView):
 
 class PipelineView(PublicAPIView):
     """Pulse doing its work: due checks claimed, results arriving, Redis answering
-    (docs/adr/0058). Only the metrics token's holder learns which part failed."""
+    (docs/adr/0058). Only the metrics token's holder learns which part failed,
+    and what waits behind its own organization's checks."""
 
     @openapi.ready_pipeline
     def get(self, request: Request) -> Response:
@@ -72,6 +73,7 @@ class PipelineView(PublicAPIView):
             body["signals"] = {
                 name: "ok" if ok else "failed" for name, ok in signals.items()
             }
+            body["held_back"] = pipeline.held_back()
         return Response(
             body,
             status=status.HTTP_200_OK

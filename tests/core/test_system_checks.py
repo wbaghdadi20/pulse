@@ -142,6 +142,18 @@ def test_out_of_range_api_processes_are_reported(settings, value):
     assert [e.id for e in pulse_errors()] == ["pulse.E046"]
 
 
+@pytest.mark.parametrize("value", [-1, 0, 51])
+def test_out_of_range_worker_processes_are_reported(settings, value):
+    settings.PULSE_WORKER_CONCURRENCY = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E047"]
+
+
+@pytest.mark.parametrize("value", [-1, 0, 51])
+def test_an_organization_s_checks_out_of_range_are_reported(settings, value):
+    settings.PULSE_CHECKS_PER_ORGANIZATION = value
+    assert [e.id for e in pulse_errors()] == ["pulse.E048"]
+
+
 @pytest.mark.parametrize("value", [-1, 63_072_001])
 def test_out_of_range_hsts_seconds_is_reported(settings, value):
     settings.PULSE_HSTS_SECONDS = value

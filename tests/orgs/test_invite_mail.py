@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from django.core import mail as django_mail
-from django.db import transaction
+from django.db import connection, transaction
 
 from accounts.models import User
 from audit.models import AuditEvent
@@ -486,3 +486,50 @@ def test_a_copy_while_the_mail_waits_for_its_retry_leaves_it_to_the_retry(
     assert invite_mail.attempt(invite_id, mail_round, 1) is None
     assert len(django_mail.outbox) == 1
     assert sign_up(token).status_code == 201
+
+
+# --- a statement stuck behind a lock -------------------------------------------------
+
+
+def stuck(*args: Any, **kwargs: Any) -> None:
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("SET LOCAL statement_timeout = '10ms'")
+        cursor.execute("SELECT pg_sleep(1)")
+
+
+def test_a_mail_stuck_before_its_round_moved_is_sent_by_the_retry(
+    alice, mail_on, monkeypatch, published
+):
+    invite = made(alice)
+    schema = invite.organization.schema_name
+    with monkeypatch.context() as locked:
+        locked.setattr("orgs.invite_mail.members.lock_organization", stuck)
+        as_the_worker(tasks.send_invite_mail, schema, invite.pk, 1)
+    (retry,) = published
+    assert django_mail.outbox == []
+
+    as_the_worker(tasks.send_invite_mail, schema, *retry.args)
+
+    assert len(django_mail.outbox) == 1
+    assert state(invite)[0] == "sent"
+
+
+@pytest.mark.parametrize(
+    ("statement", "last_round"),
+    [
+        ("core.mail.wait_for_a_slot", 2 + len(invite_mail.INVITE_MAIL_DELAYS_S)),
+        ("orgs.invite_mail.members.lock_organization", 1),
+    ],
+)
+def test_when_every_try_is_stuck_the_invite_is_not_sent_and_no_token_works(
+    alice, mail_on, monkeypatch, caplog, statement, last_round
+):
+    invite = made(alice)
+    Invite.objects.filter(pk=invite.pk).update(token_hash="a" * 64)
+    monkeypatch.setattr(statement, stuck)
+
+    tasks.send_invite_mail.apply(args=(invite.pk, 1))
+
+    assert django_mail.outbox == []
+    assert state(invite) == ("not_sent", last_round, None)
+    assert "invite mail not sent" in caplog.messages

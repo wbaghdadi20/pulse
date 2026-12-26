@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from core.db import database_clock
-from monitors import rollup, services
+from monitors import claims, rollup, services
 from monitors.models import Alert, Check, CheckHour, Incident, Monitor
 from orgs.models import Membership
 from orgs.policy import Actor, SecondFactor
@@ -116,9 +116,7 @@ def test_whoever_may_delete_it_restores_it_with_its_history(api, gone, lead, rol
 def test_a_restored_monitor_is_claimed_at_the_next_tick(api, gone):
     restore(api, gone)
 
-    assert services.claim_due_monitors(now=database_clock()) == [
-        (gone.pk, gone.interval_s)
-    ]
+    assert [slot.monitor_id for slot in claims.claim_due().slots] == [gone.pk]
 
 
 def test_the_incident_closed_by_the_deletion_stays_closed(api, gone):

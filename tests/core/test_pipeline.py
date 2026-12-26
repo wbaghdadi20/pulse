@@ -15,7 +15,7 @@ from django.db import connection
 
 from core import pipeline
 from core.db import database_clock
-from monitors import progress
+from monitors import progress, shares
 from monitors.models import NEVER_DUE, Monitor
 from monitors.progress import Progress
 from monitors.tasks import CHECK_TIME_LIMIT_S
@@ -29,6 +29,11 @@ NAMES = (f"monitor {n}" for n in itertools.count())
 
 
 @pytest.fixture(autouse=True)
+def nothing_held_back(monkeypatch) -> None:
+    monkeypatch.setattr(shares, "held_back", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def forgotten() -> Iterator[None]:
     """Each test starts with nothing kept and nothing logged by an earlier one."""
     pipeline.forget()
@@ -38,9 +43,9 @@ def forgotten() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def worker_record(monkeypatch) -> list[Progress]:
-    """What the worker recorded: a check finished 5 s ago, none waiting. A test sets
+    """What the worker recorded: a check finished 5 s ago, none waiting, and a tick 3 s ago. A test sets
     `worker_record[0]`."""
-    record = [Progress(waiting_s=None, finished_s=5)]
+    record = [Progress(waiting_s=None, finished_s=5, ticked_s=3)]
     monkeypatch.setattr(progress, "read", lambda: record[0])
     return record
 
@@ -346,11 +351,10 @@ def test_one_organization_failing_fails_the_signal_and_leaves_the_connection_in_
 ):
     real = pipeline._late_here
 
-    def late_here(now: Any) -> bool:
+    def late_here(now: Any) -> pipeline.Late:
         if current_schema() == globex.schema_name:
             raise RuntimeError("schema broken")
-        result: bool = real(now)
-        return result
+        return real(now)
 
     monkeypatch.setattr(pipeline, "_late_here", late_here)
 
@@ -576,8 +580,29 @@ def test_the_token_shows_every_signal_and_nothing_else(anon, settings):
             "redis": "ok",
             "delivering": "ok",
         },
+        "held_back": None,
     }
     assert response["Cache-Control"] == "no-store"
+
+
+@pytest.mark.django_db
+def test_the_token_shows_what_is_held_back_and_the_answer_stays_ok(
+    anon, settings, redis_up, monkeypatch
+):
+    settings.PULSE_METRICS_TOKEN = TOKEN
+    monkeypatch.setattr(shares, "held_back", lambda: shares.HeldBack(1, 37, 112))
+    without = anon.get("/ready/pipeline")
+
+    anon.credentials(HTTP_AUTHORIZATION=f"Bearer {TOKEN}")
+    with_it = anon.get("/ready/pipeline")
+
+    assert json.loads(without.content) == {"status": "ok"}
+    assert with_it.status_code == 200
+    assert json.loads(with_it.content)["held_back"] == {
+        "organizations": 1,
+        "checks": 37,
+        "longest_wait_s": 112,
+    }
 
 
 @pytest.mark.django_db

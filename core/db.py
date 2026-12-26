@@ -5,10 +5,12 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from django.db import (
+    DEFAULT_DB_ALIAS,
     DatabaseError,
     IntegrityError,
     OperationalError,
     connection,
+    connections,
     transaction,
 )
 from django.db.backends.base.base import BaseDatabaseWrapper
@@ -21,6 +23,9 @@ from django.db.models import (
 )
 from django.db.models.expressions import Combinable
 from psycopg import errors, sql
+
+# 57 ms a part on a million account events in memory (docs/adr/0069).
+DELETED_AT_ONCE = 10_000
 
 
 class PercentileDisc(Aggregate):
@@ -125,6 +130,21 @@ def delete_at_once(rows: QuerySet[Any]) -> int:
     return rows._raw_delete(rows.db)
 
 
+def delete_in_parts(rows: QuerySet[Any], size: int = DELETED_AT_ONCE) -> int:
+    """delete_at_once, `size` rows a statement, for rows whose number has no bound.
+    Outside a transaction each part stays deleted: a run stopped on the way leaves
+    the next one less to do. The outer DELETE has the condition too: Postgres checks
+    only that one again on a row it waited for."""
+    deleted = 0
+    while part := delete_at_once(
+        rows.filter(pk__in=rows.order_by().values("pk")[:size])
+    ):
+        deleted += part
+        if part < size:
+            break
+    return deleted
+
+
 def time_out_lock_waits(
     connection: BaseDatabaseWrapper, timeout_ms: int, *, transaction_only: bool
 ) -> None:
@@ -146,6 +166,15 @@ def time_out_idling(connection: BaseDatabaseWrapper, timeout_ms: int) -> None:
             "SELECT set_config('idle_in_transaction_session_timeout', %s, true)",
             [f"{timeout_ms}ms"],
         )
+
+
+def bound_statements_of_new_connections(timeout_s: int) -> None:
+    """Every connection this process and its children open from now on cancels a
+    statement that runs longer. Sent with the connection, so it costs no statement:
+    a worker opens one for each task."""
+    options = connections.settings[DEFAULT_DB_ALIAS]["OPTIONS"]
+    given = options.get("options", "")
+    options["options"] = f"{given} -c statement_timeout={timeout_s}s".strip()
 
 
 @contextmanager

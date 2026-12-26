@@ -2,7 +2,7 @@
 name: pulse-data
 description: How Pulse writes rows safely and changes its schema - insert-and-map with named constraints, savepoints, the lock order and lock strengths, deferred foreign keys, bounded lock waits, raw deletes, query shapes on the large tables, and writing, testing and undoing a migration across public, the template and every organization, with a script that checks migrations. Use when a change writes rows, takes a row lock, adds a constraint, index or migration, or queries checks or check hours ("add a migration", "race", "deadlock", "select_for_update", "row lock", "lock timeout", "IntegrityError", "slow query"). Not for Redis locks (pulse-celery), which schema a model lives in (pulse-tenancy), or race-test fixtures (pulse-testing).
 metadata:
-  sources: [core/db.py, core/migration_operations.py, orgs/members.py, orgs/preflight.py, orgs/releases.py, orgs/management/commands/migrate_all.py, monitors/services.py, monitors/incident_rules.py, monitors/uptime.py, monitors/retention.py, monitors/timeline.py, teams/services.py, .claude/skills/pulse-data/scripts/check-migrations.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0011-keyset-pagination.md, docs/adr/0012-latest-check-without-n-plus-one.md, docs/adr/0022-uptime-covering-index.md, docs/adr/0024-check-retention.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0040-invites-without-email.md, docs/adr/0041-releases-that-stay-compatible.md, .github/release-notes-template.md]
+  sources: [core/db.py, core/migration_operations.py, orgs/members.py, orgs/preflight.py, orgs/releases.py, orgs/management/commands/migrate_all.py, monitors/services.py, monitors/claims.py, monitors/incident_rules.py, monitors/uptime.py, monitors/retention.py, monitors/timeline.py, teams/services.py, .claude/skills/pulse-data/scripts/check-migrations.py, docs/adr/0003-database-enforced-rules.md, docs/adr/0011-keyset-pagination.md, docs/adr/0012-latest-check-without-n-plus-one.md, docs/adr/0022-uptime-covering-index.md, docs/adr/0024-check-retention.md, docs/adr/0026-schema-per-tenant.md, docs/adr/0034-teams.md, docs/adr/0040-invites-without-email.md, docs/adr/0041-releases-that-stay-compatible.md, .github/release-notes-template.md]
 ---
 
 # Data in Pulse
@@ -41,7 +41,8 @@ applied migration, and never add to that list to make a new migration pass.
    then, in the organization's schema, the team row, then team member rows (`select_for_update(of=("self",))`). After
    the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
    `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
-   one row follows this order, or its ADR says why it cannot deadlock. Deleting a monitor locks the monitor, then
+   one row follows this order, or its ADR says why it cannot deadlock. Recording a check locks its monitor, then writes the check, its
+   incidents and their notifications in the same transaction. Deleting a monitor locks the monitor, then
    its open interval period (the trigger), its open incidents, then the pending deliveries of its opening notifications (`notifications.deliveries.skip_pending`, `FOR NO KEY UPDATE`), each in
    id order, with no organization or team lock; deleting a
    team locks its deleted monitors after the team row; restoring one locks only its row (ADR 0048); purging one locks it (`SKIP LOCKED`), then its
@@ -54,6 +55,8 @@ applied migration, and never add to that list to make a new migration pass.
    Ending a membership (`orgs.departures`): the organization row, invites, the membership `FOR UPDATE`, then in the schema
    its monitors by id. Storing a contact: the membership `FOR SHARE`, then the monitor. Making or bringing back an owner:
    the organization, then the account `FOR SHARE` (`members.hold_active_account`), which a deactivation holds alone.
+   Checks (ADR 0069): the organization's claim lock (`pg_advisory_xact_lock(claims.CLAIM_LOCK, id)`, waited for 1 s), then
+   monitor rows `FOR NO KEY UPDATE SKIP LOCKED`. The start of a check locks only its monitor's row.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live
    monitors in id order (`FOR NO KEY UPDATE`), their open interval periods (ADR 0065: a period is locked only after its
    monitor), then the waiting delivery rows in id order, with neither the claim lock nor a destination row
@@ -79,9 +82,9 @@ applied migration, and never add to that list to make a new migration pass.
    ALL` outside tests.
 6. **Bound lock waits where the caller must not hang**: `core.db.time_out_lock_waits(connection, ms,
    transaction_only=True)`, then `lock_not_granted(exc)` → 503 with `Retry-After` (signup's `OrganizationsBusy`) or
-   "skip, the next run catches up" (the claim, the roll-up). Requests and `run_check` have no timeout (a known
-   limit, ARCHITECTURE.md). A lock the whole installation waits for also needs `time_out_idling(connection, ms)`, so
-   a frozen holder loses it (`core.mail.reserve`).
+   "skip, the next run catches up" (the claim, the roll-up). Requests have no timeout (a known limit,
+   ARCHITECTURE.md); a statement of a worker ends after 10 s. A lock the whole installation waits for also needs
+   `time_out_idling(connection, ms)`, so a frozen holder loses it (`core.mail.reserve`).
 7. **`DB_CASCADE` / `DB_SET_NULL`** where rows are deleted by SQL outside Django (`delete_at_once`, a restore's undo).
    `Monitor`'s children cascade in Python. A monitor is deleted by `services.delete_monitor`, which keeps the row
    (`deleted_at`); only the purge removes rows, with `delete_at_once`, children first (`monitors/purge.py`, ADR 0059).

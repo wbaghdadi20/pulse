@@ -85,10 +85,9 @@ def start_for(process: str, tmp_path: Path) -> Start:
         return Start(process, [sys.executable, "-m", program, *args], env)
     program, *args = compose_command(process)
     if process == "worker":
-        # A broker in the worker's own memory: "ready" without Redis, and one
-        # child process instead of one per CPU.
+        # A broker in the worker's own memory: "ready" without Redis.
         env["CELERY_BROKER_URL"] = "memory://"
-        args += ["--concurrency", "1"]
+        env["PULSE_WORKER_CONCURRENCY"] = "1"
     if process == "beat":
         args[args.index("--schedule") + 1] = str(tmp_path / "celerybeat-schedule")
     return Start(process, [sys.executable, "-m", program, *args], env)

@@ -21,7 +21,7 @@ from accounts import tokens
 from accounts.authentication import Access, JWTAuthentication
 from accounts.models import User
 from core import views
-from monitors import locks, retention, services, tasks
+from monitors import claims, locks, retention, tasks
 from monitors.models import Check, CheckDay, CheckHour, Monitor, MonitorTeamPeriod
 from orgs import middleware
 from orgs.models import Membership, Organization
@@ -407,14 +407,14 @@ def test_one_organization_failing_does_not_stop_the_tick_for_the_others(
         create_monitor(name="a")
     with globex:
         in_globex = create_monitor(None, name="g")
-    real = services.claim_due_monitors
+    real = claims.claim_due
 
     def broken_in_acme():
         if current_schema() == schema_of("acme"):
             raise RuntimeError("acme's claim broke")
         return real()
 
-    monkeypatch.setattr(services, "claim_due_monitors", broken_in_acme)
+    monkeypatch.setattr(claims, "claim_due", broken_in_acme)
 
     with pytest.raises(RuntimeError, match="enqueue_due_checks failed in acme"):
         tasks.enqueue_due_checks()
@@ -466,7 +466,7 @@ def test_a_locked_organization_does_not_hold_up_the_tick_for_the_others(
 
 
 def test_a_tick_no_worker_started_in_time_expires_and_a_tick_has_a_limit():
-    """Beat queues one every 10 s: one still queued after that only repeats the next."""
+    """Beat queues one every 5 s: one still queued after that only repeats the next."""
     tick: dict[str, Any] = settings.CELERY_BEAT_SCHEDULE["enqueue-due-checks"]
 
     assert tick["options"]["expires"] == tick["schedule"]
