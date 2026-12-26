@@ -1,0 +1,211 @@
+# Example alert rules on GET /metrics, for Prometheus or a tool that reads its rules.
+# Copy them and change them: docs/HEALTH.md says what each number rests on and how to
+# check it on your installation. Pulse itself reads nothing here.
+#
+# They expect the scrape job to be named "pulse" (docs/HEALTH.md, "Scraping it").
+# urgency: urgent (someone now) or next-working-day. Who is told, and how, is yours.
+groups:
+  - name: pulse
+    rules:
+      - alert: PulseDown
+        expr: up{job="pulse"} == 0
+        for: 2m
+        labels:
+          urgency: urgent
+        annotations:
+          summary: Pulse's metrics do not answer, so nothing below can fire.
+          runbook: docs/RUNBOOK.md#pulse-does-not-answer
+
+      - alert: PulseRedisDown
+        expr: pulse_redis_up == 0
+        for: 1m
+        labels:
+          urgency: urgent
+        annotations:
+          summary: Redis does not answer, so no check is queued and no alert is sent.
+          runbook: docs/RUNBOOK.md#redis-is-down
+
+      - alert: PulseSchedulerLate
+        expr: pulse_scheduler_lag_seconds > 60
+        for: 1m
+        labels:
+          urgency: urgent
+        annotations:
+          summary: A monitor has been due for over a minute and is not queued.
+          runbook: docs/RUNBOOK.md#checks-are-not-queued
+
+      - alert: PulseSignalFailed
+        # The scheduler, Redis and the backups have rules of their own.
+        expr: pulse_ready{signal=~"checking|delivering"} == 0
+        for: 1m
+        labels:
+          urgency: urgent
+        annotations:
+          summary: Pulse is not doing part of its work ({{ $labels.signal }}).
+          runbook: docs/RUNBOOK.md#a-signal-fails
+
+      - alert: PulseChecksMissing
+        expr: pulse_missing_checks > 0
+        for: 5m
+        labels:
+          urgency: urgent
+        annotations:
+          summary: "{{ $value }} monitors show unknown: their results stopped."
+          runbook: docs/RUNBOOK.md#results-are-late-or-missing
+
+      - alert: PulseChecksLate
+        expr: pulse_check_lag_seconds > 120
+        for: 10m
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: A result is over two minutes late.
+          runbook: docs/RUNBOOK.md#results-are-late-or-missing
+
+      - alert: PulseQueueLong
+        # A monitor has at most one check in the queue that is still worth running.
+        expr: pulse_queue_length{queue="celery"} > on() group_left() sum(pulse_monitors)
+        for: 10m
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: More tasks wait for a worker than there are monitors.
+          runbook: docs/RUNBOOK.md#results-are-late-or-missing
+
+      - alert: PulseInvalidChecks
+        expr: pulse_invalid_checks > 0
+        for: 15m
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: Checks keep failing on Pulse's own side of the network.
+          runbook: docs/RUNBOOK.md#checks-are-invalid
+
+      - alert: PulseAlertsLate
+        expr: pulse_oldest_unsent_delivery_seconds > 300
+        for: 1m
+        labels:
+          urgency: urgent
+        annotations:
+          summary: An alert has been due for over five minutes and is not sent.
+          runbook: docs/RUNBOOK.md#alerts-are-not-sent
+
+      - alert: PulseAlertsExpired
+        # The count falls as old ones leave its window: only a rise is news.
+        expr: >-
+          pulse_deliveries{state="expired"}
+          > pulse_deliveries{state="expired"} offset 1h
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: Alerts were given up on, too old to send.
+          runbook: docs/RUNBOOK.md#alerts-are-not-sent
+
+      - alert: PulseAlertsFailedInPulse
+        # The other reasons are the receivers': their organizations see them.
+        expr: >-
+          sum by (type, reason) (
+          pulse_delivery_failures{reason=~"send_failed|cannot_decrypt"}) > 0
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: "Alerts failed for a fault in Pulse: {{ $labels.reason }}."
+          runbook: docs/RUNBOOK.md#alerts-fail-inside-pulse
+
+      - alert: PulseMailFailing
+        expr: >-
+          sum(pulse_outgoing_mail{result="unavailable"}) > 0
+          unless sum(pulse_outgoing_mail{result="sent"}) > 0
+        for: 5m
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: The mail relay took nothing in the last hour.
+          runbook: docs/RUNBOOK.md#mail-does-not-go-out
+
+      - alert: PulseMailHeldBack
+        expr: sum(pulse_outgoing_mail{result="rate_limited"}) > 0
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: Mail was held back by a mail limit.
+          runbook: docs/RUNBOOK.md#mail-does-not-go-out
+
+      - alert: PulseBackupFailing
+        expr: pulse_backup_failing == 1
+        for: 30m
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: Dumps fail, and so did the tries after the first.
+          runbook: docs/RUNBOOK.md#backups-fail-or-are-old
+
+      - alert: PulseBackupOld
+        # PULSE_BACKUP_INTERVAL_HOURS + 2, in seconds: here for hourly dumps.
+        expr: time() - pulse_backup_last_success_timestamp_seconds > 3 * 3600
+        labels:
+          urgency: urgent
+        annotations:
+          summary: No good dump in time. A lost disk now loses more than was agreed.
+          runbook: docs/RUNBOOK.md#backups-fail-or-are-old
+
+      - alert: PulseBackupUnknown
+        expr: >-
+          absent(pulse_backup_last_success_timestamp_seconds)
+          and on() up{job="pulse"} == 1
+        for: 1h
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: No good dump yet, or api cannot read when it was.
+          runbook: docs/RUNBOOK.md#backups-fail-or-are-old
+
+      - alert: PulseOffsiteCopyFailing
+        expr: pulse_backup_offsite_failing == 1
+        for: 1h
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: Off-site copies fail, and so did the tries after the first.
+          runbook: docs/RUNBOOK.md#the-off-site-copy-fails-or-is-old
+
+      - alert: PulseOffsiteCopyOld
+        # As PulseBackupOld.
+        expr: time() - pulse_backup_offsite_last_success_timestamp_seconds > 3 * 3600
+        labels:
+          urgency: urgent
+        annotations:
+          summary: No checked off-site copy in time. A lost host loses more than agreed.
+          runbook: docs/RUNBOOK.md#the-off-site-copy-fails-or-is-old
+
+      - alert: PulseOffsiteCopyOff
+        expr: >-
+          absent(pulse_backup_offsite_last_success_timestamp_seconds)
+          and on() up{job="pulse"} == 1
+        for: 1h
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: The off-site copy is off, or none was ever checked.
+          runbook: docs/RUNBOOK.md#the-off-site-copy-fails-or-is-old
+
+      - alert: PulseDatabaseLarge
+        # Set it to half of the disk that holds the database and the dumps: here 40 GB.
+        expr: pulse_database_bytes > 20e9
+        for: 1h
+        labels:
+          urgency: next-working-day
+        annotations:
+          summary: The database outgrew its share of the disk.
+          runbook: docs/RUNBOOK.md#the-database-is-large
+
+      - alert: PulseMetricsIncomplete
+        expr: >-
+          (absent(pulse_check_lag_seconds) or absent(pulse_database_bytes))
+          and on() up{job="pulse"} == 1
+        for: 10m
+        labels:
+          urgency: urgent
+        annotations:
+          summary: Pulse answers but cannot read its own numbers from Postgres.
+          runbook: docs/RUNBOOK.md#some-metrics-are-missing

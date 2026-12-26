@@ -3,12 +3,13 @@
 from django.urls import include, path
 
 from core.docs import SchemaView, SwaggerView
-from core.views import HealthView, PipelineView, ReadyView
+from core.views import HealthView, MetricsView, PipelineView, ReadyView
 
 urlpatterns = [
     path("health", HealthView.as_view(), name="health"),
     path("ready", ReadyView.as_view(), name="ready"),
     path("ready/pipeline", PipelineView.as_view(), name="ready_pipeline"),
+    path("metrics", MetricsView.as_view(), name="metrics"),
     # The API's documentation, public (docs/adr/0028).
     path("schema", SchemaView.as_view(), name="schema"),
     path("docs", SwaggerView.as_view(url_name="schema"), name="docs"),

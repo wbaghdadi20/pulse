@@ -13,7 +13,7 @@ info:
     belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
     you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
     `/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`,
-    `/invites/accept`, `/health`, `/ready`, `/ready/pipeline`.
+    `/invites/accept`, `/health`, `/ready`, `/ready/pipeline`, `/metrics`.
 
     Every `/t/<slug>/` URL answers in this order:
 
@@ -153,8 +153,8 @@ info:
     once. These are the defaults; a server may set others. Over a limit the answer is
     `429`
     `{"detail": "Request was throttled. Expected available in 42 seconds."}`, with
-    `Retry-After` in seconds. `/health`, `/ready`, `/ready/pipeline` and the status API
-    are not limited.
+    `Retry-After` in seconds. `/health`, `/ready`, `/ready/pipeline`, `/metrics` and the
+    status API are not limited.
 
     An API key's requests are counted per key, 120 a minute, and all the keys of an
     organization together, 600 a minute, not per address, whatever the answer: a
@@ -258,11 +258,13 @@ paths:
         gets through them (`checking`: no check queued more than 120 s ago without
         one ending since), alerts leave (`delivering`: no deliveries overdue with
         none attempted for 5 minutes, and no relay, Slack or webhook receivers in
-        3 organizations unreachable) and Redis answers (`redis`); 503 otherwise. Without
-        the metrics token the answer is the status alone; a wrong or malformed token
-        gets the same answer as none, never a 401. Computed at most every 10 s per
-        server process, each signal given up on after 2 s unless the server is set
-        otherwise. Not rate limited, never cached by a proxy.'
+        3 organizations unreachable), Redis answers (`redis`) and backups are made
+        (`backups`: neither the last dump nor its off-site copy failed, is 2 hours
+        late or, outside development, is missing or off); 503 otherwise. Without the
+        metrics token the answer is the status alone; a wrong or malformed token gets
+        the same answer as none, never a 401. Computed at most every 10 s per server
+        process, each signal given up on after 2 s unless the server is set otherwise.
+        Not rate limited, never cached by a proxy.'
       summary: 'Pipeline health: Pulse is doing its work'
       tags:
       - health
@@ -288,6 +290,7 @@ paths:
                       checking: ok
                       redis: ok
                       delivering: ok
+                      backups: ok
                   summary: with the metrics token
           description: ''
         '503':
@@ -308,8 +311,68 @@ paths:
                       checking: failed
                       redis: ok
                       delivering: ok
+                      backups: ok
                   summary: worker stopped, with the metrics token
           description: A signal failed.
+  /metrics:
+    get:
+      operationId: metrics
+      description: 'For the operator: how late checks are, how long the queues are,
+        which alerts and mail were not sent, whether Redis answers, the signals of
+        `/ready/pipeline`, the last good backup and the database''s size, in Prometheus
+        text format 0.0.4. Totals over every organization: no label names one. A figure
+        that cannot be read is left out and the rest answers. Computed at most every
+        15 s per server process, sizes every 15 minutes. Not rate limited, never cached
+        by a proxy. Every metric: docs/HEALTH.md.'
+      summary: Pulse in numbers, for Prometheus
+      tags:
+      - health
+      security:
+      - metricsToken: []
+      responses:
+        '200':
+          content:
+            text/plain:
+              schema:
+                type: string
+              examples:
+                SomeOfTheLines:
+                  value: |
+                    # HELP pulse_ready 1 while this signal of /ready/pipeline holds, else 0.
+                    # TYPE pulse_ready gauge
+                    pulse_ready{signal="scheduler"} 1
+                    pulse_ready{signal="checking"} 1
+                    # HELP pulse_check_lag_seconds The longest a monitor is past the time its next result was due.
+                    # TYPE pulse_check_lag_seconds gauge
+                    pulse_check_lag_seconds 3.412
+                    # HELP pulse_deliveries Deliveries in this state, made in the last PULSE_DELIVERY_MAX_AGE_HOURS + 24 h.
+                    # TYPE pulse_deliveries gauge
+                    pulse_deliveries{state="pending"} 2
+                    pulse_deliveries{state="failed"} 0
+                  summary: some of the lines
+          description: The metrics.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Missing or wrong metrics token.
+                  summary: no token
+          description: Not the metrics token.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotSet:
+                  value:
+                    detail: Not found.
+                  summary: not set
+          description: No metrics token is set on the server.
   /signup:
     post:
       operationId: signup
@@ -15330,7 +15393,10 @@ components:
           $ref: '#/components/schemas/ReadyCheckEnum'
         delivering:
           $ref: '#/components/schemas/ReadyCheckEnum'
+        backups:
+          $ref: '#/components/schemas/ReadyCheckEnum'
       required:
+      - backups
       - checking
       - delivering
       - redis
@@ -16556,8 +16622,8 @@ components:
     metricsToken:
       type: http
       scheme: bearer
-      description: '`PULSE_METRICS_TOKEN`: shows `/ready/pipeline`''s signals. Nothing
-        else accepts it.'
+      description: '`PULSE_METRICS_TOKEN`: opens `/metrics` and shows `/ready/pipeline`''s
+        signals. Nothing else accepts it.'
 tags:
 - name: accounts
   description: Signing up, logging in and out, tokens and your sessions.

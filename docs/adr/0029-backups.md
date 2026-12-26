@@ -556,3 +556,12 @@ default.
 of the lock table is about 750 organizations today; raise the setting, or dump in
 parts, before then, and measure again whenever a migration adds a table or a
 sequence to the tenant schema.
+
+## Amended 2026-12-26: the time of the last good dump
+
+The metric left out under _Consequences_ is built ([ADR 0066](0066-metrics.md)). After
+each dump, good or failed, and at its start, `backup.py` replaces
+`/backup-status/status.json`: when the last good dump was made, its name, and since when
+dumps fail. The file is in a volume of its own, `backup-status`, which `api` mounts
+read-only for `/metrics` and the signal `backups` of `/ready/pipeline`. The dumps' volume
+is still mounted by `backup` alone.

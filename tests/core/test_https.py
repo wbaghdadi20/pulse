@@ -21,7 +21,7 @@ YEAR_S = 31_536_000
 HTTPS_SETTINGS = {
     "SECURE_PROXY_SSL_HEADER": ("HTTP_X_FORWARDED_PROTO", "https"),
     "SECURE_SSL_REDIRECT": True,
-    "SECURE_REDIRECT_EXEMPT": [r"^(health|ready|ready/pipeline)\Z"],
+    "SECURE_REDIRECT_EXEMPT": [r"^(health|ready|ready/pipeline|metrics)\Z"],
     "SECURE_HSTS_SECONDS": YEAR_S,
     "CSRF_COOKIE_SECURE": True,
 }
@@ -67,15 +67,32 @@ def test_the_health_probes_answer_over_plain_http(https, anon, path):
     assert response.status_code == 200
 
 
+def test_a_scraper_reaches_the_metrics_over_plain_http(https, anon, settings):
+    """It calls the api directly, inside the installation's network."""
+    settings.PULSE_METRICS_TOKEN = "m" * 32
+
+    assert anon.get("/metrics").status_code == 401
+
+
 @pytest.mark.parametrize(
     "path",
-    ["/healthz", "/t/acme/ready", "/health/", "/ready/pipeline/", "/ready/pipelines"],
+    [
+        "/healthz",
+        "/t/acme/ready",
+        "/health/",
+        "/ready/pipeline/",
+        "/ready/pipelines",
+        "/metrics/",
+        "/t/acme/metrics",
+    ],
 )
 def test_only_the_exact_probe_paths_are_exempt(https, anon, path):
     assert anon.get(path).status_code == 301
 
 
-@pytest.mark.parametrize("path", ["/health%0A", "/ready%0A", "/ready/pipeline%0A"])
+@pytest.mark.parametrize(
+    "path", ["/health%0A", "/ready%0A", "/ready/pipeline%0A", "/metrics%0A"]
+)
 def test_a_probe_path_with_a_trailing_newline_is_not_exempt(https, path):
     """In Python's re, `$` also matches before a final newline."""
     assert Client().get(path).status_code == 301
@@ -138,7 +155,7 @@ def test_pulse_https_sets_what_a_proxy_in_front_needs(tmp_path):
     assert values == {
         "SECURE_PROXY_SSL_HEADER": ["HTTP_X_FORWARDED_PROTO", "https"],
         "SECURE_SSL_REDIRECT": True,
-        "SECURE_REDIRECT_EXEMPT": [r"^(health|ready|ready/pipeline)\Z"],
+        "SECURE_REDIRECT_EXEMPT": [r"^(health|ready|ready/pipeline|metrics)\Z"],
         "SECURE_HSTS_SECONDS": YEAR_S,
         "CSRF_COOKIE_SECURE": True,
         "SECURE_HSTS_INCLUDE_SUBDOMAINS": False,

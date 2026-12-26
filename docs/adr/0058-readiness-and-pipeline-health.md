@@ -402,3 +402,15 @@ logged at WARNING. `/ready` is unchanged.
 - The number of organizations makes an uncached computation exceed its budget (`over
   budget after` in the log): one statement over every schema, or verdicts computed by
   a task with their age checked by the reader.
+
+## Amended 2026-12-26: the signal `backups`
+
+`backups` reads the file the backup service leaves for `api`
+([ADR 0066](0066-metrics.md)): failed when the latest dump or off-site copy failed, when
+the last good one is over `PULSE_BACKUP_INTERVAL_HOURS` plus 2 hours old, and, outside
+development, when there is none. It asks neither Postgres nor Redis. A host with no
+off-site copy therefore answers 503 until one is set up
+([ADR 0052](0052-offsite-backups.md)); `/metrics` says which it is.
+
+The numbers behind the signals are in `/metrics`, so "a signal for the queue's backlog"
+under _When to revisit_ can start from `pulse_queue_length` and `pulse_missing_checks`.

@@ -6,6 +6,7 @@ Times are moved on the rows, relative to the database clock; nothing sleeps.
 import itertools
 import json
 import logging
+import time
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
@@ -13,7 +14,8 @@ from typing import Any
 import pytest
 from django.db import connection
 
-from core import pipeline
+from core import backup_status, pipeline
+from core.backup_status import BackupStatus, Copies
 from core.db import database_clock
 from monitors import progress
 from monitors.models import NEVER_DUE, Monitor
@@ -24,7 +26,7 @@ from orgs.tenancy import current_schema
 from tests.conftest import create_monitor
 
 TOKEN = "m" * 32
-SIGNALS = ["scheduler", "checking", "redis", "delivering"]
+SIGNALS = ["scheduler", "checking", "redis", "delivering", "backups"]
 NAMES = (f"monitor {n}" for n in itertools.count())
 
 
@@ -98,6 +100,7 @@ def test_a_monitor_due_61_s_ago_fails_the_scheduler_and_not_checking(redis_up):
         "checking": True,
         "redis": True,
         "delivering": True,
+        "backups": True,
     }
 
 
@@ -175,6 +178,7 @@ def test_checks_waiting_more_than_120_s_with_none_finished_fail_checking(
         "checking": False,
         "redis": True,
         "delivering": True,
+        "backups": True,
     }
     assert pipeline.checking().reason.startswith(
         "checks queued 121 s ago and none finished since (the last 300 s ago)"
@@ -292,6 +296,7 @@ def test_either_ping_failing_fails_redis(monkeypatch, settings, broken):
         "checking": True,
         "redis": False,
         "delivering": True,
+        "backups": True,
     }
 
 
@@ -299,6 +304,93 @@ def test_either_ping_failing_fails_redis(monkeypatch, settings, broken):
 def test_the_real_pings_answer(settings):
     """Against the Redis the suite uses: broker and cache on the same server."""
     assert signals()["redis"] is True
+
+
+# --- backups ------------------------------------------------------------------------
+
+HOUR_S = 3600
+
+
+def backed_up(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    dumps_h: float | None = 1,
+    offsite_h: float | None = 1,
+    dumps_failing: bool = False,
+    offsite_failing: bool = False,
+    offsite_on: bool = True,
+) -> None:
+    """The status file: the last good dump `dumps_h` hours ago (None: never), and the
+    last good off-site copy `offsite_h` hours ago."""
+    now = int(time.time())
+
+    def copies(ago_h: float | None, failing: bool) -> Copies:
+        return Copies(
+            last_good_at=None if ago_h is None else now - int(ago_h * HOUR_S),
+            failing_since=now if failing else None,
+        )
+
+    status = BackupStatus(
+        dumps=copies(dumps_h, dumps_failing),
+        offsite=copies(offsite_h, offsite_failing) if offsite_on else None,
+    )
+    monkeypatch.setattr(backup_status, "read", lambda: status)
+
+
+def test_backups_hold_until_two_hours_after_the_next_one_was_due(monkeypatch, settings):
+    settings.PULSE_BACKUP_INTERVAL_HOURS = 6
+
+    backed_up(monkeypatch, dumps_h=7.9, offsite_h=7.9)
+
+    assert pipeline.backups().ok
+
+
+@pytest.mark.parametrize("debug", [False, True])
+@pytest.mark.parametrize(
+    ("status", "why"),
+    [
+        ({"dumps_h": 8.1}, "the last good dump is 8 h old"),
+        ({"dumps_failing": True}, "dumps failing since"),
+        ({"offsite_h": 8.1}, "the last good off-site copy is 8 h old"),
+        ({"offsite_failing": True}, "off-site copies failing since"),
+    ],
+)
+def test_a_late_or_failing_backup_fails_everywhere(
+    monkeypatch, settings, status, why, debug
+):
+    settings.DEBUG = debug
+    settings.PULSE_BACKUP_INTERVAL_HOURS = 6
+    backed_up(monkeypatch, **status)
+
+    verdict = pipeline.backups()
+
+    assert not verdict.ok
+    assert why in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("status", "why"),
+    [
+        (None, "no backup status"),
+        ({"dumps_h": None}, "no good dump yet"),
+        ({"offsite_h": None}, "no good off-site copy yet"),
+        ({"offsite_on": False}, "the off-site copy is off"),
+    ],
+)
+def test_a_backup_not_there_yet_fails_outside_development_only(
+    monkeypatch, settings, status, why
+):
+    if status is None:
+        monkeypatch.setattr(backup_status, "read", lambda: None)
+    else:
+        backed_up(monkeypatch, **status)
+
+    verdict = pipeline.backups()
+    settings.DEBUG = True
+
+    assert not verdict.ok
+    assert why in verdict.reason
+    assert pipeline.backups().ok
 
 
 # --- kept for 10 s, within a budget, never a 500 -------------------------------------
@@ -335,6 +427,7 @@ def test_a_signal_that_raises_fails_alone_and_is_logged(redis_up, monkeypatch, c
             "checking": False,
             "redis": True,
             "delivering": True,
+            "backups": True,
         }
     assert "relation monitors does not exist" in caplog.text
 
@@ -574,6 +667,7 @@ def test_the_token_shows_every_signal_and_nothing_else(anon, settings):
             "scheduler": "failed",
             "checking": "ok",
             "redis": "ok",
+            "backups": "ok",
             "delivering": "ok",
         },
     }

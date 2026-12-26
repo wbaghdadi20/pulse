@@ -159,6 +159,15 @@ def directory(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def status_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The volume /metrics reads, in this test's own folder."""
+    folder = tmp_path / "backup-status"
+    folder.mkdir()
+    monkeypatch.setattr(backup, "STATUS", folder / "status.json")
+    return folder / "status.json"
+
+
 # What a make_dump stand-in returns for a dump that succeeded.
 MADE = backup.Dump(Path("made.dump"), datetime(2026, 1, 1, tzinfo=UTC))
 
@@ -690,6 +699,212 @@ def test_the_health_command_exits_1_when_unhealthy(directory, monkeypatch, capsy
 
     assert backup.main(["health"]) == 1
     assert "dumps failing since" in capsys.readouterr().out
+
+
+# The status file /metrics reads
+
+
+def status_of(path: Path) -> dict[str, Any]:
+    record: dict[str, Any] = json.loads(path.read_text())
+    return record
+
+
+def seconds(moment: datetime) -> int:
+    return int(moment.timestamp())
+
+
+def started_service(
+    directory: Path, at: datetime, sync: Callable[[Path, datetime], bool] | None = None
+) -> None:
+    """serve() until its first dump or nap."""
+
+    def sleep(seconds: float) -> None:
+        raise Stop
+
+    def make_dump(d: Path, keep: int) -> backup.Dump:
+        raise Stop
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, lambda: at, sleep, make_dump, sync=sync)
+
+
+def test_a_good_dump_is_published_with_when_it_finished(db, directory, status_file):
+    before = seconds(datetime.now(UTC))
+    backup.mark_failing(directory, datetime(2026, 11, 24, tzinfo=UTC))
+
+    made = backup.dump(directory, 7)
+
+    assert made is not None
+    status = status_of(status_file)
+    assert before <= status.pop("last_good_at") <= seconds(datetime.now(UTC))
+    assert status == {
+        "last_good": made.path.name,
+        "failing_since": None,
+        "offsite": None,
+    }
+
+
+def test_failed_dumps_keep_the_last_good_one_and_the_first_failures_time(
+    db, directory, status_file, monkeypatch
+):
+    assert backup.dump(directory, 7) is not None
+    good = status_of(status_file)
+    monkeypatch.setenv("PGPASSWORD", "not the password")
+    first = datetime.now(UTC) + timedelta(minutes=1)
+
+    for clock in (Clock(first), Clock(first + timedelta(minutes=15))):
+        assert backup.dump(directory, 7, now=clock.now) is None
+
+    assert status_of(status_file) == good | {"failing_since": seconds(first)}
+
+
+def test_the_status_can_be_read_by_the_api_and_is_replaced_never_rewritten(
+    directory, status_file
+):
+    """api runs as another user, and may read at any moment."""
+    backup.mark_failing(directory, datetime(2026, 11, 24, tzinfo=UTC))
+    assert status_file.stat().st_mode & 0o777 == 0o644
+    with status_file.open() as reader:
+        (directory / ".failing").unlink()
+        backup.publish(lambda status: status | {"failing_since": None})
+
+        assert json.load(reader)["failing_since"] is not None
+    assert status_of(status_file)["failing_since"] is None
+    assert [path.name for path in status_file.parent.iterdir()] == ["status.json"]
+
+
+def test_the_service_publishes_at_start_what_the_volume_holds(
+    directory, status_file, monkeypatch
+):
+    """A host upgraded from a release without the file: the newest dump is known by
+    its start alone."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    now = datetime(2026, 11, 25, 9, 0, tzinfo=UTC)
+    newest = fake_dump(directory, now - timedelta(hours=7))
+    failed = now - timedelta(hours=1)
+    backup.write_record(directory / ".failing", {"since": failed.isoformat()})
+
+    started_service(directory, now)
+
+    assert status_of(status_file) == {
+        "last_good_at": seconds(now - timedelta(hours=7)),
+        "last_good": newest.name,
+        "failing_since": seconds(failed),
+        "offsite": None,
+    }
+
+
+def test_a_first_start_publishes_that_there_is_no_dump(
+    directory, status_file, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+
+    started_service(directory, datetime(2026, 11, 25, tzinfo=UTC))
+
+    assert status_of(status_file) == {
+        "last_good_at": None,
+        "last_good": None,
+        "failing_since": None,
+        "offsite": None,
+    }
+
+
+def test_a_restart_keeps_when_the_dump_finished_and_that_dumps_fail(
+    db, directory, status_file
+):
+    """The health check starts afresh; /metrics fails until a dump succeeds."""
+    assert backup.dump(directory, 7) is not None
+    failed = datetime.now(UTC)
+    backup.mark_failing(directory, failed)
+    before = status_of(status_file)
+
+    started_service(directory, failed + timedelta(minutes=5))
+    started_service(directory, failed + timedelta(minutes=6))
+
+    assert status_of(status_file) == before
+    assert before["failing_since"] == seconds(failed)
+
+
+@pytest.mark.parametrize("content", ["", "{", "[]", '"text"'])
+def test_a_status_that_cannot_be_read_is_written_anew(
+    directory, status_file, monkeypatch, content
+):
+    status_file.write_text(content)
+    at = datetime(2026, 11, 25, tzinfo=UTC)
+
+    backup.mark_failing(directory, at)
+
+    assert status_of(status_file) == {
+        "last_good_at": None,
+        "last_good": None,
+        "failing_since": seconds(at),
+        "offsite": None,
+    }
+
+
+def test_a_status_that_cannot_be_written_is_logged_and_the_dump_counts(
+    db, directory, status_file, capsys
+):
+    status_file.parent.rmdir()
+
+    assert backup.dump(directory, 7) is not None
+
+    errors = [line for line in logged(capsys) if line["level"] == "ERROR"]
+    assert len(errors) == 1
+    assert "status for /metrics" in errors[0]["message"]
+
+
+def test_the_off_site_copy_is_published_apart_from_the_dumps(directory, status_file):
+    good, failed = (
+        datetime(2026, 11, 24, tzinfo=UTC),
+        datetime(2026, 11, 25, tzinfo=UTC),
+    )
+    backup.record_offsite(
+        directory, last_good="pulse-a.dump", last_good_at=good.isoformat()
+    )
+    backup.mark_offsite_failing(directory, failed, "Fatal: unreachable")
+    backup.mark_offsite_failing(directory, failed + timedelta(hours=1), "again")
+
+    status = status_of(status_file)
+
+    assert status["offsite"] == {
+        "last_good_at": seconds(good),
+        "last_good": "pulse-a.dump",
+        "failing_since": seconds(failed),
+    }
+    assert status["failing_since"] is None
+    assert "unreachable" not in status_file.read_text()
+
+
+def test_a_restart_keeps_that_off_site_copies_fail_until_one_succeeds(
+    directory, status_file, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    failed = datetime(2026, 11, 25, tzinfo=UTC)
+    fake_dump(directory, failed)
+    backup.mark_offsite_failing(directory, failed, "Fatal: unreachable")
+
+    def sync(d: Path, until: datetime) -> bool:
+        raise Stop
+
+    started_service(directory, failed + timedelta(hours=1), sync)
+    assert status_of(status_file)["offsite"]["failing_since"] == seconds(failed)
+    backup.mark_offsite_failing(directory, failed + timedelta(hours=1), "still")
+    assert status_of(status_file)["offsite"]["failing_since"] == seconds(failed)
+
+    backup.record_offsite(directory, failing_since=None, reason=None)
+    assert status_of(status_file)["offsite"]["failing_since"] is None
+
+
+def test_an_off_site_copy_turned_off_is_published_as_off(
+    directory, status_file, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    backup.record_offsite(directory, last_good="pulse-a.dump")
+
+    started_service(directory, datetime(2026, 11, 25, tzinfo=UTC))
+
+    assert status_of(status_file)["offsite"] is None
 
 
 def test_a_partial_file_left_by_a_killed_dump_is_removed(db, directory):

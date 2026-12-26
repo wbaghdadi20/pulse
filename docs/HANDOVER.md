@@ -155,8 +155,9 @@ The ones with the widest effect:
   entries and operator events are kept without end, until _Audit reading, retention and
   protection_ is built
   ([SECURITY.md](../SECURITY.md#what-is-still-open), [docs/OPERATIONS.md, _Data retention_](OPERATIONS.md#data-retention)).
-- **Failures of the off-site copy show only in Docker's health** until metrics are
-  built ([SECURITY.md](../SECURITY.md#what-is-still-open)).
+- **Nobody is told when Pulse, its dumps or its off-site copies fail** until
+  something scrapes `/metrics` or polls `/ready/pipeline`: the example alert rules and
+  what to do for each are ready ([HEALTH.md](HEALTH.md), [RUNBOOK.md](RUNBOOK.md)).
 - **One organization can slow every other's checks** while `/ready/pipeline` stays
   `ok`, until _Fair checking between organizations_ is built
   ([SECURITY.md](../SECURITY.md#what-is-still-open)).
@@ -175,7 +176,6 @@ section that names a ticket says what is missing until it is built.
 | --- | --- |
 | 35 | Signed time and payload version |
 | 37 | Secret rotation, planned and immediate |
-| 39 | Metrics |
 | 41 | Fair checking between organizations |
 | 42 | Keep answering without Redis |
 | 43 | Pulse-side network failures (in progress: part merged) |

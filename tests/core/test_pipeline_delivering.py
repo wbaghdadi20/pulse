@@ -489,4 +489,5 @@ def test_delivering_is_listed_with_the_other_signals(monkeypatch):
         "checking": True,
         "redis": True,
         "delivering": False,
+        "backups": True,
     }

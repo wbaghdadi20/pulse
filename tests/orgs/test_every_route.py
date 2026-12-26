@@ -250,6 +250,10 @@ PUBLIC_CASES: dict[tuple[str, str], Case] = {
     ("ready_pipeline", "get"): Case(200, public=True),
     ("ready_pipeline", "head"): Case(200, public=True),
     ("ready_pipeline", "options"): Case(200, public=True),
+    # No metrics token is set here: there is no such page (tests/core/test_metrics.py).
+    ("metrics", "get"): Case(404, public=True),
+    ("metrics", "head"): Case(404, public=True),
+    ("metrics", "options"): Case(200, public=True),
     ("signup", "post"): Case(201, SIGNUP, public=True),
     ("signup", "options"): Case(200, public=True),
     # An account without a second factor: the others' answer is the code step's.
@@ -793,8 +797,9 @@ def test_every_tenant_route_and_method_follows_the_contract(
 # the closed answer is tests/accounts/test_signup_closed.py's.
 @pytest.mark.usefixtures("open_signup")
 def test_every_public_route_shows_no_other_organization(
-    callers, rows, globex, schemas_seen
+    callers, rows, globex, schemas_seen, settings
 ):
+    settings.PULSE_METRICS_TOKEN = ""
     with globex:
         problems = problems_with(
             django_settings.PUBLIC_SCHEMA_URLCONF, PUBLIC_CASES, callers, rows

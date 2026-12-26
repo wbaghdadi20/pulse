@@ -210,3 +210,12 @@ With the token, the caller has already sent it in the clear, and the redirect wo
 **When to revisit:** when Pulse runs where its own checks cannot reach `api` over the internal network (another
 platform, ADR 0053 D1). The self-watch would then go through the proxy over HTTPS, and the exemption can go. Also
 when anything on `/ready/pipeline` without the token starts to answer more than its status.
+
+## Amended 2026-12-26: `/metrics` is exempt from the HTTPS redirect
+
+A scraper on the host's network calls `http://api:8000/metrics` ([ADR 0066](0066-metrics.md)),
+as the self-watch calls `/ready/pipeline`, and the reasons and costs above are the same.
+One is heavier: this page answers nothing without the token, so every call over plain HTTP
+carries it. From another machine the scraper goes through the TLS proxy
+([docs/HEALTH.md, _Scraping it_](../HEALTH.md#scraping-it)). The token opens numbers
+only, and no change.
