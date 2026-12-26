@@ -201,9 +201,10 @@ section that names a ticket says what is missing until it is built.
 | - | Handover guide (this file is part of it) |
 
 Of tickets 49 to 53, the organization's routes, severity, the default destination
-([README, _Alert routes_](../README.md#alert-routes)) and the preview of who hears
-(_Alerts_, "Who would be told") are built; tags, teams, personal and monitor
-destinations and fallback routes are not.
+([README, _Alert routes_](../README.md#alert-routes)), the preview of who hears
+(_Alerts_, "Who would be told") and routes by team are built; personal and monitor
+destinations and fallback routes are not. Of tags, the labels on monitors are
+([README, _Tags_](../README.md#tags)).
 
 Work decided against or left for later, with the signal to revisit it, is in the
 ADRs' _When to revisit_ sections and in

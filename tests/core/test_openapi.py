@@ -112,6 +112,12 @@ OPERATIONS = {
     ("get", "/t/{slug}/routes/{id}/"): "routes_retrieve",
     ("patch", "/t/{slug}/routes/{id}/"): "routes_partial_update",
     ("delete", "/t/{slug}/routes/{id}/"): "routes_destroy",
+    ("put", "/t/{slug}/monitors/{id}/tags/{tag_id}/"): "monitors_tags_update",
+    ("delete", "/t/{slug}/monitors/{id}/tags/{tag_id}/"): "monitors_tags_destroy",
+    ("get", "/t/{slug}/tags/"): "tags_list",
+    ("post", "/t/{slug}/tags/"): "tags_create",
+    ("patch", "/t/{slug}/tags/{id}/"): "tags_partial_update",
+    ("delete", "/t/{slug}/tags/{id}/"): "tags_destroy",
     ("get", "/t/{slug}/deliveries/"): "deliveries_list",
     ("get", "/t/{slug}/deliveries/{id}/"): "deliveries_retrieve",
     ("post", "/t/{slug}/deliveries/{id}/retry/"): "deliveries_retry",
@@ -194,6 +200,12 @@ ERRORS = {
     "routes_retrieve": {"401", "403", "404", "429"},
     "routes_partial_update": {"400", "401", "403", "404", "429"},
     "routes_destroy": {"401", "403", "404", "429"},
+    "monitors_tags_update": {"401", "403", "404", "409", "429"},
+    "monitors_tags_destroy": {"401", "403", "404", "429"},
+    "tags_list": {"400", "401", "404", "429"},
+    "tags_create": {"400", "401", "403", "404", "409", "429"},
+    "tags_partial_update": {"400", "401", "403", "404", "409", "429"},
+    "tags_destroy": {"401", "403", "404", "409", "429"},
     "deliveries_list": {"400", "401", "403", "404", "429"},
     "deliveries_retrieve": {"401", "403", "404", "429"},
     "deliveries_retry": {"401", "403", "404", "409", "429", "503"},
@@ -244,6 +256,7 @@ TAGS = {
     "api keys",
     "destinations",
     "routes",
+    "tags",
     "deliveries",
     "status",
     "health",
@@ -396,9 +409,14 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
 
 
 # Their 409 says which rule with a `code`, as a 403 does.
-CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping", "deliveries_retry"}
+CODED_CONFLICTS = {
+    "me_mfa_destroy",
+    "destinations_ping",
+    "deliveries_retry",
+    "tags_partial_update",
+}
 # Their 409 names the organization's limit reached; or that, or a name taken.
-LIMITED = {"api_keys_create", "routes_create"}
+LIMITED = {"api_keys_create", "routes_create", "monitors_tags_update"}
 LIMITED_OR_TAKEN = {"destinations_create", "destinations_restore"}
 # What a change that asks for ?confirm=true would cut off.
 NEEDS_CONFIRM = {
@@ -431,6 +449,14 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
             elif status == "409" and operation["operationId"] in LIMITED_OR_TAKEN:
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
                 assert shapes == [{"detail"}, {"detail", "code", "limit", "value"}]
+            elif status == "409" and operation["operationId"] == "tags_create":
+                shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
+                assert shapes == [
+                    {"detail", "code"},
+                    {"detail", "code", "limit", "value"},
+                ]
+            elif status == "409" and operation["operationId"] == "tags_destroy":
+                assert set(body["properties"]) == {"detail", "code", "routes"}, where
             elif status == "409" and operation["operationId"] == "destinations_destroy":
                 assert set(body["properties"]) == NEEDS_CONFIRM, where
             elif (
@@ -558,6 +584,7 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
             ("api-keys", "API key 9"),
             ("destinations", "Destination 6"),
             ("routes", "Route 12"),
+            ("tags", "Tag 4"),
         ):
             if path.startswith(f"/t/{{slug}}/{kind}/{{id}}/"):
                 (pk,) = [p for p in operation["parameters"] if p["name"] == "id"]
@@ -565,6 +592,8 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
                 examples = operation["responses"]["404"]["content"]["application/json"]
                 details = {e["value"]["detail"] for e in examples["examples"].values()}
                 expected = {"Not found.", f"{example} not found."}
+                if "{tag_id}" in path:
+                    expected.add("Tag 4 not found.")
                 if "{membership_id}" in path:
                     expected.add("Membership 14 is not in team 3.")
                 assert details == expected, where
@@ -1064,3 +1093,18 @@ def test_the_description_states_the_default_limits_of_keys():
         f"together, {limits.organization_requests_per_minute} a minute"
         in API_DESCRIPTION.replace("\n", " ")
     )
+
+
+def test_assertions_are_an_object_of_strings_wherever_a_monitor_is(schema):
+    """What validate_assertions takes: a field whose type is lost still generates."""
+    shown = {
+        name: component["properties"]["assertions"]
+        for name, component in schema["components"]["schemas"].items()
+        if "assertions" in component.get("properties", {})
+    }
+
+    assert {"Monitor", "PatchedMonitorRequest"} <= shown.keys()
+    for name, field in shown.items():
+        assert field.get("type") == "object", name
+        assert field["additionalProperties"] == {"type": "string"}, name
+        assert (field["minProperties"], field["maxProperties"]) == (1, 20), name

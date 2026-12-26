@@ -68,6 +68,8 @@ EXPECTED: dict[Action, set[str]] = {
     Action.MANAGE_API_KEYS: OWNER_AND_ADMIN,
     Action.MANAGE_DESTINATIONS: OWNER_AND_ADMIN,
     Action.MANAGE_ROUTES: OWNER_AND_ADMIN,
+    Action.MANAGE_TAGS: OWNER_AND_ADMIN,
+    Action.TAG_MONITOR: LEADS_AND_ABOVE,
     Action.DELETE_ORGANIZATION: {OWNER},
 }
 ORGANIZATION_ACTIONS = {
@@ -84,6 +86,7 @@ ORGANIZATION_ACTIONS = {
     Action.MANAGE_API_KEYS,
     Action.MANAGE_DESTINATIONS,
     Action.MANAGE_ROUTES,
+    Action.MANAGE_TAGS,
     Action.DELETE_ORGANIZATION,
 }
 
@@ -118,6 +121,8 @@ KEYS_MAY = {
     Action.DELETE_MONITOR,
     Action.SET_CONTACT,
     Action.LONG_MAINTENANCE,
+    Action.MANAGE_TAGS,
+    Action.TAG_MONITOR,
 }
 
 # The caller's roles in TEAM, the team acted on. Not in it: a lead of another team.

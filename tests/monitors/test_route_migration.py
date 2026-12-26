@@ -230,21 +230,24 @@ def test_a_new_organizations_triggers_write_in_its_own_schema(acme):
     assert routed(org) == []
 
 
-def test_the_foreign_keys_have_the_names_the_code_reads(acme):
-    names = {
+def foreign_keys(org: Organization, table: str) -> set[str]:
+    return {
         name
         for (name,) in execute(
             "SELECT conname FROM pg_constraint"
             " WHERE contype = 'f' AND conrelid = to_regclass(%s)",
-            [f"{acme.schema_name}.alert_routes"],
+            [f"{org.schema_name}.{table}"],
         )
     }
 
-    assert names == {
+
+def test_the_foreign_keys_have_the_names_the_code_reads(acme):
+    assert foreign_keys(acme, "alert_routes") == {
         models.ROUTE_DESTINATION_FOREIGN_KEY,
         models.ROUTE_MONITOR_FOREIGN_KEY,
         models.ROUTE_TEAM_FOREIGN_KEY,
     }
+    assert models.ROUTE_TAG_FOREIGN_KEY in foreign_keys(acme, "route_tags")
 
 
 @pytest.mark.parametrize(

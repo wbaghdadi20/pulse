@@ -43,6 +43,9 @@ class Action(StrEnum):
     ROUTE_CREATED = "route.created"
     ROUTE_UPDATED = "route.updated"
     ROUTE_DELETED = "route.deleted"
+    TAG_CREATED = "tag.created"
+    TAG_UPDATED = "tag.updated"
+    TAG_DELETED = "tag.deleted"
 
 
 ONLY_WHEN_CHANGED = frozenset(
@@ -58,5 +61,6 @@ ONLY_WHEN_CHANGED = frozenset(
         Action.MONITOR_CONTACT_CLEARED,
         Action.DESTINATION_UPDATED,
         Action.ROUTE_UPDATED,
+        Action.TAG_UPDATED,
     }
 )

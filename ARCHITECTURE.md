@@ -484,6 +484,7 @@ flowchart TB
         keyviews["<b>apikeys/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/api-keys/,<br/>DELETE /t/{slug}/api-keys/{id}/;<br/>MANAGE_API_KEYS checked before the body"]
         destviews["<b>notifications/views.py, serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/destinations/,<br/>GET .../deleted/, GET, PATCH and DELETE<br/>.../{id}/, POST .../{id}/restore/;<br/>RecentPassword on create, restore<br/>and DELETE, in the service for a new URL;<br/>GET /t/{slug}/deliveries/ and .../{id}/,<br/>newest first (ADR 0063)"]
         routeviews["<b>monitors/route_views.py,<br/>route_serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/routes/,<br/>GET, PATCH and DELETE .../{id}/;<br/>MANAGE_ROUTES checked before the body"]
+        tagviews["<b>monitors/tag_views.py,<br/>tag_serializers.py</b><br/>[DRF APIView]<br/>GET and POST /t/{slug}/tags/,<br/>PATCH and DELETE .../{id}/; PUT and DELETE<br/>/t/{slug}/monitors/{id}/tags/{tag_id}/"]
         serializers["<b>monitors/serializers.py</b><br/>[DRF serializers]<br/>Validate input, shape output"]
         handler["<b>core/exception_handler.py</b><br/>Domain errors to 400, 401, 403, 404, 409, 429 and 503"]
         tasks["<b>monitors/tasks.py, accounts/tasks.py,<br/>core/tasks.py</b><br/>[Celery tasks, orgs/worker.py's class]<br/>run in their message's schema, or fail<br/>if it is no organization's: enqueue_due_checks<br/>(every organization), run_check, send_alert (one release:<br/>an earlier release's alert handed over);<br/>delete_ended_sessions,<br/>delete_old_account_events and<br/>delete_old_recovery_proofs, in public;<br/>apikeys/tasks.py delete_ended_keys<br/>(every organization); delete_old_outgoing_mail,<br/>in public; notifications/tasks.py send_delivery,<br/>ping_destination and sweep_deliveries<br/>(every organization), on the queue deliveries"]
@@ -502,6 +503,7 @@ flowchart TB
         keyservices["<b>apikeys/services.py</b><br/>create_key (under the organization's lock,<br/>the team's row, at most 50 not revoked),<br/>list_keys, revoke_key, delete_ended_keys;<br/>usable_key: failures per address,<br/>last_used_at at most once a minute"]
         keyformat["<b>apikeys/keys.py</b><br/>[Pure function]<br/>generate, checksum (CRC32 in base62),<br/>is_well_formed, prefix_of, hash_of"]
         routeservices["<b>monitors/routes.py</b><br/>list, create, change and delete the<br/>organization's alert routes, the first<br/>destination's own, and what a purge does<br/>to a route (ADR 0070)"]
+        tagservices["<b>monitors/tags.py</b><br/>list, create, rename and delete the<br/>organization's tags; put one on a monitor,<br/>take it off, under the monitor's lock (ADR 0070)"]
         destservices["<b>notifications/services.py</b><br/>list, create, change, delete and restore<br/>an organization's destinations: the URL<br/>judged before the transaction, the row under<br/>FOR NO KEY UPDATE, names by the unique index;<br/>a new URL or address needs a recent password,<br/>and ?confirm=true while incidents are open;<br/>a deletion, while an enabled route names it too;<br/>notify and notify_ending: a notification and<br/>its deliveries in the producer's transaction"]
         strategies["<b>notifications/strategies.py</b><br/>[Strategy]<br/>webhook, slack, email: validate a type's<br/>fields, what is shown, what is sealed,<br/>a new webhook's secret; send one message<br/>and classify the answer"]
         deliverylog["<b>notifications/log.py</b><br/>the delivery log: deliveries filtered,<br/>one with its attempts, its cycles; what an<br/>item derives (next attempt, retry window,<br/>expiry, who accepted it); reads only"]
@@ -639,6 +641,12 @@ flowchart TB
     routeservices -- "the organization's lock,<br/>the caller again" --> orgmembers
     routeservices -- "at most 200" --> limits
     routeservices -- "route.*" --> audit
+    http --> tagviews
+    tagviews --> tagservices
+    tagservices -- "require(actor, MANAGE_TAGS),<br/>TAG_MONITOR on the monitor's team" --> policy
+    tagservices -- "the organization's lock,<br/>the caller again" --> orgmembers
+    tagservices -- "at most 100, and 20 on a monitor" --> limits
+    tagservices -- "tag.*, monitor.updated" --> audit
     http --> destviews
     destviews --> destservices
     destservices -- "destination_created, by the port<br/>notifications/router.py" --> routeservices

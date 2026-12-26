@@ -74,6 +74,7 @@ from .models import (
     Check,
     Incident,
     Monitor,
+    MonitorTag,
     MonitorTargetVersion,
 )
 from .report_sums import TeamFilter
@@ -123,7 +124,8 @@ class CheckNowResult(CheckResult):
 def _monitors(caller: Actor) -> QuerySet[Monitor]:
     """Every monitor the caller may read, each with its team, its contact, its newest
     check as `latest_check`, the kinds of its open incidents as
-    `open_incident_kinds` and its target's dates, in one query."""
+    `open_incident_kinds`, its tags as `shown_tags` and its target's dates, in one
+    query."""
     return _as_shown(reading.readable_by(caller))
 
 
@@ -146,12 +148,18 @@ def _as_shown(monitors: QuerySet[Monitor]) -> QuerySet[Monitor]:
     open_kinds = Incident.objects.filter(
         monitor=OuterRef("pk"), resolved_at__isnull=True
     ).values("kind")
+    tags = (
+        MonitorTag.objects.filter(monitor=OuterRef("pk"))
+        .order_by("tag__name")
+        .values(as_json=JSONObject(id="tag_id", name="tag__name"))
+    )
     targets = MonitorTargetVersion.objects.filter(monitor_id=OuterRef("pk"))
     return monitors.select_related(
         "team", "contact__user", "contact__organization"
     ).annotate(
         latest_check=Subquery(newest_check),
         open_incident_kinds=ArraySubquery(open_kinds),
+        shown_tags=ArraySubquery(tags),
         **target_history.dates(targets),
     )
 

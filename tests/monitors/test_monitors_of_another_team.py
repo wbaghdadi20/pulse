@@ -10,7 +10,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from monitors import urls
-from monitors.models import Check, Incident, Monitor
+from monitors.models import Check, Incident, Monitor, Tag
 from orgs.models import Membership
 from teams.models import TeamRole
 from tests.conftest import (
@@ -33,6 +33,8 @@ BY_ID = [
     ("put", "monitor-team", {"team_id": None}),
     ("put", "monitor-contact", {"contact_id": None}),
     ("delete", "monitor-contact", None),
+    ("put", "monitor-tag", None),
+    ("delete", "monitor-tag", None),
     ("post", "monitor-check", None),
     ("get", "monitor-uptime", None),
     ("get", "monitor-breakdown", None),
@@ -44,13 +46,15 @@ BY_ID = [
 ON_DELETED = {"monitor-restore"}
 READS = [(m, r, b) for m, r, b in BY_ID if m == "get"]
 CHANGES = [(m, r, b) for m, r, b in BY_ID if m != "get"]
-# Beyond a member of the monitor's team: deleting it and setting its contact are its
-# lead's, moving it an admin's. No caller below is a monitor's contact.
+# Beyond a member of the monitor's team: deleting it, setting its contact and tagging it
+# are its lead's, moving it an admin's. No caller below is a monitor's contact.
 NOT_A_TEAM_MEMBERS = {
     ("delete", "monitor-detail"),
     ("put", "monitor-team"),
     ("put", "monitor-contact"),
     ("delete", "monitor-contact"),
+    ("put", "monitor-tag"),
+    ("delete", "monitor-tag"),
 }
 
 
@@ -97,7 +101,10 @@ def payrolls(payroll) -> Monitor:
 
 
 def call(client: APIClient, method: str, route: str, body, pk: int):
-    return getattr(client, method)(reverse(route, args=[pk]), body, format="json")
+    args = [pk]
+    if route == "monitor-tag":
+        args.append(Tag.objects.get_or_create(name="payments")[0].pk)
+    return getattr(client, method)(reverse(route, args=args), body, format="json")
 
 
 @pytest.mark.parametrize("method, route, body", READS)

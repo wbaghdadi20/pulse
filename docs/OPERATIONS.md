@@ -683,6 +683,7 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 | `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
 | `destination.created`, `destination.updated`, `destination.deleted`, `destination.restored`, `destination.purged` | a destination made, changed, deleted, restored, or emptied or removed by the purge (by `system`); never its URL or secret |
 | `route.created`, `route.updated`, `route.deleted` | an alert route made (by hand, or with the organization's first destination), changed or deleted; by `system`, the purge disabled a route that named a monitor it removed, or removed the route with its monitor or its owner's destination |
+| `tag.created`, `tag.updated`, `tag.deleted` | a tag made, renamed or deleted (with how many `monitors` had it). Put on a monitor or taken off it: `monitor.updated`, with its `tags` before and after |
 | `delivery.retried` | a failed or expired delivery sent again by hand |
 | `organization.deleted`, `organization.restored` | the owner deleted the organization, or restored it before its `purge_after` |
 | `organization.created` | a signup, or the operator creating it (by `system`), in the new organization's log |

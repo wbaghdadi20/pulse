@@ -361,12 +361,13 @@ def destination_leaving(destination: Destination) -> int:
 
 def monitor_leaving(monitor: Monitor) -> None:
     """Its own routes and its tags' links go; any other route naming it loses that
-    filter, so it is disabled: enabled, it would match every monitor."""
+    filter, so it is disabled: enabled, it would match every monitor. The links first,
+    as a tag's deletion takes them: the other way round the two deadlock."""
+    delete_at_once(MonitorTag.objects.filter(monitor=monitor))
     naming = AlertRoute.objects.filter(monitor=monitor)
     _delete_all(naming.filter(layer=RouteLayer.MONITOR))
     for route in _locked(naming):
         _disable_without_monitor(route)
-    delete_at_once(MonitorTag.objects.filter(monitor=monitor))
 
 
 def _locked(routes: QuerySet[AlertRoute]) -> list[AlertRoute]:

@@ -80,6 +80,7 @@ SHOP = {
     "time_to_resolve_s": 120,
     "assertions": None,
     "severity": "critical",
+    "tags": [{"id": 4, "name": "payments"}],
     "is_public": True,
     "created_at": "2026-11-25T09:00:00Z",
     "last_checked_at": "2026-11-25T09:41:00Z",
@@ -378,6 +379,7 @@ monitors_create = extend_schema(
                 "last_checked_at": None,
                 "latest_check": None,
                 "state": "unknown",
+                "tags": [],
             },
         ),
         OpenApiExample(
@@ -393,6 +395,7 @@ monitors_create = extend_schema(
                 "availability_target": "99.500",
                 "availability_target_from": "2026-12-01",
                 "availability_target_in_force": "99.500",
+                "tags": [],
                 "is_public": False,
                 "time_to_detect_s": 180,
                 "time_to_resolve_s": 120,

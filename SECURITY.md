@@ -441,6 +441,14 @@ one between the two checks, for each of the five changes.
 An organization's `admin` key may delete a team, and a `409` then tells it how many routes
 filter on the team, nothing else of them.
 
+**Tags** ([ADR 0070](docs/adr/0070-alert-routes.md)) are read by every member and key.
+The owner and admins make, rename and delete them (`MANAGE_TAGS`); the lead of a
+monitor's team puts them on it (`TAG_MONITOR`), judged by the team the monitor is in once
+its row is locked. An unknown tag's or monitor's `404` comes before the role's `403`:
+members read both, and another organization's id answers as none. A tag's name is shown
+to every member, never on the public page. `tests/monitors/test_tags.py` and
+`test_tag_races.py`.
+
 **The tests.** `tests/orgs/test_policy.py` writes the role table out a second
 time and checks each cell. `tests/orgs/test_route_actions.py` calls each use of
 each changing route as the six callers above, on a team's monitor and on one in

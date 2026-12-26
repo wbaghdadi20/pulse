@@ -4064,6 +4064,9 @@ paths:
                       time_to_resolve_s: 120
                       assertions: null
                       severity: critical
+                      tags:
+                      - id: 4
+                        name: payments
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4108,6 +4111,9 @@ paths:
                       time_to_resolve_s: 120
                       assertions: null
                       severity: critical
+                      tags:
+                      - id: 4
+                        name: payments
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4359,6 +4365,7 @@ paths:
                     time_to_resolve_s: 120
                     assertions: null
                     severity: critical
+                    tags: []
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: null
@@ -4400,6 +4407,7 @@ paths:
                     time_to_resolve_s: 120
                     assertions: null
                     severity: warning
+                    tags: []
                     is_public: false
                     created_at: '2026-12-01T10:15:02Z'
                     last_checked_at: null
@@ -4719,6 +4727,9 @@ paths:
                       time_to_resolve_s: 120
                       assertions: null
                       severity: critical
+                      tags:
+                      - id: 4
+                        name: payments
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4872,6 +4883,9 @@ paths:
                     time_to_resolve_s: 120
                     assertions: null
                     severity: critical
+                    tags:
+                    - id: 4
+                      name: payments
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5073,6 +5087,9 @@ paths:
                     time_to_resolve_s: 600
                     assertions: null
                     severity: critical
+                    tags:
+                    - id: 4
+                      name: payments
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5507,6 +5524,9 @@ paths:
                     time_to_resolve_s: 120
                     assertions: null
                     severity: critical
+                    tags:
+                    - id: 4
+                      name: payments
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5721,6 +5741,9 @@ paths:
                     time_to_resolve_s: 120
                     assertions: null
                     severity: critical
+                    tags:
+                    - id: 4
+                      name: payments
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5945,6 +5968,9 @@ paths:
                     time_to_resolve_s: 120
                     assertions: null
                     severity: critical
+                    tags:
+                    - id: 4
+                      name: payments
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -6199,6 +6225,320 @@ paths:
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor in this
             organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/monitors/{id}/tags/{tag_id}/:
+    put:
+      operationId: monitors_tags_update
+      description: 'The same again changes nothing. A monitor has at most 20 tags
+        by default. Who may: the lead of the monitor''s team, an admin or the owner;
+        for a monitor in no team, an admin or the owner. A tag can decide which alert
+        routes match the monitor, for the incidents that open from then on; being
+        its contact gives no right to it.'
+      summary: Put a tag on a monitor
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      - in: path
+        name: tag_id
+        schema:
+          type: integer
+        description: The tag's `id`, from `GET /t/<slug>/tags/`.
+        required: true
+        examples:
+          '4':
+            value: 4
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: No response body
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Your role may not change the tags of this monitor. A member''s
+            404 of an unknown monitor or tag comes first. An owner or admin acts only
+            from a session that proved their second factor: `mfa_required` until it
+            does (`POST /reauth` with a code), `mfa_enrollment_required` while they
+            have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+                NoTag:
+                  value:
+                    detail: Tag 4 not found.
+                  summary: no tag
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization, or no such tag.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LimitReached'
+              examples:
+                LimitReached:
+                  value:
+                    detail: This organization has reached its limit of 20 for tags_per_monitor.
+                    code: limit_reached
+                    limit: tags_per_monitor
+                    value: 20
+                  summary: limit reached
+          description: 'The monitor has as many tags as it may: take one off first.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    delete:
+      operationId: monitors_tags_destroy
+      description: 'A tag that is not on it changes nothing. Who may: the lead of
+        the monitor''s team, an admin or the owner; for a monitor in no team, an admin
+        or the owner. A tag can decide which alert routes match the monitor, for the
+        incidents that open from then on; being its contact gives no right to it.'
+      summary: Take a tag off a monitor
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      - in: path
+        name: tag_id
+        schema:
+          type: integer
+        description: The tag's `id`, from `GET /t/<slug>/tags/`.
+        required: true
+        examples:
+          '4':
+            value: 4
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: No response body
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Your role may not change the tags of this monitor. A member''s
+            404 of an unknown monitor or tag comes first. An owner or admin acts only
+            from a session that proved their second factor: `mfa_required` until it
+            does (`POST /reauth` with a code), `mfa_enrollment_required` while they
+            have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+                NoTag:
+                  value:
+                    detail: Tag 4 not found.
+                  summary: no tag
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization, or no such tag.'
         '429':
           headers:
             Retry-After:
@@ -8565,6 +8905,665 @@ paths:
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no route of this organization
             has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/tags/:
+    get:
+      operationId: tags_list
+      description: 'The organization''s tags, oldest first: labels to put on monitors,
+        which alert routes filter on. Every member and API key may read them. Pages:
+        `?after=<last id>&limit=`; follow `next` until it is null.'
+      summary: List the tags
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: after
+        schema:
+          type: integer
+          minimum: 0
+        description: 'The page after this tag id: `0`, or none, for the first.'
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Tags per page, 20 unless given. Above 100 counts as 100; 0, a
+          negative number or not a number counts as 20.
+      tags:
+      - tags
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagPage'
+              examples:
+                TwoTags:
+                  value:
+                    next: null
+                    results:
+                    - id: 4
+                      name: payments
+                      created_at: '2027-01-11T09:00:00Z'
+                    - id: 5
+                      name: staging
+                      created_at: '2027-01-11T09:00:00Z'
+                  summary: Two tags
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadAfter:
+                  value:
+                    after:
+                    - Must be the id of the last row seen, or 0 to start.
+                  summary: bad after
+          description: '`after` is not a number of 0 or more.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    post:
+      operationId: tags_create
+      description: 'A label to put on monitors. An organization has at most 100 tags
+        by default. Who may: an admin or the owner, or an organization `admin` key.'
+      summary: Add a tag
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - tags
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TagWriteRequest'
+            examples:
+              Payments:
+                value:
+                  name: payments
+                summary: payments
+        required: true
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+              examples:
+                Payments:
+                  value:
+                    id: 4
+                    name: payments
+                    created_at: '2027-01-11T09:00:00Z'
+                  summary: payments
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                CapitalOrSpace:
+                  value:
+                    name:
+                    - Lowercase letters a to z, digits, - and _ only, starting with
+                      a letter or a digit.
+                  summary: capital or space
+                TooLong:
+                  value:
+                    name:
+                    - Ensure this field has no more than 50 characters.
+                  summary: too long
+          description: '`name` is missing, longer than 50 characters, or has a character
+            a tag''s name may not have.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Only an admin or the owner makes, renames and deletes tags.
+            An unknown tag''s 404 and an invalid body''s 400 come first. An owner
+            or admin acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagNotAdded'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A tag named "payments" exists.
+                    code: name_taken
+                  summary: name taken
+                LimitReached:
+                  value:
+                    detail: This organization has reached its limit of 100 for max_tags.
+                    code: limit_reached
+                    limit: max_tags
+                    value: 100
+                  summary: limit reached
+          description: '`name_taken`: another tag of the organization has this name.
+            `limit_reached`: the organization has as many tags as it may: delete one
+            first.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/tags/{id}/:
+    patch:
+      operationId: tags_partial_update
+      description: 'Monitors keep the tag and routes keep filtering on it, by its
+        new name. Who may: an admin or the owner, or an organization `admin` key.'
+      summary: Rename a tag
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The tag's `id`, from `GET /t/<slug>/tags/`.
+        required: true
+        examples:
+          '4':
+            value: 4
+      tags:
+      - tags
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TagWriteRequest'
+            examples:
+              Pay:
+                value:
+                  name: pay
+                summary: pay
+        required: true
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+              examples:
+                Pay:
+                  value:
+                    id: 4
+                    name: pay
+                    created_at: '2027-01-11T09:00:00Z'
+                  summary: pay
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                CapitalOrSpace:
+                  value:
+                    name:
+                    - Lowercase letters a to z, digits, - and _ only, starting with
+                      a letter or a digit.
+                  summary: capital or space
+                TooLong:
+                  value:
+                    name:
+                    - Ensure this field has no more than 50 characters.
+                  summary: too long
+          description: '`name` is missing, longer than 50 characters, or has a character
+            a tag''s name may not have.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Only an admin or the owner makes, renames and deletes tags.
+            An unknown tag''s 404 and an invalid body''s 400 come first. An owner
+            or admin acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoTag:
+                  value:
+                    detail: Tag 4 not found.
+                  summary: no tag
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no tag of this organization
+            has this id.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                NameTaken:
+                  value:
+                    detail: A tag named "payments" exists.
+                    code: name_taken
+                  summary: name taken
+          description: '`name_taken`: another tag of the organization has this name.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    delete:
+      operationId: tags_destroy
+      description: 'Takes it off every monitor. A tag that an alert route filters
+        on is not deleted, even if the route is off: without the filter, the route
+        would send more alerts than somebody chose. Take it off those routes first.
+        Who may: an admin or the owner, or an organization `admin` key.'
+      summary: Delete a tag
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The tag's `id`, from `GET /t/<slug>/tags/`.
+        required: true
+        examples:
+          '4':
+            value: 4
+      tags:
+      - tags
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: No response body
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: 'Only an admin or the owner makes, renames and deletes tags.
+            An unknown tag''s 404 and an invalid body''s 400 come first. An owner
+            or admin acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoTag:
+                  value:
+                    detail: Tag 4 not found.
+                  summary: no tag
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no tag of this organization
+            has this id.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TagInUse'
+              examples:
+                TagInUse:
+                  value:
+                    detail: Alert routes filter on this tag. Take it off them first.
+                    code: tag_in_use
+                    routes:
+                    - 12
+                    - 13
+                  summary: tag in use
+          description: '`tag_in_use`: alert routes filter on it; `routes` has their
+            ids.'
         '429':
           headers:
             Retry-After:
@@ -15050,6 +16049,13 @@ components:
             (a new monitor''s, unless sent). An incident keeps the one its monitor
             had when it opened. The organization''s routes can send only the more
             severe to a destination.'
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonitorTag'
+          readOnly: true
+          description: Its tags, by name, which alert routes can filter on. `PUT /t/<slug>/monitors/<id>/tags/<tag_id>/`
+            puts one on it.
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -15154,6 +16160,7 @@ components:
       - severity
       - stale
       - state
+      - tags
       - team
       - time_to_detect_s
       - time_to_resolve_s
@@ -16635,6 +17642,13 @@ components:
             (a new monitor''s, unless sent). An incident keeps the one its monitor
             had when it opened. The organization''s routes can send only the more
             severe to a destination.'
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonitorTag'
+          readOnly: true
+          description: Its tags, by name, which alert routes can filter on. `PUT /t/<slug>/monitors/<id>/tags/<tag_id>/`
+            puts one on it.
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -16727,6 +17741,7 @@ components:
       - severity
       - stale
       - state
+      - tags
       - team
       - time_to_detect_s
       - time_to_resolve_s
@@ -16925,6 +17940,17 @@ components:
       - team_id
       - timeout_s
       - url
+    MonitorTag:
+      type: object
+      description: A tag on a monitor.
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+      required:
+      - id
+      - name
     MonitorTeamRequest:
       type: object
       description: Where the monitor goes.
@@ -18814,6 +19840,77 @@ components:
       - generated_at
       - monitors
       - window_days
+    Tag:
+      type: object
+      description: A label on monitors that alert routes filter on.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+          description: Lowercase letters a to z, digits, `-` and `_`, starting with
+            a letter or a digit. Unique in the organization.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - name
+    TagInUse:
+      type: object
+      description: 'The tag is not deleted: alert routes filter on it.'
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+          description: '`tag_in_use`.'
+        routes:
+          type: array
+          items:
+            type: integer
+          description: The ids of those routes.
+      required:
+      - code
+      - detail
+      - routes
+    TagNotAdded:
+      anyOf:
+      - $ref: '#/components/schemas/CodedError'
+      - $ref: '#/components/schemas/LimitReached'
+    TagPage:
+      type: object
+      description: A page of tags, by id.
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tag'
+      required:
+      - next
+      - results
+    TagWriteRequest:
+      type: object
+      description: A tag's name.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Lowercase letters a to z, digits, `-` and `_`, starting with
+            a letter or a digit. Unique in the organization. Spaces before and after
+            it are dropped.
+          maxLength: 50
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      required:
+      - name
     Team:
       type: object
       description: 'A team of the organization: a group of its people that owns monitors.'
@@ -19272,6 +20369,8 @@ tags:
   description: 'Where an organization''s alerts go: webhooks, Slack and email.'
 - name: routes
   description: Which alerts go to which destination.
+- name: tags
+  description: Labels on monitors, which routes filter on.
 - name: deliveries
   description: What was sent to each destination, each attempt, and what was not sent.
 - name: status

@@ -33,7 +33,7 @@ from rest_framework.views import APIView
 from accounts import services as accounts
 from accounts.models import Session, User
 from apikeys.models import ApiKey
-from monitors.models import AlertRoute, Incident, Monitor
+from monitors.models import AlertRoute, Incident, Monitor, Tag
 from notifications import ping
 from notifications import services as notifications
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
@@ -244,6 +244,16 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("route-detail", "options"): Case(200),
     ("route-detail", "patch"): Case(200, {"min_severity": "warning"}),
     ("route-detail", "delete"): Case(204),
+    ("monitor-tag", "options"): Case(200),
+    ("monitor-tag", "put"): Case(204),
+    ("monitor-tag", "delete"): Case(204),
+    ("tag-list", "get"): Case(200),
+    ("tag-list", "head"): Case(200),
+    ("tag-list", "options"): Case(200),
+    ("tag-list", "post"): Case(201, {"name": "new"}),
+    ("tag-detail", "options"): Case(200),
+    ("tag-detail", "patch"): Case(200, {"name": "renamed"}),
+    ("tag-detail", "delete"): Case(204),
     ("delivery-list", "get"): Case(200),
     ("delivery-list", "head"): Case(200),
     ("delivery-list", "options"): Case(200),
@@ -351,6 +361,7 @@ class Rows:
     deleted_destination: Destination
     # To acme-hook.
     alert_route: AlertRoute
+    tag: Tag
     colleague: Membership
     # An admin, whom the organization can be handed to.
     admin: Membership
@@ -387,6 +398,8 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "destination-restore pk": lambda rows: rows.deleted_destination.pk,
     "destination-ping pk": lambda rows: rows.destination.pk,
     "route-detail pk": lambda rows: rows.alert_route.pk,
+    "tag-detail pk": lambda rows: rows.tag.pk,
+    "tag_id": lambda rows: rows.tag.pk,
     "delivery-detail pk": lambda rows: rows.delivery.pk,
     "delivery-retry pk": lambda rows: rows.failed.pk,
     "session_id": lambda rows: rows.member_session,
@@ -528,6 +541,7 @@ def rows(callers, acme, globex, fake_check, monkeypatch) -> Rows:
         destination,
         deleted_destination,
         AlertRoute.objects.get(destination=destination),
+        Tag.objects.create(name="acme-payments"),
         colleague,
         admin,
         teammate,
@@ -540,6 +554,7 @@ def rows(callers, acme, globex, fake_check, monkeypatch) -> Rows:
                 "member@example.com",
                 "acme-web",
                 "acme-outage",
+                "acme-payments",
                 "acme-erp",
                 "acme-invitee@example.com",
                 "acme-colleague@example.com",

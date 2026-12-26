@@ -99,6 +99,30 @@ class RouteLostItsTarget(InvalidInputError):
         )
 
 
+class TagNotFound(NotFoundError):
+    def __init__(self, pk: int) -> None:
+        super().__init__(f"Tag {pk} not found.")
+        self.pk = pk
+
+
+class TagNameTaken(ConflictError):
+    def __init__(self, name: str) -> None:
+        super().__init__(f'A tag named "{name}" exists.', code="name_taken")
+        self.name = name
+
+
+class TagInUse(ConflictError):
+    """Without the tag, a route that filters on nothing else would match every
+    monitor."""
+
+    def __init__(self, routes: list[int]) -> None:
+        super().__init__(
+            "Alert routes filter on this tag. Take it off them first.",
+            code="tag_in_use",
+            routes=routes,
+        )
+
+
 class DaysNotStoredYet(UnavailableError):
     """More days of a report's period than report_sums.LIVE_DAYS are not stored
     yet: after the upgrade, or after the hourly job stopped."""

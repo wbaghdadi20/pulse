@@ -3,9 +3,10 @@
 - Status: accepted. Built 2026-12-26: the tables, who an opening goes to, an incident's
   severity, what a purge does to a route; then the organization's routes and a monitor's
   severity through the API, the default route and its warning; then the
-  preview of who would be told; then the fallback; then routes by team. Not built: tags,
-  personal and monitors' own routes, and making a fallback route or setting `alert_mode`
-  through the API: until then nobody can have a fallback.
+  preview of who would be told; then the fallback; then routes by team; then tags, on
+  monitors. Not built: tags as a filter through the API, personal and monitors' own
+  routes, and making a fallback route or setting `alert_mode` through the API: until then
+  nobody can have a fallback.
   Changed 2026-12-27, before the merge: filters are judged before a destination's state,
   and a destination's purge leaves the routes to it enabled; a fallback tells only the
   backups chosen when the incident opened.
@@ -462,6 +463,46 @@ An ending reads the team again from the database: the check that ends an inciden
 monitor before it probed. It does not lock the monitor, so a move not committed yet comes
 after it. That is one more query per alert.
 
+### Tags
+
+A tag is a label of the organization that monitors carry and routes filter on: twelve
+payment monitors need one route, and the thirteenth, once tagged, is not missed.
+
+| Who | May | Because |
+| --- | --- | --- |
+| Owner, admins (`MANAGE_TAGS`) | make, rename and delete tags | routes depend on this vocabulary |
+| The lead of the monitor's team, and above (`TAG_MONITOR`) | put a tag on the monitor, take it off | it decides which routes reach the monitor, as its severity does |
+| Every member, every key | read them | they read the monitors |
+
+Keys may do both, as their role would: a tag names no receiver. A monitor's contact gets
+no right from being it.
+
+**A name** is lowercase `a` to `z`, digits, `-` and `_`, at most 50 characters, held by
+`ck_tag_name` and `uq_tag_name`.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Refuse anything else, a capital too** (chosen) | two names that look the same are the same: no rule for case, accents or look-alike letters | no tag in another alphabet |
+| Lowercase what is sent | `Payments` is accepted | a client gets back another name than it sent |
+| Any text, unique ignoring case | every alphabet | `é` written in two ways, and a Cyrillic `а`, make two tags that look like one, and a route misses half its monitors |
+
+**A tag that a route filters on is not deleted**, the route disabled or not: `409`
+`tag_in_use` with the routes' ids. A route without its last tag would match every
+monitor. The foreign key of `route_tags` refuses, checked at the `DELETE`, so no reader
+has to be asked first. On monitors the tag simply goes, deleted monitors included, and
+`tag.deleted` says from how many: listing them would make an entry as large as the
+organization.
+
+Locks: a change of a tag takes the organization's row, then the tag `FOR UPDATE`. Tagging
+a monitor takes the monitor `FOR NO KEY UPDATE`, for the count and for the team it is in
+now, then the tag `FOR KEY SHARE`: a deletion waits, and takes the new link too. Without
+that lock the link's foreign key failed at the commit, a 500 (`test_tag_races.py`).
+A tag's deletion and a monitor's purge both delete rows of `monitor_tags` before they
+touch `route_tags`: in opposite orders they deadlock when a route of the monitor's own
+has the tag.
+
+A page of monitors reads their tags in its own query, whatever their number.
+
 ## Options
 
 ### What a filter and a destination's state decide
@@ -658,8 +699,9 @@ step waits at most 5 s for its lock, then `migrate_all` stops and can be run aga
 
 Defaults in `orgs/limits.py`, per organization later. All are product policy, not safety
 rules: they may differ per organization. Each is enforced by the change that lets people
-create the thing: the first two are, counted under the organization's lock when one is made
-or restored, `409` `limit_reached`. An organization already over one keeps what it has. A
+create the thing: destinations, routes and tags of the organization are, counted under its
+lock when one is made or restored, and the tags of a monitor under the monitor's; `409`
+`limit_reached`. An organization already over one keeps what it has. A
 deleted destination does not count, one switched off does; a disabled route counts.
 
 What is a safety rule, and never negotiable, is in the database: one delivery per
@@ -677,7 +719,7 @@ time, without bound.
 | Organization routes | 200 | Measured above at 200 |
 | Routes per person, and per monitor | 10, 10 | Assumed: two per destination. An event reads at most 200 + 10 + 10 |
 | Tags | 100 | Measured above with every route carrying 100 |
-| Tags per monitor | 20 | A page of 100 monitors then carries 2,000, about 70 KB. Check on real tags |
+| Tags per monitor (`tags_per_monitor`) | 20 | A page of 100 monitors then carries 2,000, about 70 KB. Assumed enough: a monitor has a few dimensions (service, environment, customer). Check the largest count in `monitor_tags` |
 | Fallback decisions per opening | 1 | `fallback_at`, set by one conditional `UPDATE` |
 | Fallback decisions per organization and sweep (`BATCH`) | 20 | A turn is then under a second, below. An organization with more openings unheard at once waits for its next turn, a sweep or more later, for each 20, unless a worker's next attempt decides first. Check with `fallbacks_swept` |
 | Age of the sweep at which no further turn begins (`DECIDE_FOR_S`) | 30 s | Half its hard limit of 60 s. The longest turn computed is 0.8 s, so the other half is for turns many times slower and for a slow queueing before them |
@@ -731,6 +773,8 @@ What they add up to:
   membership yet: the change that does also disables the routes that name it.
 - A route may name a monitor and a team that the monitor is not in. It matches nothing
   until the monitor moves there, and nothing says so.
+- The monitor list has no filter by tag.
+- A deleted tag is not restored, and neither are its places on monitors.
 - A route changes who hears of the next opening only. Who was told an opening still
   hears its ending, even with the route deleted.
 - An `incidents` row from before this release, or written by the previous one, is
@@ -772,6 +816,10 @@ What they add up to:
   explicit handoff of an open incident, a named and audited act that adds to `backups`.
 - An organization asks for several levels, or for somebody to be told when nobody
   reacts: that is escalation, a design of its own.
+- `limit_reached` for `tags_per_monitor` or `max_tags`: raise it for that organization,
+  after measuring a page of monitors and an opening with that many.
+- An organization asks for tags in its own alphabet: allow more letters, normalized
+  (NFKC) and compared without case by the database.
 - One release after this one: drop the triggers, their functions and
   `destinations.needs_route`, marked `# contract:`.
 - `alert_not_routed` lines in an organization that has destinations: somebody expects an

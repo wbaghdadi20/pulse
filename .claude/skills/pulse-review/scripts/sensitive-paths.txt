@@ -236,6 +236,10 @@ monitors/purge.py
 monitors/routes.py
 monitors/route_views.py
 monitors/route_serializers.py
+# Who may tag a monitor, which decides the routes that match it
+monitors/tags.py
+monitors/tag_views.py
+monitors/tag_serializers.py
 monitors/retention.py
 orgs/management/commands/purge.py
 orgs/management/commands/purge_dry_run.py
@@ -250,6 +254,7 @@ tests/orgs/test_organization_deletion.py
 tests/orgs/test_organization_deletion_race.py
 tests/monitors/test_purge*.py
 tests/monitors/test_rout*.py
+tests/monitors/test_tag*.py
 # The audit trail
 audit/
 orgs/operator_log.py

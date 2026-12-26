@@ -38,6 +38,7 @@ ROUTE_DESTINATION_FOREIGN_KEY = (
 )
 ROUTE_MONITOR_FOREIGN_KEY = "alert_routes_monitor_id_7151a43d_fk_monitors_id"
 ROUTE_TEAM_FOREIGN_KEY = "alert_routes_team_id_1c0c3a33_fk_teams_id"
+ROUTE_TAG_FOREIGN_KEY = "route_tags_tag_id_52a84442_fk_tags_id"
 TAG_NAME_MAX_LENGTH = 50
 EXPECTABLE_CODES = range(200, 600)
 MAX_EXPECTED_CODES = 20
