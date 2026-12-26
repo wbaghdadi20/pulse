@@ -17,15 +17,11 @@ PER_RUN = timedelta(days=31)
 # of its row; an invalid check's share is unknown. A check at an interval over an hour
 # also covers the hours without a row after it: up to the shortest interval in force in
 # its hour, and to a deletion, so never more than was measured where this release did.
-# Never past the roll-up's end: a row there would mark hours as summed up that are not.
-ESTIMATE = f"""
-    WITH picked AS (
-        SELECT id, created_at FROM monitors
-    ),
-    cut AS (
-        SELECT %(start)s::timestamptz - interval '2 days' AS periods_from
-    ),
-    {timeline.ALIVE},
+# CTEs after `rows`, the hourly rows to read, and timeline.ALIVE, up to `estimated`: the
+# hours without a time, and those a check of a row covers after it, which can have a time
+# already. The hourly job stores them (ESTIMATE), a read before it gives the same ones
+# (uptime.TIME).
+HOURS = f"""
     intervals AS (
         SELECT monitor_id, interval_s,
                CASE WHEN lag(starts) OVER by_start IS NULL
@@ -49,9 +45,8 @@ ESTIMATE = f"""
                maintenance_checks, failures - maintenance_failures AS down,
                degraded - maintenance_degraded AS slow, judged_ms,
                lead(hour) OVER (PARTITION BY monitor_id ORDER BY hour) AS next_hour
-        FROM check_hours
-        WHERE hour >= (SELECT periods_from FROM cut)
-          AND hour < %(stop)s::timestamptz + interval '1 day'
+        FROM rows
+        WHERE (SELECT waiting FROM to_estimate)
           AND (checks + invalid_checks > 0 OR judged_ms IS NULL)
     ),
     reaches AS (
@@ -75,7 +70,6 @@ ESTIMATE = f"""
         LEFT JOIN folded_hours
           ON folded_hours.monitor_id = stored.monitor_id
          AND folded_hours.hour = stored.hour
-        WHERE stored.hour < %(stop)s
         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, stored.next_hour
     ),
     spread AS (
@@ -87,7 +81,7 @@ ESTIMATE = f"""
         ) AS hours (hour)
         WHERE reaches.judged_ms IS NULL OR hours.hour > reaches.hour
     ),
-    monitored AS (
+    in_force AS (
         SELECT spread.*,
                coalesce(sum({
     timeline.milliseconds(
@@ -104,19 +98,43 @@ ESTIMATE = f"""
               OR runs.run_starts < spread.checked_hour + interval '1 hour'
                  AND coalesce(runs.previous_ends <= spread.checked_hour, true))
         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
-    )
+    ),
+    estimated AS (
+        SELECT monitor_id, hour, checked_hour,
+               coalesce(ms * checks / nullif(made, 0), 0)
+                   - coalesce(ms * maintenance_checks / nullif(made, 0), 0) AS judged_ms,
+               coalesce(ms * down / nullif(made, 0), 0) AS down_ms,
+               coalesce(ms * slow / nullif(made, 0), 0) AS degraded_ms,
+               coalesce(ms * maintenance_checks / nullif(made, 0), 0) AS maintenance_ms
+        FROM in_force
+        WHERE hour = checked_hour OR ms > 0
+    )"""
+
+# Never past the roll-up's end (`until`): a row there would mark hours as summed up that
+# are not. An hour of `stop` or later is only read for where the check before it ends.
+ESTIMATE = f"""
+    WITH picked AS (
+        SELECT id, created_at FROM monitors
+    ),
+    cut AS (
+        SELECT %(start)s::timestamptz - interval '2 days' AS periods_from
+    ),
+    {timeline.ALIVE},
+    rows AS (
+        SELECT * FROM check_hours
+        WHERE hour >= (SELECT periods_from FROM cut)
+          AND hour < %(stop)s::timestamptz + interval '1 day'
+    ),
+    to_estimate AS (SELECT true AS waiting),
+    {HOURS}
     INSERT INTO check_hours (
         monitor_id, hour, checks, failures, latency_buckets,
         judged_ms, down_ms, degraded_ms, maintenance_ms, time_estimated
     )
     SELECT monitor_id, hour, 0, 0, '{{}}',
-           coalesce(ms * checks / nullif(made, 0), 0)
-               - coalesce(ms * maintenance_checks / nullif(made, 0), 0),
-           coalesce(ms * down / nullif(made, 0), 0),
-           coalesce(ms * slow / nullif(made, 0), 0),
-           coalesce(ms * maintenance_checks / nullif(made, 0), 0), true
-    FROM monitored
-    WHERE hour = checked_hour OR ms > 0
+           judged_ms, down_ms, degraded_ms, maintenance_ms, true
+    FROM estimated
+    WHERE checked_hour < %(stop)s
     ON CONFLICT (monitor_id, hour) DO UPDATE
     SET judged_ms = EXCLUDED.judged_ms,
         down_ms = EXCLUDED.down_ms,
