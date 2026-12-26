@@ -53,7 +53,9 @@ class JWTAuthentication(BaseAuthentication):
                 )
         # Inside a tenant, IsMember turns a non-member away.
         open_session = Session.objects.select_related("user").filter(
-            session_is_open(claims.session_id, now), user_id=claims.user_id
+            session_is_open(claims.session_id, now),
+            user_id=claims.user_id,
+            user__is_active=True,
         )
         session = mfa.with_second_factor(open_session).first()
         if session is None:

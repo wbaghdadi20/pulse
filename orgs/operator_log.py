@@ -22,6 +22,7 @@ class OperatorAction(StrEnum):
     ORGANIZATION_DROPPED = "organization.dropped_unclaimed"
     SECRETS_REENCRYPTED = "secrets.reencrypted"
     MFA_RESET = "mfa.reset"
+    USER_DEACTIVATED = "user.deactivated"
     SLUG_HELD = "slug.held"
     # By its owner, through the API, or restored by an operator (docs/adr/0061).
     ORGANIZATION_DELETED = "organization.deleted"

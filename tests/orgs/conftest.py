@@ -8,7 +8,8 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from orgs.models import Membership
+from orgs import invites
+from orgs.models import Invite, Membership
 from tests.conftest import TenantClient, membership_of, token_for
 
 PASSWORD = "a long passphrase for the members tests"
@@ -53,3 +54,20 @@ def mail_on(settings):
     settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
     settings.PULSE_PUBLIC_URL = "https://pulse.example.com"
     return settings
+
+
+def left_pending(member: Membership, role: Membership.Role) -> tuple[Invite, str]:
+    """An invite made to a member before they joined with another one, still
+    pending, and its token."""
+    assert member.user is not None
+    token = f"token of the older invite of {member.pk}"
+    now = timezone.now()
+    invite = Invite.objects.create(
+        organization=member.organization,
+        email=member.user.email,
+        role=role,
+        token_hash=invites.token_hash(token),
+        created_at=now,
+        expires_at=now + invites.INVITE_TTL,
+    )
+    return invite, token

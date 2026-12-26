@@ -58,6 +58,22 @@ class NoAccountToRecover(NotFoundError):
         super().__init__("No account that can log in has this email.")
 
 
+class NoSuchAccount(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("No account has this email.")
+
+
+class OwnsOrganizations(ConflictError):
+    """Deactivating their owner would leave these with nobody to run them."""
+
+    def __init__(self, slugs: list[str]) -> None:
+        super().__init__(
+            f"It owns {', '.join(slugs)}: ownership is transferred first (POST "
+            "/t/<slug>/ownership/), or the organization deleted. Nothing changed."
+        )
+        self.slugs = slugs
+
+
 class PasswordResetOff(NotFoundError):
     """Pulse sends no mail: the reset routes do not exist."""
 

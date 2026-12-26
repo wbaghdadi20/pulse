@@ -356,6 +356,8 @@ def accept_invite(user: User, token: str, now: datetime | None = None) -> Member
     now = now or timezone.now()
     with transaction.atomic():
         invite = claim(token, user.email, "token", now)
+        if not members.hold_active_account(user.pk):
+            raise InvalidInvite("token")
         membership = join(invite, user, now)
     log_joined(invite, membership)
     return membership
