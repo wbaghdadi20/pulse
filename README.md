@@ -1730,6 +1730,13 @@ Each answers the monitor or the team, with `"availability_target": "99.900"`.
   not.
 - **A monitor does not take its team's target.** A team's target judges the mean
   of its monitors; each monitor is judged only by its own.
+- **Dated from the next UTC day.** `availability_target` is the target last set,
+  `availability_target_from` the day it applies from, and
+  `availability_target_in_force` the one that applies today. A target given when a
+  monitor is created applies from that day. The last change of a day replaces the
+  others, and sending the target in force again cancels a pending one. The report
+  does not use these days yet: it judges every period by the target last set
+  ([ADR 0065](docs/adr/0065-reports-by-time.md), part 3).
 - **Audited**: the change is in `monitor.updated` or `team.updated`, before and
   after, as `"99.900"`.
 
@@ -1984,6 +1991,8 @@ by a trigger on `monitors` whenever a monitor is created or its team changes,
 whoever writes it, [ADR 0055](docs/adr/0055-reliability-reporting.md)),
 `monitor_interval_periods` (when each monitor was monitored, and at which interval,
 written the same way, [ADR 0065](docs/adr/0065-reports-by-time.md)),
+`monitor_target_versions` and `team_target_versions` (from which UTC day each
+availability target applies, written with every change of one),
 `purged_monitors` and `incident_summaries` (what the purge keeps of a monitor and
 its incidents for the reliability report, [docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), `api_keys`,
 `audit_events` ([docs/OPERATIONS.md, _What is recorded_](docs/OPERATIONS.md#what-is-recorded)), and its `destinations`, `notifications`,
@@ -2288,6 +2297,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | A monitor's `degraded_latency_ms` is null, or from 1 to below its `timeout_s` × 1000 | `ck_monitor_degraded_below_timeout` (check) | 400 on `degraded_latency_ms`, also when `timeout_s` was the field lowered |
 | A team's `degraded_latency_ms` is null, or from 1 to 29,999 | `ck_team_degraded_latency_range` (check), also the serializer's bounds: the API answers 400 before Postgres sees it | 500, a bug      |
 | A monitor's or a team's `availability_target` is null, or from 90 to 99.999 | `ck_monitor_availability_target_range`, `ck_team_availability_target_range` (checks), also the serializers' bounds: the API answers 400 before Postgres sees it | 500, a bug      |
+| A monitor and a team have one target per UTC day, null or from 90 to 99.999 | `uq_monitor_target_version`, `uq_team_target_version` (unique on the id and `effective_from`), `ck_monitor_target_version_range`, `ck_team_target_version_range` (checks) | 500, a bug: a change holds the row's lock and replaces the day's version |
 | A monitor expects classes `2xx` to `5xx` and codes 200 to 599, at most 20 codes, and at least one class or code | `ck_monitor_status_classes_valid`, `ck_monitor_status_codes_valid`, `ck_monitor_expects_a_status` (checks), also the serializer's rules: the API answers 400 before Postgres sees it | 500, a bug      |
 | One organization per slug     | `uq_organization_slug` (unique)                                                          | 409             |
 | An organization's schema is named after its id, and is no other's | `ck_organization_schema_name_is_id` (check: `org_` and the id, or `public`), `uq_organization_schema_name` (unique) | 500, logged at ERROR: ids and schemas disagree |

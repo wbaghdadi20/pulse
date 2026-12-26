@@ -535,8 +535,8 @@ flowchart TB
     subgraph infra ["Infrastructure"]
         accmodels["<b>accounts/models.py</b><br/>[Django ORM, argon2]<br/>User: email and password hash;<br/>Session, RefreshToken, AccountEvent,<br/>RecoveryProof"]
         orgmodels["<b>orgs/models.py</b><br/>[Django ORM, django-tenants]<br/>Organization (objects.active(): those<br/>that can be served), Membership, Invite,<br/>in public"]
-        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, CheckDay,<br/>MonitorTeamPeriod, MonitorIntervalPeriod, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
-        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
+        models["<b>monitors/models.py</b><br/>[Django ORM]<br/>Monitor with its team and contact, Check<br/>with its outcome, CheckHour, CheckDay,<br/>MonitorTeamPeriod, MonitorIntervalPeriod,<br/>MonitorTargetVersion, Incident<br/>(availability or latency), Alert,<br/>in each organization's schema"]
+        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamTargetVersion,<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
         keymodels["<b>apikeys/models.py</b><br/>[Django ORM]<br/>ApiKey: prefix, sha256, a team or none,<br/>a role, its creator's membership id;<br/>in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>redis_client"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
@@ -861,6 +861,8 @@ erDiagram
     MONITOR ||--o{ CHECK_HOUR : "is summed up in"
     MONITOR ||--o{ MONITOR_TEAM_PERIOD : "was in teams, by id"
     MONITOR ||--o{ MONITOR_INTERVAL_PERIOD : "was monitored, by id"
+    MONITOR ||--o{ MONITOR_TARGET_VERSION : "had targets, by id"
+    TEAM ||--o{ TEAM_TARGET_VERSION : "had targets, by id"
     MONITOR ||--o{ CHECK_DAY : "is summed up daily in, by id"
     MONITOR ||--o| PURGED_MONITOR : "leaves when purged, by id"
     MONITOR ||--o{ INCIDENT_SUMMARY : "leaves one per incident when purged, by id"
@@ -1138,6 +1140,20 @@ erDiagram
         timestamptz since
         timestamptz until "nullable: still monitored"
     }
+    MONITOR_TARGET_VERSION {
+        bigint id PK
+        bigint monitor_id "no foreign key: outlives the purge"
+        date effective_from "UTC; one version a day"
+        numeric availability_target "nullable: none from that day"
+        timestamptz set_at
+    }
+    TEAM_TARGET_VERSION {
+        bigint id PK
+        bigint team_id "no foreign key: outlives the team"
+        date effective_from "UTC; one version a day"
+        numeric availability_target "nullable: none from that day"
+        timestamptz set_at
+    }
     PURGED_MONITOR {
         bigint id PK "the purged monitor's"
         bigint team_id "nullable: organization level; no foreign key"
@@ -1210,6 +1226,7 @@ erDiagram
 | `check_days` | `uq_check_day` unique `(monitor_id, day, team_id)`, nulls not distinct; `check_days_day_idx` on `(day)` | a day is stored once, however often the roll-up runs or races (`ON CONFLICT DO NOTHING`); a report's period, and "how far has the daily roll-up got" (ADR 0055) |
 | `monitor_team_periods` | `uq_monitor_team_open` unique `(monitor_id)` where `until IS NULL`; `ck_monitor_team_period` check `until` null or `>= since`; `team_periods_monitor_since_idx` on `(monitor_id, since)`; triggers `monitor_team_created` and `monitor_team_changed` on `monitors` | one current team per monitor, whoever writes `monitors.team_id` (the previous release and a psql prompt included); "which team was it in at this moment" (ADR 0055) |
 | `monitor_interval_periods` | `ex_monitor_interval_overlap` exclusion (GiST) on the monitor and `tstzrange(since, until)`; `ck_monitor_interval_period` check `until` null or `>= since`; `interval_periods_since_idx` on `(monitor_id, since)`; triggers `monitor_interval_created`, `monitor_interval_changed` and `monitor_interval_removed` on `monitors` | a monitor's periods never overlap and at most one is open, whoever writes `monitors.interval_s` or `deleted_at` or removes the row (the previous release and a psql prompt included) (ADR 0065) |
+| `monitor_target_versions`, `team_target_versions` | `uq_monitor_target_version` unique `(monitor_id, effective_from)`, `uq_team_target_version` unique `(team_id, effective_from)`; `ck_monitor_target_version_range`, `ck_team_target_version_range` check null or 90 to 99.999 | a monitor or a team has one target a day, however many changes race; also the index behind "the target of this day" (ADR 0065) |
 | `incident_summaries` | `ck_incident_summary_kind` check `availability` or `latency`; `ck_incident_summary_ending` check `recovered` or `monitor_deleted`; `summaries_resolved_at_idx` on `(resolved_at)`, `summaries_monitor_id_idx` on `(monitor_id)` | a purged monitor's incidents counted by the report as before; the report's period and the horizon's deletion (ADR 0059) |
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
 | `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
@@ -1256,10 +1273,22 @@ at which interval, is kept the same way in `monitor_interval_periods`
 when a row is removed), from the migration that added it on: two periods that touch
 are a change of interval, a gap is time it was deleted. Restoring an organization
 makes the time it was deleted such a gap (`monitors.intervals.resume`). No figure
-reads it yet ([ADR 0065](docs/adr/0065-reports-by-time.md)). Each monitor's complete UTC
+reads it yet ([ADR 0065](docs/adr/0065-reports-by-time.md)).
+
+The `availability_target` of a monitor and of a team is the one last set. From
+which UTC day each one applies is in `monitor_target_versions` and
+`team_target_versions`, written by the services with the column
+(`monitors/target_history.py`): a change applies from the next day, a target given
+at a monitor's creation from that day, and null ends one. A day's target is the
+version with the newest `effective_from` on or before it; no job runs at midnight.
+The API shows it as `availability_target_from` and `availability_target_in_force`;
+the report does not read it yet (ADR 0065, part 3).
+
+Each monitor's complete UTC
 days are summed up once into `check_days`, a row per team it was in that day, and
 never changed: they reference nothing either, and are kept
-`PULSE_DAILY_ROLLUP_DAYS` days (400), with the team and interval periods that ended within them.
+`PULSE_DAILY_ROLLUP_DAYS` days (400), with the team and interval periods that ended within them and the target
+versions in force on them.
 A purged monitor leaves a `purged_monitors` row (ids and times) and one
 `incident_summaries` row per incident (kind, times, how it ended; no cause), so the
 report gives the same figures for the periods it lived in; both go at the same
@@ -2297,7 +2326,7 @@ sequenceDiagram
     W->>DB: newest check_days.day, then the oldest monitor alive since
     W->>DB: INSERT INTO check_days, the next complete days (31 at most), ON CONFLICT DO NOTHING
     W->>DB: DELETE checks kept long enough, check_hours past 91 days
-    W->>DB: DELETE check_days, ended team and interval periods, incident summaries and purged monitors past PULSE_DAILY_ROLLUP_DAYS
+    W->>DB: DELETE check_days, ended team and interval periods, incident summaries, purged monitors and target versions no day kept needs, past PULSE_DAILY_ROLLUP_DAYS
     W->>DB: COMMIT
     Note over W: one log line: hours and days summed up, checks, hours and days deleted
 ```
@@ -2767,12 +2796,12 @@ table after them lists every record.
 | [0057](docs/adr/0057-pulse-side-network-failures.md) | Accepted, readers built (the references, the probe and the writer in the next release; the `network` signal and the metric with readiness and metrics): references per network scope (`public`, `private`), a target's scope from its address; only connection-level failures judged again, never an answer or `tls`; a check whose connection failed while every reference of its scope failed too is `invalid`, keeps what was observed, and judges nothing: no incident, no `last_checked_at`, left out of uptime and coverage, counted apart in `check_hours.invalid_checks`; a failing reference is evidence, not proof |
 | [0058](docs/adr/0058-readiness-and-pipeline-health.md) | Accepted; the tick's container built: `enqueue_due_checks` on the queue `scheduler`, taken only by the `scheduler` container (one process, `default` network only, 80 s to stop, `PULSE_SCHEDULER_MEMORY`), so a stopped scheduler and a stopped worker can be told apart. `GET /ready/pipeline` built with `scheduler`, `checking`, `redis` and `delivering` (overdue work with nothing attempted, or a relay, Slack or receivers in 3 organizations unreachable): `ok` or `degraded` to anyone, the signals to `PULSE_METRICS_TOKEN`, computed in the API at most every 10 s, each within `PULSE_DEPENDENCY_TIMEOUT_S`; thresholds are constants; no outbound heartbeat |
 | [0059](docs/adr/0059-purge.md) | Accepted, built in four parts: a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents and alerts, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is being sent under its lease, and ends the rest `skipped`; amended 2026-12-16: its notifications, deliveries and attempts stay, stripped to an allowlist (`notifications/history.py`), `content_purged_at` set and never sent again (the claim, the sweep, a check right before the request); a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; a destination past `purge_after` has its deliveries stripped the same way, never a shared notification, and is deleted when no delivery names it, else emptied (`purged_at`, no secret or configuration) and kept as a name; one `monitor.purged` or `destination.purged` audit entry by the system; first, each deleted organization past `purge_after`: its schema dropped (never while `public` holds a tenant table or `migrate_all` holds its advisory lock), its memberships and invites deleted, its row kept with ids, dates and slug (checks `ck_organization_purged` and others), the slug held `PULSE_SLUG_REUSE_DAYS` then released by one statement, `make hold-slug` holding one for ever, `organization.purged` in the operator log; requests and tasks in a dropped schema fail closed (404, no retry); `pulse.E042` refuses a start while `public` holds a tenant table |
-| [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period |
+| [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact check ratio (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; the target set now judges every period (0065, part 3, dates each target; the report does not read the dates yet) |
 | [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose grace period is over and whose schema is gone; every request under its slug answers as an unknown slug; the owner deletes it (`DELETE /t/<slug>/`, 202) and restores it before `purge_after` (`POST /me/organizations/<slug>/restore`, everyone else 404), the restore ending every delivery still waiting |
 | [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Accepted, built in steps: the README is a front page of at most 15 KB with a map of the docs by reader; every other section has one home by its reader (`docs/guide/`, `docs/API.md`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/BACKUPS.md`, `docs/HEALTH.md`, `docs/DEPLOY.md`, `docs/DEVELOPMENT.md`, `docs/RELEASES.md`), moved unchanged once its facts are right; the README keeps a _Moved sections_ table for good, for the names released code prints |
-| [0065](docs/adr/0065-reports-by-time.md) | Accepted, part 1 built: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones; no figure reads it yet |
+| [0065](docs/adr/0065-reports-by-time.md) | Accepted, part 1 and the recording of part 3 built. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones; no figure reads it yet. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report still judges by the target set now |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2807,8 +2836,8 @@ request.
 | A monitor whose team was deleted comes back at organization level | restorable by the owner and admins only | accepted: ADR 0048 |
 | A day is stored once and never again | a check saved for a stored day after it was stored (none in normal operation) is not in its figures | accepted: ADR 0055 |
 | Checks are given to a team by the hour | a monitor moved at 14:30 counts that hour in the team it left | accepted: ADR 0055 |
-| A target has no history | the target set now judges every period shown: lowering one turns last month's "missed" into "met" (the figures stay) | accepted: ADR 0060; a history when a client wants contractual reports |
-| A purged monitor or a deleted team loses its target | its past verdict disappears while its figures stay (`purged_monitors` keeps ids and times only, ADR 0059) | accepted: ADR 0060 |
+| The report does not read the target history yet | the target set now judges every period shown: lowering one turns last month's "missed" into "met" (the figures stay). Which target applied on which day is recorded since the migration that added it | the report's verdicts per target: ADR 0065, part 3 |
+| A purged monitor or a deleted team loses its verdict | it disappears while its figures stay: the report reads the target on the row. Its target versions stay as long as its days | the report's verdicts per target: ADR 0065, part 3 |
 | A monitor deleted then restored | days stored while it was deleted have no row for it; on days not stored yet at the restore, its hours in between count as without checks | accepted: ADR 0055 |
 | The first daily roll-up after the upgrade | days whose hourly rows were already gone (older than 91 days) are stored as days without checks; 400 days take 13 hourly runs, the report computing the days not stored yet meanwhile | accepted: ADR 0055 |
 | The reliability report counts checks, not time | availability is the share of checks not down, a team's the mean of its monitors', incident time in monitor-seconds: not a contractual SLA figure | ADR 0055, "When to revisit": a client asks for SLA reports |

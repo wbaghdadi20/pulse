@@ -1,13 +1,14 @@
 # 65. Reports by time
 
-- Status: accepted. Part 1, the interval history, built 2026-12-25. It only
-  records: no figure reads it yet.
+- Status: accepted. Part 1, the interval history, built 2026-12-25; part 3, dated
+  targets, its recording built 2026-12-26. Both only record: no figure and no
+  verdict reads them yet. Part 2, figures by time, is not built.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then
   contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft deletion),
   [ADR 0055](0055-reliability-reporting.md) (the reliability report; its part 1 is
-  the model for this one), [ADR 0061](0061-deleted-organizations.md) (deleted
-  organizations).
+  the model for this one), [ADR 0060](0060-availability-targets-and-error-budgets.md)
+  (targets), [ADR 0061](0061-deleted-organizations.md) (deleted organizations).
 
 ## Part 1: when each monitor was monitored, and at which interval
 
@@ -142,3 +143,125 @@ organization's schema, with no foreign key: a period outlives its monitor's purg
   hold the monitor's row, or opens a period before the last one ended.
 - Postgres is replaced by a store without triggers, or the schema-per-organization
   model changes (ADR 0026): the services become the writer.
+
+## Part 3: from which day a target applies
+
+### Context
+
+A monitor and a team each hold one availability target, the one last set (ADR
+0060). The report judges every period by it, so a target lowered today turns last
+month's "missed" into "met", and a purged monitor or a deleted team loses its past
+verdicts with its row. For a verdict that stays, each target needs the days it
+applied to. As in part 1, that cannot be found out later, so it is recorded before
+the report reads it.
+
+Three services write a target: `create_monitor`, `update_monitor` and
+`change_team`. No release has the two columns: they first ship together with this
+history.
+
+### Options
+
+#### When a change applies
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **From the next UTC day** | a day, the smallest thing the report stores, has one target; no day already begun is judged by a target set after it began | a target set this morning is not in force until tomorrow |
+| At once, inside the day | no wait | a day with two targets has no figures to judge either by: `check_days` holds whole days |
+| From the day it was set | no wait either | a bad day's target could be lowered before the day is over |
+
+A target given when a monitor is created applies from that day: the monitor has no
+figure before it. The day is the UTC day of `created_at`. A team is created
+without a target.
+
+#### Who writes the history
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The services, in the transaction that changes the column** | one Python function for monitors and teams, its rules (the last change of a day, a cancelled one) tested as code | a target changed by a hand-written UPDATE is not recorded |
+| A trigger on each table, as part 1's | that UPDATE is recorded too | the same rules in PL/pgSQL, in two apps. Part 1 needs one because the previous release writes `interval_s` and removes rows; no release writes a target without this history |
+
+#### What is stored
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **A version per change: `effective_from`, and the target or null** | one unique key keeps versions from overlapping, and a change closes nothing | the end of a version is read from the next one |
+| Periods with a start and an end, as part 1's | an end in each row | two rows to keep in step at each change, and an exclusion constraint. Part 1 needs ends for its gaps; here a gap is a version with null |
+
+#### Targets set before the migration
+
+They apply from the UTC day after it. Since when each was in force is not known in
+the table, and a guess would look like a record. The audit log holds the changes,
+but they were made when a target judged every period. Only installations built from
+untagged `main` have any.
+
+### Decision
+
+`monitor_target_versions` (`monitor_id`, `effective_from`, `availability_target`,
+`set_at`) and `team_target_versions` (`team_id`, the same), in each organization's
+schema, with no foreign key: a version outlives its monitor's purge and its team's
+deletion. **A day belongs to the version with the newest `effective_from` on or
+before it.** Nothing runs at midnight.
+
+| Event, on UTC day D | Versions |
+| --- | --- |
+| A monitor is created with a target | one from D |
+| A target is set or changed | one from D+1 |
+| It is changed again on D | the one from D+1 is replaced |
+| The target in force on D is set again | the one from D+1 is deleted |
+| A target is removed | one from D+1, null |
+| The stored target is sent again | none |
+| The monitor or team is deleted, restored or purged, or the monitor moves | none |
+
+```text
+ day             1        2 ... 9      10             11 ... 14   15
+ target last set 99.9     99.9         99.5, 99.0     99.0        99.0
+ in force        (none)   99.9         99.9           99.0        99.0
+ versions                 99.9 from 2                 99.0 from 11
+```
+
+- `monitors/target_history.py` writes them, under the row lock the service already
+  holds on the monitor or the team. The hourly job, which takes no such lock,
+  deletes only versions no change touches. Of two changes at once the second waits and replaces the first's version. A change that
+  waits for a deletion is a 404 and writes nothing.
+- D is read from the database's clock, after the lock. If that clock steps back
+  over midnight, versions dated later than the new D+1 are replaced too, so the
+  last change always wins. No change moves the target of a day up to its own D.
+- A monitor's and a team's answers keep `availability_target`, the one last set,
+  and add two read-only fields: `availability_target_from`, the first day of the
+  newest version, and `availability_target_in_force`, today's target. `_from`
+  alone would not say what applies while a change is pending.
+- `uq_monitor_target_version` and `uq_team_target_version` allow one version per
+  day; `ck_monitor_target_version_range` and `ck_team_target_version_range` hold
+  the range of ADR 0060.
+- The migrations (`monitors` 0039, `teams` 0004) are expand steps: v0.2.0 reads and
+  writes neither the tables nor the columns they come from.
+- The hourly job deletes a version once another one had replaced it by the oldest
+  day kept (`PULSE_DAILY_ROLLUP_DAYS`), and every version of a monitor or team that
+  has neither a row nor a day kept. The one in force on the oldest day stays,
+  whatever its age.
+
+### Known limits
+
+- Until the report reads the versions, the target last set judges every period
+  (ADR 0060, part 2).
+- A target changed in SQL, not through Pulse, changes the column and not the
+  history. The next change through Pulse is recorded as usual.
+- A change that reads the clock just before midnight and commits just after it
+  applies from the day it committed in.
+- A monitor whose row the previous release removes (v0.2.0 has no soft deletion)
+  loses its versions at the next hourly run: it leaves no `purged_monitors` row.
+- Not built, each with what would bring it back:
+  - A target for part of a day, or from a past or a chosen future day: a contract
+    whose target starts on a fixed date.
+  - Approving a change of target: an organization that must control who loosens one.
+    The audit log says who did.
+  - The history in the API: someone needs to see a target's past outside the report.
+
+### When to revisit
+
+- A release writes a target without this code, or targets are changed in SQL as a
+  routine: a trigger becomes the writer, as in part 1.
+- `uq_monitor_target_version` or `uq_team_target_version` ever refuses a change: a
+  writer does not hold the row's lock.
+- Reports in an organization's own time zone are wanted: a day is then no longer a
+  UTC day, for the targets and for `check_days`.
