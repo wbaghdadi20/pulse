@@ -74,6 +74,7 @@ from .models import (
     Monitor,
     MonitorTargetVersion,
 )
+from .report_sums import TeamFilter
 from .state import state_of
 from .thresholds import Threshold
 from .verdict import Observation, Verdict
@@ -788,18 +789,42 @@ def get_breakdown(
 def get_reliability(
     days: int | None = None,
     month: str | None = None,
-    team: int | Literal["none"] | None = None,
+    team: TeamFilter = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """The reliability report over `days` UTC days or a UTC `month` (YYYY-MM), for
+    """The reliability report over `days` UTC days or a UTC `month` (YYYY-MM), of
     every monitor, one team's part (`team`, its id) or the part in no team
     (NO_TEAM). Every member and API key reads it (docs/adr/0036). `now` is
     injectable, as for get_uptime()."""
+    return reliability.report(*_reported(days, month, team, now))
+
+
+def reliability_of_teams(
+    limit: int, offset: int, **asked: Any
+) -> tuple[int, list[dict[str, Any]]]:
+    """The count of the report's teams and a page of them; `asked` as for
+    get_reliability()."""
+    return reliability.teams(*_reported(**asked), limit, offset)
+
+
+def reliability_of_monitors(
+    limit: int, offset: int, **asked: Any
+) -> tuple[int, list[dict[str, Any]]]:
+    """As reliability_of_teams(), of its monitors."""
+    return reliability.monitors(*_reported(**asked), limit, offset)
+
+
+def _reported(
+    days: int | None = None,
+    month: str | None = None,
+    team: TeamFilter = None,
+    now: datetime | None = None,
+) -> tuple[reliability.Period, TeamFilter, datetime]:
     now = now or timezone.now()
     period = reliability.period(days, month, now)
     if isinstance(team, int):
         team = given_team(team, "team").pk
-    return reliability.report(period, team, now)
+    return period, team, now
 
 
 def _save(monitor: Monitor, update_fields: list[str] | None = None) -> None:

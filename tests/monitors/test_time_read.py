@@ -14,6 +14,7 @@ from hypothesis import strategies as st
 
 from monitors import daily, estimates, folding, reliability, retention, uptime
 from monitors.models import CheckDay, Monitor, MonitorTeamPeriod
+from monitors.report_sums import Sums
 from monitors.uptime import NO_TIME, Time
 from tests.monitors.test_timeline import (
     HOUR_MS,
@@ -156,7 +157,12 @@ def test_any_history_reads_the_same_from_checks_hours_and_days(seed, kept_days):
         assert in_team[(stored.day, stored.team_id or 0)] == Time(
             **{name: getattr(stored, name) for name in uptime.TIME_FIELDS}
         )
-    figures, _, _ = reliability._figures(reliability.period(7, None, at), None, at)
-    assert sum(
-        (each.time for (pk, _), each in figures.items() if pk == monitor.pk), NO_TIME
-    ) == sum(hours.values(), NO_TIME)
+    week = reliability.period(7, None, at)
+    sums = Sums(week.first, week.last, week.start, week.end, None, at)
+    _, listed = sums.monitors(limit=40, offset=0)
+    found = [row for row in listed if row["id"] == monitor.pk]
+    in_all = sum(hours.values(), NO_TIME)
+    assert [Time(**{n: row[n] for n in uptime.TIME_FIELDS}) for row in found] == (
+        [in_all] if found else []
+    )
+    assert found or in_all == NO_TIME

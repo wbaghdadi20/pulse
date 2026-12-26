@@ -1756,16 +1756,27 @@ Each answers the monitor or the team, with `"availability_target": "99.900"`.
 
 ### The reliability report
 
-`GET /t/<slug>/reliability/` answers, for each monitor, each team and the whole
-organization, the share of time it was up and the share it was slow, how much time
-was in maintenance or unobserved, and the incidents, over the last 7, 30
-or 90 days or a calendar month. It is the hand count acksession used to make for
+Three routes answer, for the whole organization, each team and each monitor, the share
+of time it was up and the share it was slow, how much time was in maintenance or
+unobserved, and the incidents, over the last 7, 30 or 90 days or a calendar month. It is the hand count acksession used to make for
 its monthly reliability notes. Every member and every API key may read it; what it
 counts and why: [ADR 0055](docs/adr/0055-reliability-reporting.md).
 
+| Route | Answers |
+| --- | --- |
+| `GET /t/<slug>/reliability/` | the organization's figures, and `notes`, the rules in sentences |
+| `GET /t/<slug>/reliability/teams/` | a page of its teams, each over all its monitors, with the verdicts on its targets |
+| `GET /t/<slug>/reliability/monitors/` | a page of its monitors, each with the verdicts on its targets |
+
 ```bash
-curl -s "localhost:8100/t/my-team/reliability/?month=2026-11&team=3" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+curl -s "localhost:8100/t/my-team/reliability/?month=2026-11" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+curl -s "localhost:8100/t/my-team/reliability/teams/?month=2026-11" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+curl -s "localhost:8100/t/my-team/reliability/monitors/?month=2026-11&team=3&limit=40" -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
 ```
+
+- All three take `days`, `month` and `team`. The two lists come by name then id, those
+  without a name last, in pages: `limit` (20 unless given, 40 at most) and `offset`;
+  follow `next` until it is null.
 
 - `days` is `7`, `30` or `90`, 30 when neither it nor `month` is given: that many
   UTC days, today included up to now. `month` is `YYYY-MM`: the current UTC month
@@ -1801,8 +1812,8 @@ What the figures mean:
 - **Time nobody observed is never up.** `coverage_percent` is the share of the
   time monitored outside maintenance that a result stands for, and
   `unobserved_minutes` the rest. `low_coverage` is true below
-  `coverage_required_percent`, or with no time to observe, and `notes` names each such
-  monitor and team. What is required is `PULSE_LOW_COVERAGE_PERCENT` (90) as each day
+  `coverage_required_percent`, or with no time to observe, and `notes` gives the number of
+  such teams and monitors. What is required is `PULSE_LOW_COVERAGE_PERCENT` (90) as each day
   was stored with it, so changing the setting changes no past period.
 - **Hours summed up before Pulse recorded time are estimated** from their counts of
   checks; `notes` then says up to which day.
@@ -1833,8 +1844,10 @@ What the figures mean:
 - **No verdict without evidence**: `met` is `null`, a miss included, and `reason` says
   why. `insufficient_coverage`: a monitor was observed less than its days required, or
   not at all; a team has no verdict while that is so of any of its monitors, one
-  without a single result included, and `low_coverage_monitors` names them. A monitor in
-  maintenance the whole time does not stop its team's. `estimated_time`: some of the
+  without a single result included; `low_coverage_monitors` names ten of them at most and
+  `low_coverage_monitor_count` says how many there are. A monitor deleted before its first
+  result stops its team's verdict for that stretch for good. One in
+  maintenance the whole time does not. `estimated_time`: some of the
   time was summed up by v0.2.0, which did not record it.
 - **The error budget** is the share of the observed time the target allows down,
   100 − target: 0.1% for 99.9. `budget_used_percent` is the share down as a
@@ -1851,8 +1864,10 @@ What the figures mean:
 - **No later change moves a verdict on stored days**: not a new target, interval or
   coverage setting, a move, a deletion or a purge. A missed target is information, not a
   contractual SLA.
-- `notes` says these rules in sentences, then each low coverage, then how many
-  monitors were in no team for part of the period.
+- With `team`, a monitor is judged only on its days in that team, though `from` and `to`
+  show the whole stretch: its verdict can differ from the one without `team`.
+- `notes` says these rules in sentences, then how many teams and monitors have low
+  coverage, then how many monitors were in no team for part of the period.
 
 Complete days are read from each monitor's daily figures ([docs/OPERATIONS.md, _Data retention_](docs/OPERATIONS.md#data-retention)), and
 the days not stored yet, today's and until about 00:10 UTC yesterday's, are
@@ -1861,8 +1876,10 @@ days not stored yet are computed in the request; when more are missing (in the
 hours after the upgrade, while the roll-up stores 400 days oldest first, or after
 the hourly job stopped) the answer is 503 with `Retry-After: 900` until it has
 stored them. A month older than the daily figures kept (`PULSE_DAILY_ROLLUP_DAYS`)
-answers 400. Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a
-development laptop.
+answers 400. Over 2,000 monitors, 90 days with three of them not stored yet, a page took
+under 2 s on a development laptop, and 3.5 s where they were all in one team. A
+statement that runs for 12 s is cancelled and the answer is 503 with `Retry-After: 60`
+([ADR 0065](docs/adr/0065-reports-by-time.md), part 5).
 
 ### Check now
 

@@ -73,13 +73,13 @@ def dates(versions: QuerySet[Any]) -> dict[str, Subquery]:
 
 
 def stretches(
-    versions: Versions, owner: str, first: date, last: date
+    versions: Versions, owner: str, ids: list[int], first: date, last: date
 ) -> dict[int, list[Stretch]]:
-    """Per monitor or team (`owner`: `monitor_id` or `team_id`), oldest first, those
-    of the days from `first` to `last`; none for days without a target."""
+    """Per monitor or team of `ids` (`owner`: `monitor_id` or `team_id`), oldest first,
+    those of the days from `first` to `last`; none for days without a target."""
     of_owner: defaultdict[int, list[tuple[date, Decimal | None]]] = defaultdict(list)
     for pk, since, target in (
-        versions.objects.filter(effective_from__lte=last)
+        versions.objects.filter(**{f"{owner}__in": ids}, effective_from__lte=last)
         .exclude(_replaced(versions, owner, first))
         .order_by("effective_from")
         .values_list(owner, "effective_from", "availability_target")
@@ -94,18 +94,6 @@ def stretches(
             if target is not None
         ]
     return found
-
-
-def version_of_day(versions: Versions, owner: str) -> Subquery:
-    """What a query of check_days annotates each day with: the first day of the version
-    in force on it."""
-    return Subquery(
-        versions.objects.filter(
-            **{owner: OuterRef(owner)}, effective_from__lte=OuterRef("day")
-        )
-        .order_by("-effective_from")
-        .values("effective_from")[:1]
-    )
 
 
 def forget(oldest_kept: date) -> None:

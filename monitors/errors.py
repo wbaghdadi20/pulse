@@ -40,8 +40,19 @@ class IncidentAlreadyOpen(ConflictError):
         self.kind = kind
 
 
+class ReportTooSlow(UnavailableError):
+    """A statement of the reliability report ran for reliability.STATEMENT_MS."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The report took too long to compute. Try again, or ask for fewer days or "
+            "for one team.",
+            60,
+        )
+
+
 class DaysNotStoredYet(UnavailableError):
-    """More days of a report's period than reliability.LIVE_DAYS are not stored
+    """More days of a report's period than report_sums.LIVE_DAYS are not stored
     yet: after the upgrade, or after the hourly job stopped."""
 
     def __init__(self) -> None:

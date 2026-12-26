@@ -26,9 +26,11 @@ large tables, in every organization's schema. Everything else is small.
    Only judged checks count: `Window.checks` leaves `invalid` ones out (`outcome <> 'invalid'`, still
    answered from the index; an hourly row is a result only with `checks > 0`), the roll-ups count them in
    `invalid_checks` alone, and the breakdown reads `Window.every_check` to show them apart (ADR 0057).
-   The reliability report (`monitors/reliability.py`) reads stored days from `check_days` and computes the others with
-   `daily.figures`, never a third way: a day reads the same either way. Its queries are fixed in number whatever the
-   monitors (`test_the_queries_do_not_grow_with_monitors`).
+   The reliability report (`monitors/report_sums.py`) reads stored days from `check_days` and computes the others with
+   `daily.statement`, never a third way: a day reads the same either way. Postgres makes every sum, and Python holds one
+   page: never read a row per monitor there. Its queries are fixed in number whatever the monitors
+   (`test_the_queries_do_not_grow_with_monitors`). Give `daily.statement` ids, never a subquery: a wrong guess of how
+   many monitors there are turned its joins into nested loops, 55 s for 2.
    The time each check stands for (`monitors/timeline.py`, ADR 0065) is one set of CTEs, `ALIVE` and `MEASURED`
    over a `picked` and a `cut`: the roll-up stores it per hour, and a query that needs it live builds on them. An hourly
    row can have `checks = 0` (an earlier check stands for that hour): a count over hours adds up, it never counts rows.

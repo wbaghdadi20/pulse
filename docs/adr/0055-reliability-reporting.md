@@ -386,12 +386,15 @@ took 2.2 s for 7 days, 4.7 s for 30 and 12 s for 90 on a development laptop.
   open to every member and API key.
 - (b) A `statement_timeout` on the request: the database still spends up to the
   bound on every such request, and whether an answer comes depends on the load.
-- (c) Compute at most three days (`reliability.LIVE_DAYS`: today, yesterday until
+- (c) Compute at most three days (`report_sums.LIVE_DAYS`: today, yesterday until
   it is stored, and one missed run), and answer 503 with `Retry-After: 900` when
   more are missing. Chosen: the cost is bounded by the data, not the clock, and
   the answer is the same whatever the load. Days before the organization's oldest
   monitor are empty and not counted, as the roll-up skips them too, so a new
   organization with nothing stored yet is never refused.
+
+> Since 2026-12-26 a statement is also cancelled after 12 s, for organizations of more
+> than about 10,000 monitors ([ADR 0065](0065-reports-by-time.md), part 5).
 
 ### Decision
 
@@ -402,6 +405,10 @@ another schema: its statements are unqualified and its values parameters. Who ma
 read it: every member and every API key, as every monitor (ADR 0036). It holds
 monitor and team names, counts and causes, no address, contact or incident cause.
 Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a development laptop.
+
+> Since 2026-12-26 the report is three routes: the organization, its teams and its monitors,
+> the last two in pages, every sum made by Postgres ([ADR 0065](0065-reports-by-time.md),
+> part 5). The notes count the teams and monitors with low coverage and do not name them.
 
 ### Known limits
 
@@ -432,8 +439,8 @@ Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a development laptop
 
 - A client asks for contractual SLA reports, or a published figure is questioned:
   availability by time, from incidents, beside this one.
-- The report passes 2 s for an organization: sum the stored days per month in the
-  roll-up.
+- The report passes 2 s for an organization: [ADR 0065](0065-reports-by-time.md), part 5,
+  says where the time goes.
 - `monitor_team_periods` of one organization passes 6 million rows or 1 GB: keep only
   the periods in force at the top of an hour or when an incident opened, or bound the
   changes themselves.

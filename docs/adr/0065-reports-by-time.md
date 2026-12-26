@@ -2,7 +2,8 @@
 
 - Status: accepted. Part 1, the interval history, built 2026-12-25; part 2, the time
   each check stands for, stored per hour, part 3, dated targets and the verdicts by
-  them, and part 4, the coverage each day requires, built 2026-12-26.
+  them, part 4, the coverage each day requires, and part 5, the report in pages, built
+  2026-12-26.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then
   contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft deletion),
@@ -618,7 +619,8 @@ A certain miss has no verdict either, as for a monitor; its budget still shows i
   budget of its own days. The report and its `target` were in no release, so nothing is
   deprecated (ADR 0041).
 - A team's item counts each monitor for its days in that team, and names in
-  `low_coverage_monitors` those that stop its verdict. One in maintenance all the time
+  `low_coverage_monitors` those that stop its verdict (ten at most, with their number
+  beside it). One in maintenance all the time
   has no time to observe and stops nothing. The mean, and every other figure, is as
   before.
 - **No verdict rests on estimated time** (part 2): with a day marked `time_estimated`,
@@ -627,23 +629,22 @@ A certain miss has no verdict either, as for a monitor; its budget still shows i
   second upgrade. `insufficient_coverage` is said first when both hold.
 - A verdict on stored days reads those days and the versions, nothing else: a later
   change of target, interval or setting, a move, a deletion or a purge does not move it.
-- `check_days` is summed by monitor, team and the two versions in force on each day, in
-  one statement; two more read the versions. The number of queries is fixed.
-
-500 monitors in 20 teams, 90 stored days, best of three on a shared development machine:
-
-| | Time | Answer |
-| --- | --- | --- |
-| No target | 0.27 s | 0.5 MB |
-| One target each | 0.32 s | 0.7 MB |
-| A new target every day, for each monitor and team | 2.5 s | 19 MB |
-
-The last is the most the daily rule allows; the process grew by 185 MB for it.
+- With `?team=`, a monitor's item is judged on its days in that team, while `from` and
+  `to` show the whole stretch: the same days can be met in one team and missed in all.
+- Each day of `check_days` is summed under the version in force on it, in one statement
+  per page (part 5).
 
 ### Known limits
 
-- A monitor without a first result yet counts as not observed from 10 s after its
-  creation: until then its team's verdict for the running stretch can be null.
+- A monitor counts as not observed from about 10 s after its creation until its first
+  result. While that is more than a tenth of its life its team has no verdict. A first
+  result on time ends it. **Deleted before a first result, or soon after a late one, it
+  leaves its team without a verdict for that stretch for good**, as its days are stored;
+  so does a monitor moved in for an hour and half observed. `low_coverage_monitors` names
+  it, and `reliability/monitors/?team=<id>` shows it with few or no `checks` and, if
+  deleted, a `deleted_at` just after it began. The team's availability and budget are
+  still given. Leaving out monitors deleted without a result was not built: their purge
+  removes what tells them from one Pulse failed to check, and would change the verdict.
 - A target changed in SQL, not through Pulse, changes the column and not the
   history. The next change through Pulse is recorded as usual.
 - A change that reads the clock just before midnight and commits just after it
@@ -662,7 +663,6 @@ The last is the most the daily rule allows; the process grew by 185 MB for it.
 
 - Teams have no verdict most months because of one monitor: the rule, or that monitor's
   coverage, needs a look.
-- A report over 5 MB is seen: `targets` then needs a page or a query of its own.
 - A release writes a target without this code, or targets are changed in SQL as a
   routine: a trigger becomes the writer, as in part 1.
 - `uq_monitor_target_version` or `uq_team_target_version` ever refuses a change: a
@@ -735,3 +735,86 @@ If the first 15 days are half in maintenance, they weigh half: 83.33%.
 
 - An organization or a team needs its own line: the column already holds one per day,
   only its writer changes.
+
+## Part 5: the report in pages
+
+### Context
+
+`GET /t/<slug>/reliability/` answered with every monitor and every team, and held a row
+of figures for each monitor in each stretch of days with one target. Neither number has a
+limit: targets change once a day at most, but an organization has as many monitors and
+teams as it creates. In the API's container (512 MB, two processes) one report over 2,000
+monitors, or two at once over 500, got a process killed, and with it the requests of every
+other organization. Any member and any API key may ask for it.
+
+A report must have a fixed bound on its memory and on its answer, and a large organization
+must still get its report. No release has the route, so its shape is free to change now
+and not after.
+
+### Options
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The organization's figures in one answer, its teams and its monitors each in pages; every sum made by Postgres** | memory and answer follow the page, whatever the organization has | three routes; reading everything takes several requests, each computing the days not stored yet again |
+| Both lists in pages in one answer | one route | two `limit` and `offset` pairs, or one pair for two lists of different lengths |
+| Refuse a report above a size | nothing to build | a large organization gets none |
+| A place for each large report, so that few run at once | the same answer | one report alone was enough; the place would have to be taken before its size is known |
+| Smaller rows, the same answer | less memory | still grows without end |
+
+### Decision
+
+- `GET /t/<slug>/reliability/`: the period, the notes, the organization and
+  `monitors_without_team`. `reliability/teams/` and `reliability/monitors/`: the two lists,
+  by name then id, those without a name last. All three take the same `days`, `month` and
+  `team`, and every member and API key reads them.
+- **Postgres makes every sum** (`monitors/report_sums.py`): over the organization, over the
+  teams of the page with all their monitors, and over each stretch. Python holds one page.
+  The notes give the number of teams and monitors with low coverage and no longer name
+  each; `low_coverage_monitors` names ten.
+- **A page has 40 items at most** (20 unless asked), not the 100 of other lists. Its bound
+  comes from the longest period, `days=90`: a target changes once a day, so an item has 90
+  stretches at most, and a page 3,600. The largest page a test builds, every stretch
+  naming ten monitors, is 1.72 MB of teams and 1.46 MB of monitors: under the
+  2,000,000 bytes from which an answer counts as a large one. 100 items gave 4.2 MB.
+- **A mean stays exact.** Each monitor's share is divided to 50 decimals and their sum
+  rounded to 40. Every target, percent and budget a mean is compared with has nine
+  decimals at most, so one exactly on it stays on it: three monitors down a fifteenth of
+  the time and one never down are exactly at 95%, and met.
+- **A statement is cancelled after 12 s** (`reliability.STATEMENT_MS`) and the answer is a
+  503 with `Retry-After: 60`. A request runs four large statements at most, so it ends
+  before gunicorn's 60 s, which kill the process and leave the statement running. This is
+  the second line: the page bounds the memory, the time follows the monitors.
+
+Measured one request at a time in a 512 MB container with two processes, on a shared
+development machine: `days=90`, a new target every day for each monitor and team, three
+days not stored yet.
+
+| | 2,000 monitors, 500 teams | 2,000 monitors in one team | 10,000 monitors, 500 teams |
+| --- | --- | --- | --- |
+| The organization | 1.5 s, 2.4 kB | 1.5 s, 2.4 kB | 8.3 s |
+| 40 teams | 1.8 s, 1.44 MB | 3.5 s (its one team), 37 kB | 10.7 s |
+| 40 monitors | 1.8 s, 1.43 MB | 1.6 s, 1.43 MB | 8.0 s |
+| A month stored whole, the organization | 0.08 s | 0.07 s | not measured |
+
+A process grew by 20 MB, from 102 to 122. The container peaked at 278 MB, which it reaches
+at its start and at a sign-in, not in a report. The third column was timed in one process
+without the container.
+
+The old code and the new gave the same figures on 600 random histories, 9,000 reports:
+moves, deletions, days not stored, estimated time, targets, incidents.
+
+### Known limits
+
+- Most of the time is the days not stored yet, computed for each request: 1.3 s of the
+  1.5 s above. Somewhere above 10,000 monitors a period that includes today reaches the 12 s
+  and answers 503; a past month and `?team=` still answer.
+- Pages are read at different moments: a monitor renamed between two can be missed or seen
+  twice, as in every list with `offset`.
+- Postgres sorts the sums on disk above its `work_mem`: about 25 MB for 2,000 monitors.
+
+### When to revisit
+
+- These routes answer 503 while the hourly job is up to date: keep the figures of the days
+  not stored yet instead of computing them for each request.
+- An organization reads all its pages as a routine: an export computed once.
+- Someone needs more than 40 items a page: `targets` then needs a route of its own.
