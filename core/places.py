@@ -2,7 +2,8 @@
 else's server, or for a large report.
 
 A place is a lock of the request's own database session, so a request killed while it
-waits frees its place with its connection. The numbers: docs/adr/0010-check-deadline.md.
+waits frees its place with its connection; one killed during a statement, once Postgres
+has ended the statement. The numbers: docs/adr/0010-check-deadline.md.
 """
 
 import logging

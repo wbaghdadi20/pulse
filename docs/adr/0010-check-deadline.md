@@ -157,7 +157,7 @@ One at a time is room for hundreds an hour when targets answer, and one a minute
 
 | Where the places are kept | Gives | Costs |
 | --- | --- | --- |
-| **Locks of the request's database session** (`pg_try_advisory_lock`, `core/places.py`; chosen) | a killed process frees its place with its connection (measured: 0.4 s after a container's kill); no expiry to choose; works with Redis down | needs a connection per request, which Pulse has: a pooler that shares one between transactions would break it, as it would `migrate_all`; a host that vanishes keeps its place until Postgres' TCP keepalive gives up, which matters only with api containers on several hosts |
+| **Locks of the request's database session** (`pg_try_advisory_lock`, `core/places.py`; chosen) | a killed process frees its place with its connection (measured: 0.4 s after a container's kill), or once its running statement has ended, up to 20 s for a long report ([ADR 0065](0065-reports-by-time.md), part 6); no expiry to choose; works with Redis down | needs a connection per request, which Pulse has: a pooler that shares one between transactions would break it, as it would `migrate_all`; a host that vanishes keeps its place until Postgres' TCP keepalive gives up, which matters only with api containers on several hosts |
 | The Redis lock of [ADR 0008](0008-one-check-per-interval.md) | already written | a killed request keeps its place until an expiry above 60 s; a rule for when Redis is down |
 | A count in each process | nothing to share | processes do not see each other's |
 
