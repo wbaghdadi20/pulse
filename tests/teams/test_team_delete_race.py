@@ -24,6 +24,7 @@ from tests.conftest import (
     client_for,
     create_monitor,
     create_team,
+    delete_with_events,
     membership_of,
 )
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
@@ -66,7 +67,7 @@ def at_once(committed) -> Iterator[TwoSessions]:
     finally:
         Membership.objects.filter(user__in=users.values()).delete()
         for user in users.values():
-            user.delete()
+            delete_with_events(user)
 
 
 def while_the_first_holds(

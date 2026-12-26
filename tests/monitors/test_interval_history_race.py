@@ -14,7 +14,7 @@ from core.db import database_clock
 from monitors import intervals
 from monitors.models import Monitor, MonitorIntervalPeriod
 from orgs.models import Membership
-from tests.conftest import client_for, create_monitor, membership_of
+from tests.conftest import client_for, create_monitor, delete_with_events, membership_of
 from tests.monitors.test_interval_history import history, set_interval, shown
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -28,7 +28,7 @@ def two_admins(committed) -> Iterator[tuple[APIClient, APIClient]]:
         yield client_for(user), client_for(user)
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 def change(client: APIClient, monitor: Monitor, seconds: int) -> int:

@@ -23,7 +23,7 @@ from accounts.errors import (
 )
 from accounts.models import MfaFactor, MfaRecoveryCode, Session, User
 from orgs.policy import SecondFactor
-from tests.conftest import enrol, on_test_database, totp
+from tests.conftest import delete_with_events, enrol, on_test_database, totp
 
 EMAIL = "mfa-racer@example.com"
 PASSWORD = "a long passphrase only the racer knows"
@@ -43,11 +43,11 @@ def racer(django_db_setup, django_db_blocker, monkeypatch) -> Iterator[User]:
     monkeypatch.setattr(tasks.send_mfa_notice, "delay", lambda *args: None)
     with django_db_blocker.unblock():
         assert on_test_database(), connection.settings_dict["NAME"]
-        User.objects.filter(email=EMAIL).delete()
+        delete_with_events(User.objects.filter(email=EMAIL))
         try:
             yield User.objects.create_user(EMAIL, PASSWORD)
         finally:
-            User.objects.filter(email=EMAIL).delete()
+            delete_with_events(User.objects.filter(email=EMAIL))
 
 
 @pytest.fixture

@@ -1395,11 +1395,12 @@ paths:
         you were working in: logins, wrong passwords, logouts, confirmations of your
         password, and refresh tokens sent twice, which ended a session. Each with
         the address it came from and its request id. Only yours. A daily task deletes
-        events more than 90 days old. A `login_failed` you did not make means someone
-        is guessing your password; a `reauth_failed`, that someone holding one of
-        your sessions is; a `login` you did not make, that someone has it: find that
-        session in `GET /me/sessions` and end it, after `POST /reauth` if your password
-        was typed more than 5 minutes ago. Follow `next` until it is null.'
+        the old ones, after 400 days unless the operator set another period (`PULSE_AUDIT_RETENTION_DAYS`).
+        A `login_failed` you did not make means someone is guessing your password;
+        a `reauth_failed`, that someone holding one of your sessions is; a `login`
+        you did not make, that someone has it: find that session in `GET /me/sessions`
+        and end it, after `POST /reauth` if your password was typed more than 5 minutes
+        ago. Follow `next` until it is null.'
       summary: Your account's activity
       parameters:
       - in: query
@@ -11975,6 +11976,284 @@ paths:
                   summary: unavailable
           description: The retries cannot be counted right now. Try again after `Retry-After`
             seconds.
+  /t/{slug}/audit/:
+    get:
+      operationId: audit_list
+      description: 'Who changed what in the organization, newest first. The owner
+        and admins see every entry, Pulse''s own (`system`) included; a member sees
+        what they did themselves. A filter only narrows that: one that matches nothing
+        the caller may see answers an empty page. Entries are never changed, and are
+        deleted once older than the installation keeps them (400 days unless configured).
+        Pages: `?before=<last id>&limit=`; follow `next` until it is null. An API
+        key gets 403 `key_not_allowed`.'
+      summary: Read the audit log
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: person
+        schema:
+          type: string
+          format: email
+          minLength: 1
+        description: 'Someone''s email: what they did, and what was done to them.
+          Works after they left, by the email they had then.'
+      - in: query
+        name: monitor
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          format: int64
+        description: 'A monitor''s `id`, deleted or not: the entries about it.'
+      - in: query
+        name: action
+        schema:
+          enum:
+          - organization.created
+          - organization.ownership_transferred
+          - organization.deleted
+          - organization.restored
+          - member.joined
+          - member.promoted
+          - member.demoted
+          - invite.created
+          - invite.revoked
+          - invite.resent
+          - team.created
+          - team.updated
+          - team.deleted
+          - team.member_added
+          - team.member_role_changed
+          - team.member_removed
+          - team.member_left
+          - monitor.created
+          - monitor.updated
+          - monitor.moved
+          - monitor.deleted
+          - monitor.restored
+          - monitor.purged
+          - monitor.contact_set
+          - monitor.contact_cleared
+          - incident.opened
+          - api_key.created
+          - api_key.revoked
+          - destination.created
+          - destination.updated
+          - destination.deleted
+          - destination.restored
+          - destination.purged
+          - delivery.retried
+          type: string
+          minLength: 1
+        description: What was done, as `monitor.updated`.
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date-time
+        description: Done at or after this time, with its offset.
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date-time
+        description: Done before this time, with its offset.
+      - in: query
+        name: before
+        schema:
+          type: integer
+          minimum: 1
+        description: The page after this entry id, from `next`; none for the newest.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Entries per page, 20 unless given. Above 100 counts as 100; 0,
+          a negative number or not a number counts as 20.
+      tags:
+      - audit log
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps the emails.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPage'
+              examples:
+                AMonitorRenamed,AndAMemberPromoted:
+                  value:
+                    next: https://pulse.example/t/acme/audit/?before=311&limit=2
+                    results:
+                    - id: 312
+                      at: '2026-12-14T10:02:11.480213Z'
+                      actor:
+                        email: alice@acme.test
+                        role: owner
+                      action: member.promoted
+                      target_type: member
+                      target_id: 9
+                      subject_email: carol@acme.test
+                      changes:
+                        role:
+                          before: member
+                          after: admin
+                      request_id: 5f0c1d7e9a3b4c62
+                    - id: 311
+                      at: '2026-12-14T09:58:40.102934Z'
+                      actor:
+                        email: key:Zk3v9QxT
+                        role: admin
+                      action: monitor.updated
+                      target_type: monitor
+                      target_id: 12
+                      subject_email: ''
+                      changes:
+                        name:
+                          before: Payroll
+                          after: Payroll API
+                      request_id: e1b7a2c94d0f4e38
+                  summary: A monitor renamed, and a member promoted
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                UnknownAction:
+                  value:
+                    action:
+                    - '"monitor.lost" is not a valid choice.'
+                  summary: unknown action
+                NoOffset:
+                  value:
+                    from:
+                    - A time as 2026-12-14T10:00:00Z, with its offset.
+                  summary: no offset
+                EmptyWindow:
+                  value:
+                    to:
+                    - Must be later than `from`.
+                  summary: empty window
+                BadBefore:
+                  value:
+                    before:
+                    - Must be the id of the last row seen, from `next`.
+                  summary: bad before
+          description: A filter is not of its type, `action` is not one Pulse records,
+            `to` is not later than `from`, or `before` is not an id.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`key_not_allowed`: an API key never does this. An owner or
+            admin acts only from a session that proved their second factor: `mfa_required`
+            until it does (`POST /reauth` with a code), `mfa_enrollment_required`
+            while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
 components:
   schemas:
     AccessToken:
@@ -12430,6 +12709,99 @@ components:
       - blocked
       - lease_lost
       type: string
+    AuditActor:
+      type: object
+      description: Who acted, as they were then.
+      properties:
+        email:
+          type: string
+          description: The person's email, `key:<prefix>` for an API key, or `system`
+            for Pulse itself.
+        role:
+          allOf:
+          - $ref: '#/components/schemas/AuditActorRoleEnum'
+          description: Their role in the organization, or `system`.
+      required:
+      - email
+      - role
+    AuditActorRoleEnum:
+      enum:
+      - owner
+      - admin
+      - member
+      - system
+      type: string
+    AuditEvent:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        at:
+          type: string
+          format: date-time
+          description: When, on the database's clock.
+        actor:
+          $ref: '#/components/schemas/AuditActor'
+        action:
+          type: string
+          description: What was done, as `monitor.updated`.
+          maxLength: 64
+        target_type:
+          type: string
+          description: What it was done to, as `monitor`.
+          maxLength: 32
+        target_id:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: -9223372036854775808
+          format: int64
+          nullable: true
+          description: Its id as the API shows it (a membership's for a member); null
+            for the organization.
+        subject_email:
+          type: string
+          description: The person the change is about, if any, by the email they had
+            then; else empty.
+          maxLength: 254
+        changes:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties: {}
+          readOnly: true
+          description: The fields that changed, each with `before` (absent on a creation)
+            and `after` (absent on a deletion).
+        request_id:
+          type: string
+          description: The `X-Request-ID` of the request that did it; the caller may
+            have chosen it.
+          maxLength: 64
+      required:
+      - action
+      - actor
+      - at
+      - changes
+      - id
+      - request_id
+      - subject_email
+      - target_id
+      - target_type
+    AuditPage:
+      type: object
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+          description: null on the last page. Follow it until then.
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+      required:
+      - next
+      - results
     Breakdown:
       type: object
       description: The monitor's checks over the last `days` days, broken down.
@@ -16573,6 +16945,8 @@ tags:
   description: 'Where an organization''s alerts go: webhooks, Slack and email.'
 - name: deliveries
   description: What was sent to each destination, each attempt, and what was not sent.
+- name: audit log
+  description: Who changed what in an organization, and when.
 - name: status
   description: The public status API.
 - name: health

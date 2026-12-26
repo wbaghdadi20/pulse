@@ -15,7 +15,13 @@ from monitors import services
 from monitors.models import Monitor
 from orgs.models import Membership
 from orgs.policy import Actor, SecondFactor
-from tests.conftest import client_for, contact_problems, create_monitor, membership_of
+from tests.conftest import (
+    client_for,
+    contact_problems,
+    create_monitor,
+    delete_with_events,
+    membership_of,
+)
 from tests.teams.test_team_delete_race import while_the_first_holds
 
 EMAILS = {
@@ -49,7 +55,7 @@ def at_once(committed) -> Iterator[People]:
         Monitor.objects.all().delete()
         Membership.objects.filter(user__in=users.values()).delete()
         for user in users.values():
-            user.delete()
+            delete_with_events(user)
 
 
 def test_the_second_change_replaces_the_first_and_logs_it_as_previous(at_once, caplog):

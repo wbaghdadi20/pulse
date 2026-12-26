@@ -18,7 +18,13 @@ from orgs.errors import RoleNotAllowed
 from orgs.models import Membership, Organization
 from orgs.policy import Actor, SecondFactor
 from teams.models import TeamRole
-from tests.conftest import client_for, create_monitor, create_team, membership_of
+from tests.conftest import (
+    client_for,
+    create_monitor,
+    create_team,
+    delete_with_events,
+    membership_of,
+)
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
 
 
@@ -171,7 +177,7 @@ def erp_people(committed):
         )
     finally:
         Membership.objects.filter(user__email__endswith="@example.com").delete()
-        User.objects.filter(email__endswith="@example.com").delete()
+        delete_with_events(User.objects.filter(email__endswith="@example.com"))
 
 
 def in_acme_on_another_connection(work) -> threading.Thread:

@@ -72,8 +72,9 @@ message's queue follows its own task's route, never the queue of the task that s
 the container that consumes it, in every list that names Pulse's services (`tests/test_project_files.py`, the
 Makefile, docs/DEPLOY.md, CI's `compose` job), or its messages wait in Redis with nothing taking them.
 
-The daily ones, in UTC: `accounts.tasks.delete_ended_sessions` (03:00), `delete_old_account_events` (03:05) and
-`delete_old_recovery_proofs` (03:10) in public, then `apikeys.tasks.delete_ended_keys` (03:15) in each organization,
+The daily ones, in UTC: `accounts.tasks.delete_ended_sessions` (03:00) in public, `core.tasks.apply_retention` (03:05)
+in each organization and public (`core/retention.py`: a new kind of data to delete is one line there, not a new job),
+`accounts.tasks.delete_old_recovery_proofs` (03:10) in public, then `apikeys.tasks.delete_ended_keys` (03:15) in each organization,
 then `core.tasks.delete_old_outgoing_mail` (03:20) and
 `accounts.tasks.delete_expired_password_resets` (03:25) in public, then `orgs.tasks.purge_deleted` (03:30), which
 enters each organization itself (ADR 0059).

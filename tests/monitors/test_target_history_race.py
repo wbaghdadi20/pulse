@@ -15,7 +15,13 @@ from monitors import daily
 from monitors.models import MonitorTargetVersion
 from orgs.models import Membership
 from teams.models import TeamTargetVersion
-from tests.conftest import client_for, create_monitor, create_team, membership_of
+from tests.conftest import (
+    client_for,
+    create_monitor,
+    create_team,
+    delete_with_events,
+    membership_of,
+)
 from tests.monitors.test_target_history import MONITOR, TEAM, Kind, each_kind
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -29,7 +35,7 @@ def two_admins(committed) -> Iterator[tuple[APIClient, APIClient]]:
         yield client_for(user), client_for(user)
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 def change(client: APIClient, kind: Kind, pk: int, target: str) -> int:

@@ -24,6 +24,7 @@ from tests.conftest import (
     create_api_key,
     create_monitor,
     create_team,
+    delete_with_events,
     membership_of,
 )
 from tests.teams.test_team_delete_race import while_the_first_holds
@@ -56,7 +57,7 @@ def at_once(committed) -> Iterator[Racers]:
     finally:
         Membership.objects.filter(user__in=users.values()).delete()
         for user in users.values():
-            user.delete()
+            delete_with_events(user)
 
 
 def iso(value):

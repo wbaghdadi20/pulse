@@ -509,8 +509,8 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   your second factor and ended every session). Each carries the address and the
   request id, whichever organization you were in, except the two the operator's
   commands write (`recovery_issued` and `mfa_reset_by_operator`), which have
-  neither. An email without an account records nothing. Events are kept 90
-  days. Any token of yours can read it, so someone holding a stolen session sees
+  neither. An email without an account records nothing. Events are kept 400
+  days (`PULSE_AUDIT_RETENTION_DAYS`). Any token of yours can read it, so someone holding a stolen session sees
   your addresses until you end it.
 - **At most 10 sessions a person, besides those in use, and never more than 20.**
   An 11th login ends the session unused longest (the oldest `last_used_at`, which
@@ -906,7 +906,9 @@ create no team, so every monitor that existed before teams is in none.
 Every member of an organization reads everything in it: every monitor with its
 checks, uptime and incidents, and every team with its people. Who may change what
 depends on two roles ([ADR 0035](docs/adr/0035-roles-in-two-scopes.md),
-[ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)):
+[ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)). The exceptions, for the
+owner and admins: the member list, invites, keys, destinations, deliveries, and what
+others did in the audit log (_The audit log_).
 
 - **In the organization** (`role` in `GET /t/<slug>/` and `GET /me/organizations`):
   `owner`, one per organization, `admin` or `member`. The owner and admins may
@@ -1479,6 +1481,54 @@ curl -X POST localhost:8100/t/my-team/deliveries/<id>/retry/ -H "Authorization: 
 The first lists what was refused for good; the second (`-X POST`) sends one of
 them again, `<id>` being its `id` from the first. `$TOKEN` is an owner's or
 admin's access token with its second factor proven.
+
+### The audit log
+
+Who changed what, from what to what, and when
+([ADR 0044](docs/adr/0044-audit-log.md); what is recorded:
+[docs/OPERATIONS.md](docs/OPERATIONS.md#what-is-recorded)).
+
+| Who | Sees |
+| --- | --- |
+| The owner, an admin | every entry, those of Pulse itself (`system`) included; `403` `mfa_required` until their session has proven a second factor |
+| A member | the entries of what they did themselves |
+| An API key | nothing: `403` `key_not_allowed` |
+
+`GET /t/<slug>/audit/` answers `{"next", "results"}`, newest first, in pages of 20
+(`?limit=` up to 100); follow `next` (`?before=<id>`) until it is null. An entry:
+
+```json
+{
+  "id": 311,
+  "at": "2026-12-14T09:58:40.102934Z",
+  "actor": {"email": "alice@acme.test", "role": "owner"},
+  "action": "monitor.updated",
+  "target_type": "monitor",
+  "target_id": 12,
+  "subject_email": "",
+  "changes": {"name": {"before": "Payroll", "after": "Payroll API"}},
+  "request_id": "e1b7a2c94d0f4e38"
+}
+```
+
+Filters, alone or together:
+
+- `?person=<email>`: what someone did, and what was done to them (`subject_email`), by
+  the email they had then. It works after they left.
+- `?monitor=<id>`: the entries about one monitor, deleted or not.
+- `?action=monitor.updated`: one kind of change ([`docs/openapi.yaml`](docs/openapi.yaml)
+  lists them); one Pulse does not record is a 400.
+- `?from=` and `?to=`: each a time with its offset (`2026-12-14T00:00:00Z`), `to` left out.
+
+A filter never shows a member more than their own entries: it answers an empty page.
+Entries cannot be changed, and are deleted after 400 days (`PULSE_AUDIT_RETENTION_DAYS`).
+
+```bash
+curl "localhost:8100/t/my-team/audit/?person=carol@example.com&action=monitor.updated" -H "Authorization: Bearer $TOKEN"
+```
+
+It lists the monitors Carol changed. `$TOKEN` is an owner's or admin's access token with
+its second factor proven.
 
 ### The expected status
 
@@ -3797,6 +3847,11 @@ Rolling back the release that brought the time per hour (`monitors.0041`,
 up without it, and the next upgrade measures them from their raw checks, or estimates
 those whose raw checks are gone.
 
+Rolling back the release that made the audit log append-only (`orgs` 0015, `audit` 0003,
+[ADR 0044](docs/adr/0044-audit-log.md)): the previous version's daily job for old account
+events is refused by the database, one ERROR a day in the worker's log (`account_events
+is append-only`); the events stay until this release runs again. Nothing to do.
+
 One case fails under v0.2.0: `GET .../uptime` answers 500 for a monitor of any interval
 whose last check is as old as the window asked for. The hourly row after that check
 counts no check (`checks` 0), and v0.2.0 cannot read a window with only such rows. The
@@ -3889,6 +3944,6 @@ migrations and `.env` templates still name some of them.
 | _Letting someone in during a password flood_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#letting-someone-in-during-a-password-flood) |
 | _Resetting someone's second factor_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#resetting-someones-second-factor) |
 | _Sending mail_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#sending-mail) |
-| _Data retention_, with _Ended sessions, old account events and recovery proofs_, _Ended API keys_, _The purge_, _Invites_, _Audit entries and operator events_ and _Outgoing mail records_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#data-retention) |
+| _Data retention_, with _Ended sessions and recovery proofs_, _Ended API keys_, _The purge_, _Invites_, _Audit entries, account events and operator events_ and _Outgoing mail records_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#data-retention) |
 | _What is recorded_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#what-is-recorded) |
 | _Logs_, with _Following one request_ and _What is never logged_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#logs) |

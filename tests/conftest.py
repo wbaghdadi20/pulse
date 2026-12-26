@@ -20,6 +20,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -57,6 +58,7 @@ from apikeys import keys
 from apikeys.models import ApiKey
 from core import encryption, ratelimit, ssrf
 from core.middleware import forget_request_id
+from core.retention import AUDIT_RETENTION
 from monitors import clients, progress
 from monitors.models import Check, Monitor
 from monitors.verdict import Observation
@@ -166,6 +168,7 @@ def repair_kept_test_database() -> None:
                 sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
             )
         conn.execute("DELETE FROM memberships")
+        conn.execute(f"SET {AUDIT_RETENTION} = 'on'")
         # Before the users they reference; operator events too, which committed
         # signups and recovery proofs leave. Kept from before the migration that
         # made them, the tables may not exist.
@@ -327,6 +330,26 @@ def use_public() -> None:
     connection.set_schema_to_public()  # type: ignore[attr-defined]  # noqa: TID251
 
 
+@contextmanager
+def deleting_history() -> Iterator[None]:
+    """Within the block this connection may delete audit entries, account events (with
+    their account) and operator events: a committing test removes what it left. In
+    Pulse only core.retention may, one transaction at a time."""
+    with connection.cursor() as cursor:
+        cursor.execute(f"SET {AUDIT_RETENTION} = 'on'")
+    try:
+        yield
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute(f"RESET {AUDIT_RETENTION}")
+
+
+def delete_with_events(rows: models.Model | models.QuerySet[Any]) -> None:
+    """Accounts, whose events go with them, or operator events."""
+    with deleting_history():
+        rows.delete()
+
+
 def empty_tenant_tables() -> None:
     """TRUNCATE every tenant table in the schema the connection is in."""
     tables = [
@@ -334,7 +357,7 @@ def empty_tenant_tables() -> None:
         for app in django_settings.TENANT_APPS
         for model in apps.get_app_config(app).get_models()
     ]
-    with connection.cursor() as cursor:
+    with deleting_history(), connection.cursor() as cursor:
         for statement in connection.ops.sql_flush(
             no_style(), tables, allow_cascade=True
         ):
@@ -365,7 +388,7 @@ def clean_public(before: dict[type[models.Model], set[Any]]) -> list[str]:
     """Delete the rows of public a test added; one line per table it changed."""
     changed = []
     after = rows_in_public()
-    with in_public():
+    with in_public(), deleting_history():
         for model, rows in after.items():
             added, removed = rows - before[model], before[model] - rows
             if added or removed:

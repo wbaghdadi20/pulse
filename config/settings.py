@@ -302,6 +302,10 @@ SPECTACULAR_SETTINGS = {
             "description": "What was sent to each destination, each attempt, and what "
             "was not sent.",
         },
+        {
+            "name": "audit log",
+            "description": "Who changed what in an organization, and when.",
+        },
         {"name": "status", "description": "The public status API."},
         {"name": "health", "description": "Whether Pulse itself is up."},
     ],
@@ -393,6 +397,9 @@ PULSE_RAW_CHECK_DAYS = env_int("PULSE_RAW_CHECK_DAYS", default=7)
 # Days each monitor's daily figures are kept (monitors/daily.py): the reliability
 # report reads periods within them (docs/adr/0055).
 PULSE_DAILY_ROLLUP_DAYS = env_int("PULSE_DAILY_ROLLUP_DAYS", default=400)
+# Days an audit entry, an account event and an operator event are kept
+# (core/retention.py, docs/adr/0044).
+PULSE_AUDIT_RETENTION_DAYS = env_int("PULSE_AUDIT_RETENTION_DAYS", default=400)
 # The reliability report flags a monitor, team or organization whose coverage is
 # below this percent (docs/adr/0055).
 PULSE_LOW_COVERAGE_PERCENT = env_int("PULSE_LOW_COVERAGE_PERCENT", default=90)
@@ -538,8 +545,8 @@ CELERY_BEAT_SCHEDULE = {
         # Every day at 03:00 UTC (CELERY_TIMEZONE).
         "schedule": crontab(hour="3", minute="0"),
     },
-    "delete-old-account-events": {
-        "task": "accounts.tasks.delete_old_account_events",
+    "apply-retention": {
+        "task": "core.tasks.apply_retention",
         "schedule": crontab(hour="3", minute="5"),
     },
     "delete-old-recovery-proofs": {

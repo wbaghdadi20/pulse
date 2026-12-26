@@ -20,7 +20,7 @@ from orgs import onboarding, operator_log, services
 from orgs.models import OperatorEvent, Organization
 from orgs.operator_log import OperatorAction
 from tests.accounts.test_signup_organization import SIGNUP
-from tests.conftest import handed
+from tests.conftest import delete_with_events, handed
 
 pytestmark = pytest.mark.starts_in_public
 
@@ -232,7 +232,7 @@ def test_the_event_outlives_the_organizations_schema(before):
 
 
 def test_the_log_is_read_oldest_first_one_line_each(before):
-    OperatorEvent.objects.all().delete()
+    delete_with_events(OperatorEvent.objects.all())
     services.create_organization("Initech", "initech", by="test")
     services.create_organization("Umbrella", "umbrella", by="seed_demo")
     out = StringIO()
@@ -249,11 +249,14 @@ def test_the_log_is_read_oldest_first_one_line_each(before):
 
 
 def test_the_log_filters_by_organization_and_day(before):
-    OperatorEvent.objects.all().delete()
+    delete_with_events(OperatorEvent.objects.all())
     services.create_organization("Initech", "initech", by="test")
-    services.create_organization("Umbrella", "umbrella", by="test")
-    OperatorEvent.objects.filter(organization_slug="umbrella").update(
-        at=datetime(2020, 1, 1, tzinfo=UTC)
+    OperatorEvent.objects.create(
+        actor="test",
+        action="organization.created",
+        organization_slug="umbrella",
+        changes={},
+        at=datetime(2020, 1, 1, tzinfo=UTC),
     )
 
     def lines(*args: str) -> list[str]:
@@ -274,7 +277,7 @@ def test_a_day_that_is_not_one_is_refused(db):
 
 
 def test_the_log_shows_an_owner_invitation_issued_and_an_organization_dropped(before):
-    OperatorEvent.objects.all().delete()
+    delete_with_events(OperatorEvent.objects.all())
     made = onboarding.create_with_owner_invite(
         "Initech", "initech", "carol@globex.test", operator="Ops Dan", ran_by="dan"
     )

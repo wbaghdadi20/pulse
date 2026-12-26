@@ -68,6 +68,8 @@ EXPECTED: dict[Action, set[str]] = {
     Action.MANAGE_API_KEYS: OWNER_AND_ADMIN,
     Action.MANAGE_DESTINATIONS: OWNER_AND_ADMIN,
     Action.DELETE_ORGANIZATION: {OWNER},
+    Action.READ_AUDIT_LOG: OWNER_AND_ADMIN,
+    Action.READ_OWN_ENTRIES: {OWNER, ADMIN, MEMBER},
 }
 ORGANIZATION_ACTIONS = {
     Action.CREATE_TEAM,
@@ -83,6 +85,8 @@ ORGANIZATION_ACTIONS = {
     Action.MANAGE_API_KEYS,
     Action.MANAGE_DESTINATIONS,
     Action.DELETE_ORGANIZATION,
+    Action.READ_AUDIT_LOG,
+    Action.READ_OWN_ENTRIES,
 }
 
 # What an API key never does, whatever its role (docs/adr/0039): people, keys, and
@@ -101,6 +105,8 @@ KEY_NEVER = {
     Action.NAME_CONTACT_BY_ID,
     Action.MANAGE_DESTINATIONS,
     Action.DELETE_ORGANIZATION,
+    Action.READ_AUDIT_LOG,
+    Action.READ_OWN_ENTRIES,
 }
 KEYS_MAY = {
     Action.CREATE_TEAM,
@@ -138,7 +144,7 @@ def actor(role: str | None, team_roles=None) -> Actor:
 def expected(role: str, place: str, action: Action) -> bool:
     if role != MEMBER:
         return role in EXPECTED[action]
-    return place in EXPECTED[action]
+    return place in EXPECTED[action] or role in EXPECTED[action]
 
 
 def test_every_action_has_its_row_here_and_a_scope():
@@ -191,7 +197,9 @@ def test_an_organization_role_not_in_the_table_allows_nothing(role):
 def test_a_team_role_not_in_the_table_allows_nothing(team_role):
     caller = actor(MEMBER, {TEAM: team_role})
 
-    assert not any(policy.allows(caller, action, TEAM) for action in Action)
+    allowed = {action for action in Action if policy.allows(caller, action, TEAM)}
+
+    assert allowed == {Action.READ_OWN_ENTRIES}, "every member's, in any team or none"
 
 
 def key(role: str | None, team_roles=None) -> Actor:

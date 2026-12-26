@@ -22,6 +22,7 @@ from tests.conftest import (
     create_api_key,
     create_monitor,
     create_team,
+    delete_with_events,
     membership_of,
     token_for,
 )
@@ -117,7 +118,7 @@ def test_an_invalid_token_is_a_401(acme):
 def test_the_token_of_an_account_deleted_since_login_is_a_401_inside_and_outside_t(
     user, member_token
 ):
-    user.delete()
+    delete_with_events(user)
 
     for path in ("/t/acme/monitors/", "/me/organizations"):
         response = caller(member_token).get(path)

@@ -22,7 +22,7 @@ from tests.accounts.test_recovery_race import (
     pause_once,
     wait_for_lock_waits,
 )
-from tests.conftest import on_test_database
+from tests.conftest import delete_with_events, on_test_database
 
 EMAIL = "reset-racer@acme.example"
 PASSWORD = "a long passphrase only the racer knows"
@@ -39,7 +39,7 @@ def racer(django_db_setup, django_db_blocker, monkeypatch) -> Iterator[User]:
     monkeypatch.setattr(tasks.send_password_notice, "delay", lambda *args: None)
     with django_db_blocker.unblock():
         assert on_test_database(), connection.settings_dict["NAME"]
-        User.objects.filter(email=EMAIL).delete()
+        delete_with_events(User.objects.filter(email=EMAIL))
         try:
             user = User.objects.create_user(EMAIL, PASSWORD)
             now = timezone.now()
@@ -51,7 +51,7 @@ def racer(django_db_setup, django_db_blocker, monkeypatch) -> Iterator[User]:
             )
             yield user
         finally:
-            User.objects.filter(email=EMAIL).delete()
+            delete_with_events(User.objects.filter(email=EMAIL))
 
 
 def in_thread(work: Any, outcomes: list[str]) -> threading.Thread:

@@ -60,6 +60,10 @@ class AuditEvent(models.Model):
                 fields=["target_type", "target_id", "at"],
                 name="audit_events_target_at_idx",
             ),
+            models.Index(
+                fields=["actor_email", "id"], name="audit_events_actor_email_idx"
+            ),
+            models.Index(fields=["action", "id"], name="audit_events_action_idx"),
         ]
 
     def __str__(self) -> str:

@@ -17,7 +17,7 @@ from accounts.errors import InvalidCredentials
 from accounts.models import AccountEvent, RecoveryProof, User
 from core.errors import TooManyAttemptsError
 from orgs.models import OperatorEvent
-from tests.conftest import on_test_database
+from tests.conftest import delete_with_events, on_test_database
 
 EMAIL = "recovery-racer@acme.example"
 PASSWORD = "a long passphrase only the racer knows"
@@ -41,8 +41,8 @@ def racer(django_db_setup, django_db_blocker, monkeypatch) -> Iterator[User]:
 def forget_racer() -> None:
     """The account, and the operator events of its proofs."""
     for pk in User.objects.filter(email=EMAIL).values_list("pk", flat=True):
-        OperatorEvent.objects.filter(changes__user_id=pk).delete()
-    User.objects.filter(email=EMAIL).delete()
+        delete_with_events(OperatorEvent.objects.filter(changes__user_id=pk))
+    delete_with_events(User.objects.filter(email=EMAIL))
 
 
 def in_thread(work: Callable[[], Any], outcomes: list[str]) -> threading.Thread:

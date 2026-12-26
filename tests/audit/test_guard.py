@@ -202,7 +202,6 @@ EXEMPT: dict[str, str] = {
     "orgs.onboarding.is_claimed": READS,
     "accounts.services.activity": READS,
     "accounts.services.delete_ended_sessions": RETENTION,
-    "accounts.services.delete_old_account_events": RETENTION,
     "accounts.services.end_session": ACCOUNT,
     "accounts.services.log_out": ACCOUNT,
     "accounts.services.log_out_everywhere": ACCOUNT,

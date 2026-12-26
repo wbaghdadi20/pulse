@@ -244,10 +244,13 @@ def test_entries_are_timed_on_the_database_clock(membership):
 
 
 def test_nothing_from_drf_is_imported_by_audit():
+    """But by its endpoint's own modules: services record without HTTP."""
     import ast
     from pathlib import Path
 
     for path in Path(recording.__file__).parent.glob("*.py"):
+        if path.name in {"openapi.py", "serializers.py", "views.py"}:
+            continue
         tree = ast.parse(path.read_text())
         imported = {
             getattr(node, "module", None) or ""

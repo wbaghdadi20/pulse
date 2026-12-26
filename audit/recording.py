@@ -15,6 +15,7 @@ from orgs.policy import Actor
 from orgs.tenancy import in_organization
 
 from .actions import ONLY_WHEN_CHANGED, Action
+from .log_copy import log_after_commit
 from .models import AuditEvent
 
 if TYPE_CHECKING:
@@ -98,7 +99,7 @@ def record(
     if not changes and action in ONLY_WHEN_CHANGED:
         return None
     actor_id, actor_email, actor_role, team_role = _identity(actor, target)
-    return AuditEvent.objects.create(
+    entry = AuditEvent.objects.create(
         actor_id=actor_id,
         actor_email=actor_email,
         actor_role=actor_role,
@@ -110,6 +111,8 @@ def record(
         changes=changes,
         request_id=logs.request_or_task_id(),
     )
+    log_after_commit(entry)
+    return entry
 
 
 def _changes(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:

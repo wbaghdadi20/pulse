@@ -446,6 +446,14 @@ from which; Pulse cannot issue two today.
 
 ### Account events deleted after 90 days
 
+_Amended 2026-12-26: they are now kept as long as audit entries,
+`PULSE_AUDIT_RETENTION_DAYS`, 400 days by default. One daily job deletes both, in batches
+of 1,000, and the database refuses any other delete, and any update
+([ADR 0044](0044-audit-log.md))._ The cost: the addresses they hold are kept 4.4 times
+longer, and an email flooded with wrong passwords without stopping holds up to 5.8
+million rows instead of 1.3 million. An installation that must keep them 90 days sets 90,
+for audit entries too.
+
 Events were never deleted, and `login_failed` is a row any anonymous caller can
 add, 10 a minute to a known email: 14,400 a day, for good. Each holds an address,
 which is personal data. `accounts.tasks.delete_old_account_events`, at 03:05 UTC,

@@ -16,7 +16,7 @@ from orgs import onboarding, releases
 from orgs.errors import InvalidInvite, OrganizationClaimed, OrganizationsBusy
 from orgs.management.commands.migrate_all import RunLock
 from orgs.models import Invite, Membership, OperatorEvent, Organization
-from tests.conftest import handed, on_test_database
+from tests.conftest import delete_with_events, handed, on_test_database
 from tests.orgs.test_invite_race import waits_for_a_lock
 from tests.orgs.test_organization_purge_races import (
     has_schema,
@@ -46,8 +46,8 @@ def clean_up() -> None:
             )
     Membership.objects.filter(organization__slug=SLUG).delete()
     Organization.objects.filter(slug=SLUG).delete()  # rows only: no schema left
-    OperatorEvent.objects.filter(organization_slug=SLUG).delete()
-    User.objects.filter(email=OWNER).delete()
+    delete_with_events(OperatorEvent.objects.filter(organization_slug=SLUG))
+    delete_with_events(User.objects.filter(email=OWNER))
 
 
 @pytest.fixture

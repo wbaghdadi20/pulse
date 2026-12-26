@@ -29,6 +29,7 @@ from tests.conftest import (
     TenantClient,
     client_for,
     create_destination,
+    delete_with_events,
     membership_of,
     token_for,
 )
@@ -54,7 +55,7 @@ def admin(committed) -> Iterator[Admin]:
         yield Admin(Actor.of(membership, SecondFactor.PROVEN), client_for(user))
     finally:
         Membership.objects.filter(user=user).delete()
-        user.delete()
+        delete_with_events(user)
 
 
 def test_two_creates_with_one_name_one_wins(admin):
@@ -157,7 +158,7 @@ def test_reencrypt_never_writes_back_the_url_a_change_replaced(admin, settings):
             "secret": secret,
         }
     finally:
-        OperatorEvent.objects.filter(action="secrets.reencrypted").delete()
+        delete_with_events(OperatorEvent.objects.filter(action="secrets.reencrypted"))
 
 
 def test_switching_on_one_just_switched_off_needs_the_password(admin):

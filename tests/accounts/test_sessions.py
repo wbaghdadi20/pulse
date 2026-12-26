@@ -310,6 +310,8 @@ def test_deleting_a_user_in_sql_deletes_their_sessions_tokens_and_events():
     services.start_session(alice)
 
     with connection.cursor() as cursor:
+        # Or the trigger on account_events refuses the cascade (docs/adr/0044).
+        cursor.execute("SELECT set_config('pulse.audit_retention', 'on', true)")
         cursor.execute("DELETE FROM users WHERE id = %s", [alice.pk])
 
     assert not Session.objects.exists()
