@@ -159,6 +159,11 @@ services:
     ports:
       - "0.0.0.0:${PULSE_PROXY_HTTP_PORT:-80}:80"
       - "0.0.0.0:${PULSE_PROXY_HTTPS_PORT:-443}:443"
+    # What the kernel holds for each connection counts in the memory limit: the most it
+    # may, where Linux's own defaults are several MiB (docs/adr/0053, "Slow clients").
+    sysctls:
+      net.ipv4.tcp_wmem: "4096 16384 524288"
+      net.ipv4.tcp_rmem: "4096 131072 131072"
     # Reaches api only: api joins it in compose.release.yaml; Redis and Postgres are
     # not on it.
     networks: [edge]

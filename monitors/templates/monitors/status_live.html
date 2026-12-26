@@ -143,6 +143,11 @@
         footer("304 Not Modified");
         return;
       }
+      if (response.status === 429) {
+        if (!changedAt) document.getElementById("summary").textContent = "This page is busy. It asks again by itself.";
+        footer("busy, will ask again");
+        return;
+      }
       if (!response.ok) throw new Error(response.status);
       etag = response.headers.get("ETag");
       changedAt = new Date();

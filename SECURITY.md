@@ -1,6 +1,6 @@
 # Security
 
-Eight attacks on Pulse, each one tried against the running stack before it was fixed.
+Nine attacks on Pulse, each one tried against the running stack before it was fixed.
 The outputs are copied from those runs. Decisions and their alternatives are in
 ADRs [0013](docs/adr/0013-authentication.md) to [0016](docs/adr/0016-rate-limiting.md),
 [0027](docs/adr/0027-cors-for-the-status-api.md),
@@ -18,6 +18,7 @@ for API keys [0039](docs/adr/0039-limits-as-data-and-api-keys.md) and, for invit
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
 | 7 | [Reading Pulse from another site (CORS)](#7-reading-pulse-from-another-site-cors) | nothing to fix; CORS on the public status API only, never credentials |
 | 8 | [Using a stolen token](#8-using-a-stolen-token) | sessions checked on every request; refresh tokens that work once; ending a lost device's session |
+| 9 | [Keeping the API busy](#9-keeping-the-api-busy) | slow clients wait in the proxy |
 
 ## 1. Using the API without logging in
 
@@ -1322,6 +1323,33 @@ a revocation committed during a refresh wins. `test_sessions.py`: an ended or
 expired session's access token answers 401, a token without `sid` too, and no log
 line holds a token.
 
+## 9. Keeping the API busy
+
+**Attack.** The api answers `WEB_CONCURRENCY` requests at a time, 2 by default. Someone
+without an account keeps them all waiting.
+
+**What I tried.** Through the shipped proxy, over HTTPS: requests whose body never ends,
+and answers that are never read, over HTTP/1.1 and HTTP/2; then the same with a member's
+largest page of monitors.
+
+**What happened before.** Two were enough: `GET /health` was answered after 59 seconds,
+when gunicorn had killed both processes.
+
+**The fix.** Slow clients wait in the proxy, which has a limit on the size of a body and on the
+time to send it and to read an answer. It takes answers whole, up to 2 MiB; a larger one needs
+one of the places kept for requests that wait, so that its reader never holds the last process.
+HTTP/2 is off, so that a firewall can count requests as connections
+([ADR 0053](docs/adr/0053-deployment-artefact.md#amended-2026-12-26-slow-clients)). A proxy
+of the operator's own must do the same
+([docs/DEPLOY.md](docs/DEPLOY.md#tls-in-front-of-pulse)).
+
+After, with the same requests held open: `GET /health` in 0.1 s, and in 1.7 s at worst with 40
+unread answers over 2 MiB.
+
+**The test.** `.github/slow_client_smoke.py`, which CI's `compose` job runs against the
+shipped proxy. `tests/test_project_files.py`: the proxy takes every body the API documents.
+`tests/core/test_large_answers.py`: a larger answer keeps its place until it is sent.
+
 ## The API documentation
 
 Not an attack tried, but a decision that touches the same surface
@@ -1931,7 +1959,7 @@ A restore must not hand an organization's data or access to someone else
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve; the body is judged before the role, so a member whose role refuses the change learns it too, from a `POST` or a `PATCH` |
 | An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go. The same holds for `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, and nothing stops an operator listing `api` there; the README warns against it until private hosts are granted per organization |
 | An admin can make Pulse mail any address | an email destination takes any one address, unconfirmed; Pulse mails it a test as soon as the destination is made, and its alerts after, within the mail limits (`emails_per_hour`; the creation test is not counted against the test limits, so making destinations is bounded only by the API's throttle, [ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md)). Confirming addresses is in ADR 0046's "When to revisit" |
-| Lookups can still slow the API a little | a new monitor's or destination's host is looked up in the request, within limits for each request, person and organization. Slow names can still cost the others some seconds a minute, and an organization's own members can keep its lookups waiting; while a "check now" hangs, even another organization's, a slow name cannot be saved ([ADR 0015](docs/adr/0015-ssrf-guard.md)) |
+| Lookups can still slow the API a little | a new monitor's or destination's host is looked up in the request, within limits for each request, person and organization. Slow names of one organization can still make the others wait 7.9 s, of two 18.2 s, and one member can keep their own organization's lookups waiting; while a "check now" hangs, even another organization's, a slow name cannot be saved ([ADR 0015](docs/adr/0015-ssrf-guard.md)) |
 | One member can keep "check now" busy | one runs at a time by default in the whole installation, for up to a minute a call on a target that never answers, and the calls can follow each other; meanwhile the others get 429. So can the reliability reports of a large organization, for 20 s each ([ADR 0065](docs/adr/0065-reports-by-time.md), part 6). Scheduled checks go on, and so does the rest of the API while its other process is free: with the default of 2, a second slow request of another kind at the same moment makes it wait until one of them ends ([ADR 0010](docs/adr/0010-check-deadline.md)) |
 | The allow-list is shared by every organization | a host on it can be probed by any organization's members; per-organization grants are not built. Production leaves it empty (`.env.production.example`) |
 | `api` is allow-listed in development, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. In production the self-watch needs it too; the production template leaves it out until per-organization grants exist. See [ADR 0015](docs/adr/0015-ssrf-guard.md) and [ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md) |
@@ -1954,6 +1982,9 @@ A restore must not hand an organization's data or access to someone else
 | Wrong API keys are counted per address | a runner that shares its address with someone sending bad keys gets 429 on its own keys for as long as that goes on; an attacker with many addresses gets 10 lookups a minute from each |
 | A restore brings back API keys revoked since the dump | until they are revoked again; docs/RESTORE.md says how |
 | The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
+| The proxy does not limit connections | Caddy cannot: a client that keeps hundreds of full requests open stops the shipped proxy, and everything behind it, until Docker starts it again. It speaks HTTP/1.1 only, so a firewall's limit on each address's connections stops one machine; setting it is the operator's ([docs/DEPLOY.md](docs/DEPLOY.md#the-shipped-proxy), [ADR 0053](docs/adr/0053-deployment-artefact.md#amended-2026-12-26-slow-clients)) |
+| Large answers can be kept busy | where an answer is over 2 MB (a status page of about 2,300 monitors with incidents), it shares its place with "check now", slow lookups and long reliability reports, of every organization. Somebody who reads it slowly makes those and other large answers 429, and an organization whose slow lookup was refused then looks nothing up for 5 s; whoever keeps "check now" or long reports busy makes large answers 429. Other requests go on. An answer is made before it is refused, so a page of tens of thousands of monitors can use up the api's memory |
+| The API's docs can be kept busy | with 20 requests in progress, `/docs`, `/schema` and `/static/` wait, then answer 503; everything else goes on |
 | HTTPS is the proxy's job | with `PULSE_HTTPS` on, Pulse believes `X-Forwarded-Proto`, and with `PULSE_NUM_PROXIES` above 0, `X-Forwarded-For`, from whoever reaches the api. Only the proxy should: the api is published on the host's loopback (`127.0.0.1:8100`). A different publish, any container on `pulse_edge` other than the proxy, any container outside Pulse's own on `pulse_default` (or, in development, `pulse-targets`), or a machine on the host's network segment while Docker Engine is older than 28.3.3 (before 28.0.0 by design; 28.2.0 to 28.3.2 after a firewalld reload, CVE-2025-54388) can claim HTTPS and any client address, and so escape the rate limits per address. docs/DEPLOY.md, _TLS in front of Pulse_, gives the engine floor and a firewall rule for older engines ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)). On a release host api and worker are off `pulse-targets`. The shipped proxy (Caddy, optional) replaces a client's own `X-Forwarded-For` and `X-Forwarded-Proto`, which CI's `compose` job proves through the login limit; put behind a load balancer it would make every client look like the load balancer, so it stays off there ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | HSTS without `includeSubDomains` or `preload` | a first visit over plain HTTP to another subdomain is not covered, and Pulse is not on browsers' preload list. Both wait for Pulse's own host name ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), _When to revisit_) |
 | Redis keeps its queue on disk | the `redisdata` volume holds queued and retrying tasks (ids, not data), the locks and the cache, which holds public status pages; whoever reads the host's volumes reads them, as `pgdata` is read |

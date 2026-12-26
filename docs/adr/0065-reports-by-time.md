@@ -896,7 +896,9 @@ An organization of 100 monitors asked for its report all along: every one was an
   again after `Retry-After`, a client with 2,000 monitors that kept asking for all three got
   11 answers and 10 refusals in 25 s.
 - A client that asks for one page after the other is refused only while the place is somebody
-  else's: another organization's long report, 20 s at most, a slow lookup, 1.5 s, or a "check now", up to a minute when its target hangs.
+  else's: another organization's long report, 20 s at most, a slow lookup, 1.5 s, a "check now", up to a
+  minute when its target hangs, or an answer over 2 MB, until its client has read it
+  ([ADR 0053](0053-deployment-artefact.md#amended-2026-12-26-slow-clients)).
 - The pages of monitors, a past month and one team stay under the half second up to several
   thousand monitors, and need no place.
 

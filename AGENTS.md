@@ -9,7 +9,7 @@ end; load the ones your task touches.
 Open the named section, not the whole file (README is over 240 KB):
 - docs/DEVELOPMENT.md: "Everyday commands", "Tests", "Continuous integration". docs/CONFIGURATION.md: every setting.
 - ARCHITECTURE.md: C4 levels 1–3, "Data model", "Flows", "State machines", "Decisions" (the ADR index).
-- SECURITY.md: threat sections 1–8, "Secrets", "What is still open".
+- SECURITY.md: threat sections 1–9, "Secrets", "What is still open".
 - `docs/adr/`: one file per decision. 0031 (replaced by 0035) and 0051 do not exist.
 
 ## Invariants: changing one needs a new ADR first

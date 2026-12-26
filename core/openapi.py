@@ -74,7 +74,7 @@ class LimitThrottledSerializer(serializers.Serializer[Any]):
         "`slow_lookups_at_once`: a host that answers slowly, while Pulse is busy; "
         "`lookup_seconds_per_minute`: the time spent looking up hosts; "
         "`long_reports_at_once`: a reliability report that takes long, while Pulse is "
-        "busy."
+        "busy; `large_answers_at_once`: an answer over 2 MB, while Pulse is busy."
     )
 
 
@@ -295,6 +295,20 @@ def tenant_throttled(more: str = "", **more_examples: Any) -> OpenApiResponse:
 
 
 TENANT_THROTTLED = tenant_throttled()
+# core/large_answers.py, on a route with no other 429.
+LARGE_ANSWER_REFUSED = OpenApiResponse(
+    LimitThrottledSerializer,
+    "The page is over 2 MB, and Pulse is busy with another request that waits: "
+    "another large answer, a check now, a slow lookup of a host, or a long "
+    "reliability report. "
+    "`Retry-After` says in how many seconds to try again.",
+    examples(
+        large={
+            "detail": "Request was throttled. Expected available in 5 seconds.",
+            "limit": "large_answers_at_once",
+        }
+    ),
+)
 # The answers of a route that looks up a URL's host (core/lookups.py).
 LOOKUP_ERRORS = {
     429: tenant_throttled(
