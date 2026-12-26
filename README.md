@@ -105,7 +105,7 @@ target: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 | `api`      | Django app            | http://localhost:8100 (bound to 127.0.0.1 only) |
 | `postgres` | PostgreSQL 16         | `localhost:5433` (bound to 127.0.0.1 only) |
 | `flaky`    | test target (FastAPI); profile `demo`, development only | http://localhost:8200 |
-| `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1); kept in the `redisdata` volume | not published |
+| `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1); kept in the `redisdata` volume, and all of it can be lost (_While Redis is down_) | not published |
 | `worker`   | Celery worker: runs the checks, the periodic jobs (the hourly roll-up, the nightly clean-ups and the purge) and the mail that is not an alert (invitations, password resets, password and second-factor notices) | no port |
 | `deliveries` | Celery worker on the queue `deliveries`: sends each delivery to its destination (_Alert destinations_) | no port |
 | `scheduler` | Celery worker on the queue `scheduler`: runs the tick, which queues the checks that are due | no port |
@@ -2908,9 +2908,33 @@ which fixes nothing and adds an outage ([ADR 0018](docs/adr/0018-health-and-read
 
 A dependency that hangs must not hang `/ready`. Each check gives up after
 `PULSE_DEPENDENCY_TIMEOUT_S` (2 s). Measured: 0.01 s with both up, 2 s for a
-paused container, 4 s for a stopped one (the name lookup is slow to fail), 8 s
-with both stopped. The reason for a failure is in the log, with its traceback and
-the request id, and not in the response: `/ready` is public.
+paused container or a stopped Redis, 4 s for a stopped Postgres (the name lookup is
+slow to fail), so about 6 s with both stopped. The reason for a failure is in the log,
+with its traceback and the request id, and not in the response: `/ready` is public.
+
+### While Redis is down
+
+Reads keep answering, sign-in waits, and nothing is checked or sent
+([ADR 0067](docs/adr/0067-without-redis.md)). What to do: [DEBUGGING.md, _Redis is down_](DEBUGGING.md#redis-is-down).
+
+| | While Redis is stopped or hangs |
+| --- | --- |
+| Status page and status API | answer, built from Postgres, up to 5 s old |
+| Every other read, and changes to monitors, teams, members | answer. An alert is recorded and sent afterwards |
+| Who is signed in | stays signed in: sessions are in Postgres |
+| `/login`, `/signup`, `/reauth`, second-factor codes, password resets, an invite sent again, a destination's ping, a manual retry | 503 with `Retry-After: 5` |
+| The other rate limits | hold in each process, so two processes allow up to twice the limit |
+| Checks and alerts | stop. Every monitor turns `unknown` at its freshness limit (3 minutes at the shortest), never a stale `up` |
+| Afterwards | due monitors are checked again, once each; recorded alerts are sent; missed checks are not made up and their hours show as `no_data` |
+
+A Redis that hangs costs a request half a second, then nothing for 5 s.
+
+The queue and the cache are two databases of one Redis here, so emptying the cache never drops a
+task. In production, give each its own instance (`CELERY_BROKER_URL`, `PULSE_REDIS_URL`): a cache
+that is full then cannot stop the queue. What Redis holds can be lost: due checks are queued
+again, and alerts are rows in Postgres that a sweep queues again. Only a mail still waiting in the
+queue (a reset link, an invite) is not: it is asked for again. So a replica would keep Pulse
+available; what keeps its data safe is Postgres and its backups.
 
 ### Is Pulse doing its work: `/ready/pipeline`
 
@@ -2953,9 +2977,8 @@ $ grep '^PULSE_METRICS_TOKEN=' .env | sed 's/^PULSE_METRICS_TOKEN=/Authorization
 - Each API process computes the signals at most every 10 s and answers from them in
   between, whoever asks. A computation gives each signal `PULSE_DEPENDENCY_TIMEOUT_S`
   (2 s): a signal that cannot finish, or fails to compute, is `failed`, never a 500.
-  Measured: under 0.1 s on 5 organizations of 20 monitors; about 8 s with Redis
-  stopped, as the name of a stopped container is slow to fail. A poller's timeout of
-  15 s covers it.
+  Measured: under 0.1 s on 5 organizations of 20 monitors; about 4 s with Redis
+  stopped or hanging, as two signals wait for it. A poller's timeout of 15 s covers it.
 
 Measured on a development stack (5 organizations, 100 monitors checked every 60 s,
 polled every 10 s):
@@ -3112,7 +3135,7 @@ What notices each failure, and who is told. "The self-watch" is the monitor abov
 | `deliveries` stopped | 200 | `delivering`, once due work is 5 minutes overdue (measured 5 min 3 s) | its incident opens, its alert waits in Postgres | nobody until `deliveries` is back; then the alert is sent |
 | Mail relay down | 200 | `delivering`, once 5 attempts failed at the relay in 15 minutes and none was sent (measured 23 s from the queued emails) | yes, on another channel | the self-watch's other destinations. Mail outside alerts (invites, password resets) is not counted |
 | One channel failing | 200 | for everyone (Slack unreachable): `delivering`. One organization's receiver: never, by design | for everyone: yes, on another channel | one organization's: that organization, in its delivery log |
-| Redis down | 503 | `redis` (and `checking`, which reads Redis) | no: no queue, no checks | nobody |
+| Redis down (_While Redis is down_) | 503 | `redis` (and `checking`, which reads Redis) | no: no queue, no checks | nobody |
 | Postgres down | 503 | 503 | no: nothing recorded | nobody |
 | Disk full | 200 while reads work | `scheduler`, once the tick cannot write its claims (expected, not tried) | no: no check can be recorded | nobody |
 | Host down | no answer | no answer | no | nobody |

@@ -2,8 +2,8 @@
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"),
   2026-11-27 (Password check, guessing limits, activity), 2026-12-01 (Review
-  follow-ups), 2026-12-10 (Operator-issued recovery) and 2026-12-15 (A second
-  factor's codes); a change accepted
+  follow-ups), 2026-12-10 (Operator-issued recovery), 2026-12-15 (A second
+  factor's codes) and 2026-12-26 (without Redis, ADR 0067); a change accepted
   2026-12-02 (limits read through one function, and API keys counted per key and
   per organization, ADR 0039), built 2026-12-10 ("API keys for scripts")
 - Date: 2026-11-12 (D8)
@@ -80,8 +80,8 @@ views change. `tests/core/test_rate_limit.py` swaps one in to show it.
 - DRF runs throttles after authentication. A request without a valid token to a
   protected endpoint is refused with 401 and not counted. That refusal costs a
   signature check and no query.
-- With Redis down the API answers 500 rather than run unlimited. Redis is already
-  required as the broker.
+- With Redis down the limits on guessing refuse with 503 and the others are counted in each
+  process (since the amendment of 2026-12-26; before it, the API answered 500).
 - The counters live in the cache database, so clearing the cache resets them.
 
 ## Amended 2026-11-20 (Tenancy, "Organizations and their schemas")
@@ -370,8 +370,19 @@ per-address and per-email counts of `/login` are unchanged.
 - A code is counted before it is checked and a right one gives its count back, as
   a password is; a step that has nothing to check (a dead challenge, no factor
   waiting) is not counted.
-- `/login` itself keeps answering 500 without Redis, as this ADR decided; for an
-  account with a factor it answers 503 when the challenge cannot be stored.
+- `/login` itself answers 503 without Redis (since the amendment of 2026-12-26), and so
+  it does when the challenge of an account with a factor cannot be stored.
 
 When to revisit: as ADR 0056, and when `mfa_code_failed` events from many
 addresses on one account show the hourly count being used to keep its owner out.
+
+## Amended 2026-12-26: without Redis ([ADR 0067](0067-without-redis.md))
+
+- A limit on guessing (`/login`, `/signup`, `/reauth`, codes, password resets) and a resent
+  invite refuse with 503 and `Retry-After: 5`: a count per process would allow the limit once in
+  each, and again after each restart.
+- The general limit, an API key's and its organization's, and the count of wrong keys go on in
+  each process, with the same numbers (`core.ratelimit.or_in_process`). Two processes allow up to
+  twice the limit between them.
+
+**When to revisit.** As ADR 0067.

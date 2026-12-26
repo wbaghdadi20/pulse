@@ -1,6 +1,7 @@
 # 18. `/health` asks nothing of the dependencies, `/ready` asks them
 
-- Status: accepted, amended 2026-12-15 (`/ready/pipeline` for alerting, ADR 0058)
+- Status: accepted, amended 2026-12-15 (`/ready/pipeline` for alerting, ADR 0058) and 2026-12-26 (how long
+  a stopped Redis is waited for, ADR 0067)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -52,9 +53,10 @@ send it traffic, and whether someone should be told. Pulse had one endpoint,
 
 ## Consequences
 
-- Measured: 0.01 s with both up; 2 s for a paused dependency (the timeout); 4 s
-  for a stopped container, because the name lookup is slow to fail and
-  `getaddrinfo` has no timeout. Both stopped is about 8 s, so a monitor on
+- Measured: 0.01 s with both up; 2 s for a paused dependency (the timeout), and for a
+  stopped Redis since its name lookup is bounded too
+  ([ADR 0067](0067-without-redis.md)); 4 s for a stopped Postgres, because the name
+  lookup is slow to fail and `getaddrinfo` has no timeout. Both stopped is about 6 s, so a monitor on
   `/ready` needs `timeout_s` of 10 or more, and so `interval_s` above it.
 - `/ready` costs a database connection and a Redis connection per call, from
   anyone. Cheap, and a proxy in front is where to limit it.
