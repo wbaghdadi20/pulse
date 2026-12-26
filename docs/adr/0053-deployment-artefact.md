@@ -580,7 +580,12 @@ code, then copies of that database with every relation read once:
 
 The last three rows are computed at 300 bytes. Organizations are for one database; `make restore` keeps the old one
 beside the new until `make restore-done`, and `make restore-check` holds a second while it runs, so halve them
-there: 64 MB ends at about 800 organizations, near the 750 at which beat's tick reaches its budget (ADR 0026).
+there.
+
+These are the statistics alone. A backup's `pg_dump` needs 30 MB more while it runs, so with 64 MB the backups fail first,
+from about 750 organizations (computed: 30 MB of statistics and 30 MB), as many as beat's tick bears (ADR 0026).
+Measured 2026-12-27 with 1,000 organizations: 46 MB of statistics; the dump failed 3 of 3 times with 64 MB and passed
+3 of 3 with 256 MB. With 256 MB and the dump, about 4,900 organizations fit (computed).
 
 - When the segment does not fit, a statement fails with `could not resize shared memory segment`, and one of the next
   ones crashes the server. Recovery empties the statistics, and they grow again.
@@ -593,21 +598,23 @@ What else asks for the memory, at its peak:
 | --- | --- |
 | a parallel scan | 0.4 MB |
 | a parallel hash join (`work_mem` 4 MB, two workers) | 21 MB; four at once 70 MB |
+| a backup's `pg_dump`, 1,000 organizations | 30 MB |
 | `VACUUM` by hand, a table of 570 MB | 64 MB (`maintenance_work_mem`): with Docker's 64 MB it failed, with 27% of them used |
 
 ### Options
 
 | Option | Gives | Costs |
 | --- | --- | --- |
-| **`shm_size: 256m`** (chosen) | the statistics of 1,500 organizations (what a dump's locks allow, ADR 0029) and of a restored copy, 126 MB, with a `VACUUM` by hand and two or three hash joins at the same time | up to 256 MB of the host's memory, only as it fills: 1 MB on a new installation. Postgres's container is recreated once |
+| **`shm_size: 256m`** (chosen) | the statistics of 1,210 organizations (what a dump's locks allow, ADR 0029, amended 2026-12-26) and of a restored copy, 126 MB at most, with a dump, a `VACUUM` by hand and a hash join at the same time | up to 256 MB of the host's memory, only as it fills: 1 MB on a new installation. Postgres's container is recreated once |
 | `shm_size: 128m` | the same statistics | nothing left for the rest |
-| `shm_size: 1g` | room far past the other limits | on a 4 GB host with 2 GB of limits and Postgres at 1.2 GB, a runaway query could take what the system needs |
+| `shm_size: 1g` | room far past the other limits | on the documented 4 GB host the memory limits already add up to 2,944 MiB (3,072 with the proxy), and Postgres peaked at 1.2 GB: past 4 GB if all peak together, though each limit is about twice its measured peak. The more this may take, the nearer the host's out-of-memory killer |
 | `dynamic_shared_memory_type=sysv` | no 64 MB limit | no limit at all, and `df` no longer shows it |
 | `dynamic_shared_memory_type=mmap` | no limit but the disk | Postgres's documentation discourages it: the pages are written to disk again and again |
 | `min_dynamic_shared_memory` | room for parallel queries | reserved at start, still a fixed number, and in memory `df` does not show |
 | `track_counts=off` | no statistics | autovacuum stops working |
 
-Not an `.env` setting: nobody needs to change it before the limits above it (the tick, a dump's locks) move.
+Not an `.env` setting: other limits come first. A dump's locks are the first, at about 600 organizations (half of the
+lock table, the signal to raise it) and 1,210 (the dump fails); beat's tick is next, at about 750.
 
 `backup` runs Postgres's client programs only, so its 64 MB hold nothing; every restore runs inside `postgres`.
 
@@ -622,4 +629,9 @@ still crashes. With the fix a full `/dev/shm` would still refuse statements, so 
 - The tenant schema gains tables or indexes: each relation adds 300 bytes per organization.
 - `work_mem`, `maintenance_work_mem` or `max_parallel_workers_per_gather` is raised: each raises what one statement
   takes here.
+- `WEB_CONCURRENCY` or `PULSE_WORKER_CONCURRENCY` is raised: more statements can run at once, and nothing caps their
+  total. Parallel hash joins on a small database: 16 at once took 222 MB, and of 32 at once 9 failed. A failed one gets
+  the error and the server goes on, unless the statistics need a segment at that moment. The defaults do not reach
+  16 at once. Whether a query of Pulse is ever planned as a parallel hash join was not checked: `EXPLAIN` the reports
+  and the roll-up on a large organization first.
 - Postgres gets a memory limit: `/dev/shm` counts towards it.
