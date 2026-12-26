@@ -14,7 +14,14 @@ nothing else fits.
 | `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, a write in `*/services.py`, a new route | 2, 3 |
 | A new or changed error, status, list, or lookup by email or slug | 3 |
 | `core/ssrf.py`, `core/outbound.py`, `monitors/clients.py`, `checks.py`, `validators.py`, `alerting.py`, `routing.py`, `core/mail.py`, a new outbound call | 4 |
-| A field that could hold a credential, URL fields, logs | 5 |
+| A field that could hold a credential, URL fields, `core/logs.py` | 5 |
+| `core/encryption.py`, `orgs/sealed.py`, `reencrypt_secrets.py`, `check_secrets.py` | 5 |
+| `notifications/` | 1, 2, 4, 5, 8 |
+| `orgs/invite_mail.py` | 3, 4, 5 |
+| `orgs/models.py`, `orgs/releases.py`, `orgs/purge.py`, `orgs/checks.py`, `orgs/onboarding.py` and its commands, `orgs/slug_holds.py`, `orgs/slugs.py`, `hold_slug.py`, `purge_dry_run.py`, `monitors/purge.py`, `monitors/retention.py` | 1, 12 |
+| `audit/`, `orgs/operator_log.py` | 1, 5 |
+| `core/exception_handler.py`, `core/views.py`, `monitors/state.py`, `monitors/status_page.py` | 3, 10 |
+| `core/system_checks.py`, `core/startup.py`, `core/management/commands/flush_redis.py`, `config/env.py`, `.dockerignore`, `.grype.yaml`, `docs/DEPLOY.md` | 11 |
 | `accounts/`, `make end-sessions`, `make recovery-proof` | 6, 7 |
 | `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |
 | `core/throttling.py`, `core/ratelimit.py`, the `ratelimit` cache | 7 |
@@ -24,7 +31,7 @@ nothing else fits.
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
 | `core/pipeline.py` (`/ready/pipeline`: an anonymous path over every organization's schema, the metrics token's comparison, `Verdict.reason` kept out of answers; no value an organization can write may move a signal) | 1, 3, 5, 7 |
 | `requirements*.txt`, Dockerfiles, `compose*.yaml`, `deploy/` (the shipped proxy's config, `deploy/release`'s image verification), `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `.claude/skills/pulse-workflow/`, `AGENTS.md`, `CLAUDE.md` | 11 |
-| `backup/`, `docs/RESTORE.md`, the restore targets in `Makefile`, `*/migrations/*`, `migrate_all.py`, preflight | 12 (and 1 for migrations) |
+| `backup/`, `docs/RESTORE.md`, the restore targets in `Makefile`, `*/migrations/*`, `migrate_all.py`, preflight, `core/migration_operations.py` | 12 (and 1 for migrations) |
 | A guard test in `sensitive-paths.txt` | Whatever property it holds: did it get weaker? |
 
 ## 1. Tenant isolation (ADR 0026; SECURITY.md 2)
@@ -51,9 +58,10 @@ and `OrganizationTask` answer the unknown slug's 404 or stop the task, after `or
 
 ## 2. Object-level access inside an organization (ADRs 0014, 0035, 0036; SECURITY.md 2, 5)
 
-Every member reads everything; every change is decided by `orgs/policy.py`, by the organization role, then the team
+Every member reads every monitor and team; the member list, invites, API keys, destinations and the delivery
+  log are the owner's and admins' only; every change is decided by `orgs/policy.py`, by the organization role, then the team
 role for a team action on a known team. An API key holds a role in the organization or in one team, and never does
-an action of `KEY_NEVER` (people, keys, ownership and naming a contact by id, anything that needs a recent password), whatever its role (ADR 0039).
+an action of `KEY_NEVER` (people, keys, ownership and naming a contact by id, destinations, deleting the organization, anything that needs a recent password), whatever its role (ADR 0039).
 
 - **Held by**: `tests/orgs/test_policy.py` (the table written twice, `KEY_NEVER` written twice, every action placed
   for keys, every sensitive route's action in `KEY_NEVER`), `test_route_actions.py` (each changing route × six people
@@ -94,7 +102,9 @@ call changes, so the guard does not judge it; a recipient is one plain address a
 ## 5. Credentials and secrets (SECURITY.md "Secrets"; ADR 0036)
 
 No credential is readable by members or written to logs; monitor URLs hold no user or password; later credential
-fields are write-only; tokens never in URLs; secrets only from the environment.
+fields are write-only; tokens never in a URL's path or query (mailed links carry them in the
+  fragment, ADR 0050); Pulse's own secrets only from the environment; destination credentials and TOTP secrets are
+  sealed in the database with `PULSE_SECRETS_KEY`.
 
 - **Held by**: `tests/monitors/test_url_credentials.py`, `tests/core/test_request_id.py` (no password, token, key or
   query string in any log line), `tests/apikeys/test_never_shown.py` (a key shown once, its hash never),
@@ -133,7 +143,7 @@ code typed for the same token (`mfa_time`, ADR 0056); `sessions.mfa_at` says whe
 Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`, and wrong
 second-factor codes per account for the hour by every route together (`accounts.mfa.count_attempt`, fail closed);
 `X-Forwarded-For` ignored unless `PULSE_NUM_PROXIES` says a proxy is in front, and believed then only because the
-api is published on the host's loopback (ADR 0042); with Redis down the API answers 500 rather than run unlimited.
+api is published on the host's loopback (ADR 0042); with Redis down the API answers 500, or 503 where the limit is counted inside `fail_closed`, rather than run unlimited.
 An operator-issued recovery proof (`accounts/recovery.py`, ADR 0016 amended 2026-12-10) skips the per-email count
 only: the per-address throttle runs first, the password is always checked, at most 3 attempts per proof, each
 claimed by one `UPDATE ... WHERE attempts < 3` committed before the check; any proof that is not live for that email
@@ -157,14 +167,14 @@ lookup.
 ## 8. Redis and Celery (ADRs 0005, 0006, 0008, 0021)
 
 Redis reachable only inside the stack; tasks carry their schema and a message naming an unknown one fails; locks
-released only by their owner; alerts are deliveries to each destination, signed (`X-Pulse-Signature`, HMAC-SHA256
+released only by their owner; alerts are deliveries to each destination, a webhook's signed (`X-Pulse-Signature`, HMAC-SHA256
 with the destination's own secret), claimed under a lease, delivered at least once (ADR 0054).
 
 - **Held by**: `tests/orgs/test_task_schemas.py`, `tests/monitors/test_locks.py`, `test_alerts.py`,
   `tests/notifications/test_deliveries.py` (the claim, the lease, the retries), `tests/config/test_celery_call.py`.
 - **Look for**: a task argument that is a whole object or a secret (messages sit in Redis in clear); a task that
   trusts a schema or id from its message without the worker's check; a lock released without its token; a result
-  backend turned on; an unsigned outbound payload; a Redis port published outside the compose network.
+  backend turned on; an unsigned webhook payload; a Redis port published outside the compose network.
 
 ## 9. SQL (SECURITY.md 6)
 

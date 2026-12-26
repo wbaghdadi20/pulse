@@ -22,7 +22,7 @@ answer given before the membership is read that is not in `BEFORE_THE_ORGANIZATI
 
 ## Inside an organization
 
-404, then 400, then 403 is safe because every member reads everything (ADR 0036): the 404 and 400 tell a member
+404, then 400, then 403 is safe because every member reads every monitor and team (ADR 0036); on the member list, invites, API keys, destinations and the delivery log the 403 comes first: the 404 and 400 tell a member
 nothing reading would not. A refused change confirms, inside the organization only, that a monitor exists: accepted.
 An API key reads people only as membership ids, `email` null and in id order (`shown_email`, which needs the request in
 the serializer context); accepted: a lead or admin key can test an email by naming it as a contact.
@@ -46,8 +46,8 @@ refuses can still learn from the 400 that an internal name resolves.
   active member of this organization, whom the inviter can list anyway.
 - An unknown, used, revoked, expired or other-email token gets one 400, the same bytes, at sign-up and at accept.
 - The member list and pending invites answer `Cache-Control: no-store`.
-- Accepted: `/signup` answers 409 for a registered email and for a taken slug (no email verification).
-- Tokens (access, refresh, invite) are never in URLs, logs, errors or lists; invite and refresh tokens are kept as
+- Accepted: Where sign-up is open, `/signup` answers 409 for a registered email and for a taken slug (no email verification). Closed (the default), it answers 403 `signup_closed` without an invitation; a working invitation still gets the email's 409.
+- Tokens (access, refresh, invite) are never in logs, errors, lists or a URL's path or query (a mailed link carries its token in the fragment); invite and refresh tokens are kept as
   sha256 only. Logs name an organization by public id and slug, monitors by id, never a member's email.
 
 ## For any new or changed endpoint, write down

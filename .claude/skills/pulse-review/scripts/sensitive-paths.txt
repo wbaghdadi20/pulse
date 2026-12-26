@@ -211,3 +211,42 @@ tests/orgs/test_secret_races.py
 tests/notifications/
 tests/core/test_system_checks.py
 tests/test_project_files.py
+# Jobs that delete data for good, and the holds on a deleted organization's slug
+monitors/purge.py
+monitors/retention.py
+orgs/management/commands/purge.py
+orgs/management/commands/purge_dry_run.py
+orgs/slug_holds.py
+orgs/slugs.py
+orgs/management/commands/hold_slug.py
+core/management/commands/flush_redis.py
+tests/orgs/test_slug_holds.py
+tests/orgs/test_purge_job.py
+tests/orgs/test_organization_purge_columns.py
+tests/orgs/test_organization_deletion.py
+tests/orgs/test_organization_deletion_race.py
+tests/monitors/test_purge*.py
+# The audit trail
+audit/
+orgs/operator_log.py
+tests/audit/test_guard.py
+# The checks that refuse a start, and index operations that run outside a transaction
+core/startup.py
+core/migration_operations.py
+tests/test_start_checks.py
+# Dependencies of the images and tools below the root
+*/requirements*.txt
+# More guard tests: roles, second factor, ownership, migrations, compatibility
+tests/orgs/test_public_tables_check.py
+tests/orgs/test_mfa_*.py
+tests/orgs/test_members.py
+tests/orgs/test_membership_roles.py
+tests/orgs/test_ownership.py
+tests/orgs/test_ownership_race.py
+tests/orgs/test_invite_race.py
+tests/orgs/test_migrate_all.py
+tests/orgs/test_planned_stop.py
+tests/core/test_https.py
+tests/core/test_logs.py
+tests/test_check_migrations.py
+tests/test_compat_*.py
