@@ -7,6 +7,7 @@ replace the root logger's handlers, pytest's among them.
 import json
 import logging
 import logging.config
+import subprocess
 import sys
 from typing import Any
 
@@ -89,9 +90,43 @@ def test_the_filter_is_on_the_handler_so_every_logger_passes_it():
     assert config["root"]["handlers"] == ["stdout"]
 
 
-def test_the_url_of_every_check_is_not_logged():
-    """httpx logs each request's full URL at INFO, query string included."""
-    assert logging_config("DEBUG")["loggers"]["httpx"] == {"level": "WARNING"}
+# In a process of its own: dictConfig would replace pytest's handlers.
+CHECK_AT_DEBUG = """
+import http.server, logging.config, threading
+import httpx
+from core.logs import logging_config
+
+class Target(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Set-Cookie", "session=COOKIE-SECRET")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def log_message(self, *args): pass
+
+logging.config.dictConfig(logging_config("DEBUG"))
+server = http.server.HTTPServer(("127.0.0.1", 0), Target)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{server.server_port}/PATH-SECRET?key=QUERY-SECRET"
+answer = httpx.get(url, headers={"X-Signature": "HEADER-SECRET"}, trust_env=False)
+assert answer.headers["set-cookie"] == "session=COOKIE-SECRET"
+logging.getLogger("monitors").debug("at DEBUG")
+"""
+
+
+def test_a_request_pulse_sends_leaves_no_url_or_header_in_the_logs_at_any_level():
+    """httpx logs each URL at INFO; httpcore, under it, the answer's
+    headers at DEBUG."""
+    result = subprocess.run(
+        [sys.executable, "-c", CHECK_AT_DEBUG],
+        cwd=settings.BASE_DIR,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "at DEBUG" in result.stdout
+    assert "SECRET" not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("level", LEVELS)
