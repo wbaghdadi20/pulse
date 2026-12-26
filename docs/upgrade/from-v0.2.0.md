@@ -177,8 +177,10 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   after a rollback to v0.2.0, which published no `pulse-backup`
   ([DEPLOY.md → Rolling back](../DEPLOY.md#rolling-back)).
 - **`postgres` and `redis` restart once, at `make preflight`** (at `make up` if you skip it): both have a new image,
-  the same versions with Debian's security fixes, and `redis` a memory limit. Their volumes are kept. v0.2.0 is
-  still the version that runs, and for those seconds (4 on a small database; a large or busy one can take longer to
+  the same versions with Debian's security fixes, `redis` a memory limit and `postgres` 256 MB of shared memory, taken
+  from the host only as it fills
+  ([DEBUGGING.md → Postgres's shared memory fills up](../../DEBUGGING.md#postgress-shared-memory-fills-up)). Their
+  volumes are kept. v0.2.0 is still the version that runs, and for those seconds (4 on a small database; a large or busy one can take longer to
   stop):
   - some API requests and status pages answer 500, and `/ready` 503;
   - a check it was running or had queued may be lost. Nothing is recorded for it, and the monitor is next checked one

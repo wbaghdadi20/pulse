@@ -250,6 +250,13 @@ def test_redis_keeps_its_queue_in_a_named_volume_with_an_append_only_file():
     assert "redisdata" in load("compose.yaml")["volumes"]
 
 
+def test_postgres_has_more_shared_memory_than_dockers_64_mb():
+    """Its statistics grow with every organization, and a full /dev/shm crashes it
+    (docs/adr/0053, amended 2026-12-26)."""
+    assert compose_service("postgres")["shm_size"] == "256m"
+    assert "shm_size" not in overlay().get("postgres", {})
+
+
 RELEASED = {
     "api": "pulse",
     "worker": "pulse",

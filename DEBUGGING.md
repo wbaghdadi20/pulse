@@ -334,6 +334,28 @@ lower `PULSE_WORKER_CONCURRENCY` or raise its memory with it. Check the host sti
 leaves Postgres room (`free -m`). An OOM kill in production is a signal to revisit
 the defaults (ADR 0053).
 
+## Postgres's shared memory fills up
+
+Signs: `could not resize shared memory segment ... No space left on device` in
+Postgres's log or behind a 500, then perhaps `terminated by signal 11` and a
+minute in which nothing reaches the database. Postgres keeps statistics about
+every organization's tables in `/dev/shm`, about 40 KB per organization, with the
+memory of parallel queries beside them
+([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-26). How full it
+is, typed on the host, in the checkout:
+
+```bash
+deploy/release compose exec postgres df -h /dev/shm
+```
+
+(in development, `docker compose exec postgres df -h /dev/shm`). `Size` is
+`compose.yaml`'s `shm_size`, 256M; `Used` is 1M on a new installation and grows in
+steps that double. If `Used` stays above 128M while no `VACUUM` or restore runs,
+raise `shm_size` in a pull request: it counts towards the host's memory, so check
+`free -m` first. The new value recreates the `postgres` container on its volume, a
+few seconds without a database. Never lower it below `Used`: Postgres then does not
+start, with the same error in its log, until the old value is back.
+
 ## A release host refuses: not upgrading
 
 Every `make` target of a release host that starts, runs or migrates the release's

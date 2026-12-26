@@ -85,6 +85,11 @@ A container past its limit is killed and restarted; Postgres has none, so the
 host's own out-of-memory killer never picks it first. The defaults are about
 twice the peaks measured under load (ADR 0053). Which container was killed, and
 what to raise: DEBUGGING.md, _A container was killed for its memory_.
+`postgres` has 256 MB of shared memory (`shm_size`), taken from the host only as it
+fills, about 40 KB per organization and 30 MB more during a dump: enough for some
+4,900 organizations, or half as many while a restored copy is kept beside them
+(ADR 0053, amended 2026-12-26).
+How full it is: DEBUGGING.md, _Postgres's shared memory fills up_.
 
 ## The host
 
