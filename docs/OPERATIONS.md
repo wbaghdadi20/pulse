@@ -332,7 +332,9 @@ monitor, leaves it as it was. These rows hold ids, counts, status codes and caus
 names, nothing else, and are kept `PULSE_DAILY_ROLLUP_DAYS` days (default 400:
 the current month and the 12 before it); so are the team periods that ended within
 them, and a monitor's current period whatever its age. The reliability report
-reads them ([ADR 0055](adr/0055-reliability-reporting.md)). A purged monitor
+reads them ([ADR 0055](adr/0055-reliability-reporting.md)). The periods each monitor
+was monitored in, with its interval (`monitor_interval_periods`), are kept as long;
+nothing reads them yet ([ADR 0065](adr/0065-reports-by-time.md)). A purged monitor
 leaves its ids and times (`purged_monitors`) and the kind, times and ending of
 each incident (`incident_summaries`), never its name, URL or an incident's cause;
 they go at the same horizon ([ADR 0059](adr/0059-purge.md)).

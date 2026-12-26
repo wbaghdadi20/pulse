@@ -1056,6 +1056,8 @@ TG_TABLE_SCHEMA)`: the only identifier is the schema of the row being written,
 quoted by `%I`, and the values (the monitor's id and team, the time) are passed
 with `USING`, never formatted in. It runs with the rights of whoever writes the
 monitor (`SECURITY INVOKER`, the default) and writes only its own schema's table.
+The interval history's (`monitor_interval_history()`, ADR 0065) is built the same
+way, with the monitor's id, its interval and the times passed with `USING`.
 
 **The test.** `tests/monitors/test_sql_injection.py` holds both versions and runs
 the same inputs through each. Through the API, the attack string is stored and
