@@ -6,8 +6,6 @@ Receivers are the `receiver` fixture: an httpx MockTransport behind core.outboun
 answering by host. `send` runs a delivery's task as a message would.
 """
 
-import hashlib
-import hmac
 import json
 from datetime import timedelta
 
@@ -25,12 +23,11 @@ from notifications.models import (
     Notification,
     Reason,
 )
-from notifications.secrets import credentials_of
-from notifications.strategies import SIGNATURE_HEADER, slack_escaped
+from notifications.strategies import slack_escaped
 from orgs.policy import Actor, SecondFactor
 from tests.conftest import create_monitor, default_owner, membership_of
 from tests.notifications import conftest as deliveries
-from tests.notifications.conftest import START, due, webhook
+from tests.notifications.conftest import START, due, secret_of, verifies, webhook
 from tests.notifications.test_channels import email_destination, slack_destination
 
 pytestmark = pytest.mark.django_db
@@ -183,16 +180,24 @@ def test_a_webhook_gets_the_signed_payload_with_the_incident_state(
 
     assert delivery.status == DeliveryStatus.SENT
     (request,) = receiver.to(HOST)
-    sealed = credentials_of(general)
-    assert sealed is not None
-    expected = hmac.new(
-        sealed["secret"].encode(), request.content, hashlib.sha256
-    ).hexdigest()
-    assert request.headers[SIGNATURE_HEADER] == expected
+    assert verifies(request, secret_of(general))
     assert request.headers["webhook-id"] == str(delivery.public_id)
     body = json.loads(request.content)
     assert (body["event"], body["incident_state"]) == ("incident.opened", "open")
     assert body["resolved_at"] is None and body["downtime_seconds"] is None
+
+
+def test_an_alert_fails_with_another_organizations_secret(
+    globex, incident, general, receiver, send
+):
+    with globex:
+        theirs = secret_of(webhook("general", HOST, secret="whsec_globex"))
+
+    send(*deliveries_of(opened(incident)))
+
+    (request,) = receiver.to(HOST)
+    assert verifies(request, secret_of(general))
+    assert not verifies(request, theirs)
 
 
 def test_the_payload_is_the_documented_contract(
@@ -211,11 +216,17 @@ def test_the_payload_is_the_documented_contract(
 
     *_, request = receiver.to(HOST)
     assert request.headers["content-type"] == "application/json"
+    assert alert.notification is not None
     assert json.loads(request.content) == {
+        "version": 1,
+        "event_id": str(alert.notification.public_id),
+        "event": "incident.resolved",
         "organization_id": str(acme.public_id),
         "organization": "acme",
+        "occurred_at": resolved_at.isoformat(),
+        "delivery_id": str(ending.public_id),
+        "attempt": 1,
         "alert_id": alert.pk,
-        "event": "incident.resolved",
         "monitor": incident.monitor.name,
         "monitor_id": incident.monitor.pk,
         "incident_id": incident.pk,
@@ -226,6 +237,7 @@ def test_the_payload_is_the_documented_contract(
         "downtime_seconds": 74,
         "closed_reason": "recovered",
         "incident_state": "resolved",
+        "fallback": False,
     }
 
 
