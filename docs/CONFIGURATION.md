@@ -23,7 +23,7 @@ name>` lists them.
 | `POSTGRES_DB`          | Database name. Required.                                              |
 | `POSTGRES_USER`        | Database user. Required.                                              |
 | `POSTGRES_PASSWORD`    | Database password. Required.                                          |
-| `POSTGRES_HOST`        | Database host. Required: `postgres` (the compose service name) inside Docker. |
+| `POSTGRES_HOST`        | Database host. Required: `postgres` (the compose service name) inside Docker. A Postgres of your own logs refused statements with their values until its parameters are set as in [OPERATIONS.md, _Postgres's own log_](OPERATIONS.md#postgress-own-log). |
 | `POSTGRES_PORT`        | Database port inside the Docker network. Defaults to `5432`.          |
 | `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `3`. |
 | `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |

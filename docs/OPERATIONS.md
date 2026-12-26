@@ -703,6 +703,36 @@ start-up banner in development.
 
 `PULSE_LOG_LEVEL` sets the level for all five.
 
+### Postgres's own log
+
+`docker compose logs postgres` is plain text, and says which constraint refused a write, never the values:
+
+```text
+ERROR:  duplicate key value violates unique constraint "uq_monitor_name"
+```
+
+`compose.yaml` sets this. Postgres's defaults add the whole statement and the row, which can hold a password's hash
+or a monitor's URL ([ADR 0017](adr/0017-json-logs-and-request-ids.md), amended 2026-12-25). On a managed Postgres,
+set the same in its server parameters, for the whole server:
+
+| Parameter | Value | Why |
+| --- | --- | --- |
+| `log_min_error_statement` | `panic` | no statement with a refused write |
+| `log_error_verbosity` | `terse` | no `DETAIL` line: `Failing row contains (…)` |
+| `log_destination` | `stderr` (the default) | the line above works for a plain-text log only: `csvlog` and `jsonlog` keep the `DETAIL`, so the row |
+| `log_statement` | `none` (the default) | any other value logs statements that succeed |
+| `log_min_duration_statement`, `log_min_duration_sample` | `-1` (the default) | slow queries are logged with their values |
+| `log_transaction_sample_rate` | `0` (the default) | above it, sampled transactions are logged whole, with their values, whatever the other lines say |
+
+The provider's own slow-query, audit or statement-insight features may copy statements too: check what each keeps.
+To read what the server uses, with `psql` on that database: `SHOW log_min_error_statement;`.
+
+To debug a refused write, use Pulse's log: an unexpected one is there with its traceback, under the request's id. That
+traceback can hold the refused row, so treat it as sensitive. For a deadlock or a statement stopped by a timeout,
+Postgres's log no longer has the statements either, though the error in Pulse's log can say `See server log for query
+details`: the traceback shows which of Pulse's own statements it was. To see statements for a while in development, change the two values in `compose.yaml`, then `make up`; change them back
+after.
+
 ### Following one request
 
 Each request gets an id: the caller's `X-Request-ID` if it sent one of 1 to 64

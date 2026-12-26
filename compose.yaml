@@ -208,8 +208,17 @@ services:
     image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     # A backup's pg_dump holds a lock on every table and sequence until it ends:
     # room for about 1,500 organizations, against 180 with the default (ADR 0029,
-    # amended 2026-12-17).
-    command: ["postgres", "-c", "max_locks_per_transaction=512"]
+    # amended 2026-12-17). By default the log keeps the whole statement of a refused
+    # write, and its row: password hashes and monitors' URLs (SECURITY.md, In the
+    # logs and in CI).
+    command:
+      - postgres
+      - -c
+      - max_locks_per_transaction=512
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - log_error_verbosity=terse
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}

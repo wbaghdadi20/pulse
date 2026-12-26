@@ -1451,12 +1451,26 @@ and neither the operator log nor the audit log holds it, nor the owner's email i
 the operator log (`tests/audit/test_no_secrets.py`, `tests/orgs/test_onboarding.py`). The
 line per request has the path only;
 monitors are logged by id; httpx's line per outgoing request, which has the full
-URL, is off. `tests/core/test_request_id.py` checks that a password, a token and a
+URL, is off, and so are httpcore's at `DEBUG`, which have the host called
+and the answer's headers, `Set-Cookie` and a redirect's URL included (`tests/core/test_logs.py`).
+`tests/core/test_request_id.py` checks that a password, a token and a
 query string sent to the API appear in no line, and
 `tests/accounts/test_sessions.py` checks that no access or refresh token does
 through a login, a refresh and a reuse. A line written for an organization
 names it by its public id and its slug, as in its URLs, never by a member's email,
 its integer id or its schema name.
+
+Postgres has a log of its own. By default it keeps the whole statement of every
+refused write, with its values, and the row: a signup with a taken email left the
+argon2 hash of the password just typed, a monitor with a taken name its full URL.
+`compose.yaml` starts it with `log_min_error_statement=panic` and
+`log_error_verbosity=terse`, so a refusal is one line that names the constraint.
+CI's `compose` job makes both refusals and reads the server's log
+(`.github/database_log_smoke.py`). A Postgres that Pulse does not start, a managed
+one, needs the same two and a plain-text log: as CSV or JSON it keeps the row
+whatever they say. docs/OPERATIONS.md, _Postgres's own log_, has the whole list.
+Pulse's own log stays sensitive in one case: an error nobody expected is there with
+its traceback, whose text can hold the refused row.
 
 Mail is logged by its `Message-ID`, the recipient's domain, its kind and the
 relay's code; never the address, the subject, the body, the relay's login or its

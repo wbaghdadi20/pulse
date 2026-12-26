@@ -607,8 +607,9 @@ a role.
   one organization (from the audit log, once it exists): count teams with no
   lead in the organization summary (design, 4.5).
 - Changes to people waiting on the organization's row: the 95th percentile of
-  their lock waits above about 100 ms, from Postgres's `log_lock_waits` or the
-  requests' durations: lock the team's row alone for its places, with removal
+  their lock waits above about 100 ms, from the requests' durations (Postgres's
+  `log_lock_waits` gives the time but, since [0017](0017-json-logs-and-request-ids.md)'s
+  amendment of 2026-12-25, not the row or the statement): lock the team's row alone for its places, with removal
   from the organization then taking each of the person's team rows.
 - An organization onboarding many people at once, more than about 20 adds to one
   team in an hour (from the log lines): a call that adds several emails.

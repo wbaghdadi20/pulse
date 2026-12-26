@@ -1,6 +1,6 @@
 # 17. JSON logs on stdout, and one id that follows a request into the worker
 
-- Status: accepted, amended 2026-11-24 (Tenancy, "Background work per tenant")
+- Status: accepted, amended 2026-11-24 (Tenancy, "Background work per tenant"), 2026-11-27 and 2026-12-25 (below)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -125,3 +125,30 @@ costs: longer lines, and one indexed read at the start of every task.
 **When to revisit:** if the per-task read shows in the worker's time (more than a
 few percent of a check's duration), or if a log store's cost per line makes the
 second field matter.
+
+## Amended 2026-12-25: what the database and the HTTP client log
+
+"Not logged: query strings, request headers, request bodies" held for Pulse's own lines only. Two others broke it:
+
+- Postgres logs the whole statement of a refused write (`log_min_error_statement=error`, its default) and the row
+  (`DETAIL`). The driver writes values into the statement, so a signup with a taken email left the password's argon2
+  hash, and a monitor with a taken name its URL.
+- httpcore, under httpx, logs the host called and the answer's headers at `DEBUG`: `Set-Cookie`, and a redirect's URL.
+  It is now at `WARNING`, as httpx is.
+
+| Option for Postgres | Gives | Costs |
+| --- | --- | --- |
+| Check for the duplicate before the insert | fewer refused writes | races still reach the constraint (ADR 0003), and other errors are not covered |
+| Bind values on the server (psycopg's `server_side_binding`) | values are sent apart from the statement | a change to every query; the `DETAIL` line stays |
+| `log_min_error_statement=panic` alone | no statement | a failed check still logs `Failing row contains (…)` |
+| **That and `log_error_verbosity=terse`, in `compose.yaml`** (chosen) | one line per refusal, naming the constraint | no `DETAIL`, `HINT` or `CONTEXT` in the server's log: a deadlock no longer names its two statements there |
+
+Known limits:
+- A Postgres Pulse does not start keeps its own settings: docs/OPERATIONS.md has the list. Pulse does not check them.
+- `terse` acts on the plain-text log only, which `compose.yaml` uses. A CSV or JSON log keeps the `DETAIL`.
+- The error's first line stays. Postgres quotes a value in a few of them (`invalid input syntax for type integer:
+  "abc"`); Pulse validates before it writes, so no secret is known to reach one.
+- An error Pulse did not expect is logged with its traceback, and psycopg puts the `DETAIL` in its message.
+
+When to revisit: a deadlock or a refused write that Pulse's own log cannot explain; or acksession runs a managed
+Postgres, when `make deploy-check` could read these settings and warn.
