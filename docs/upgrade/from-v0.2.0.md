@@ -141,6 +141,24 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   platform services of Azure (`168.63.129.16`), IBM Cloud (`161.26.0.0/16`, `166.8.0.0/14`) and Google Cloud
   (`199.36.153.4/30`, `199.36.153.8/30`, `2600:2d00:2:1000::/56`, `2600:2d00:2:2000::/56`). A new or changed
   monitor there is a 400; checks of an existing one fail with `blocked`.
+- **An allowed private host opens private addresses only** ([ADR 0071](../adr/0071-addresses-no-allow-list-opens.md)).
+  Three kinds of host v0.2.0 checked are refused: a new or changed monitor there is a 400, checks of an existing one fail
+  with `blocked`, which opens an incident, and a destination there gets no alert (`blocked_address`):
+  - a host in `PULSE_ALLOWED_PRIVATE_HOSTS` on an internal address (loopback, link-local and so on) outside `10.0.0.0/8`,
+    `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7`, or on a cloud's metadata, DNS or time address:
+    give the service an address in one of those ranges. A listed host on a public address works as before;
+  - a host in that list on the address of Pulse's Postgres or Redis, whatever the port: give the service an address of its
+    own;
+  - with an empty list too, the very host named in `POSTGRES_HOST`, `PULSE_REDIS_URL` or `CELERY_BROKER_URL`, on a public
+    address: use another name for the site.
+
+  The new list `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` opens the same addresses. To see what each listed host and the
+  hosts of those three settings resolve to, on the Pulse host, before the checkout moves to v0.3.0 (the last word is the
+  name; reads only):
+
+  ```bash
+  docker compose -f compose.yaml -f compose.release.yaml exec worker getent --no-addrconfig ahosts erp.internal.acme.test
+  ```
 - **A name with `ß`, a final `ς` or a joiner is checked at its own domain.** v0.2.0 looked `straße.example` up as
   `strasse.example`, and checked that site. The result of such a monitor can change at the upgrade.
 - **A check reads at most 1 MiB of an answer, decompressed** ([ADR 0010](../adr/0010-check-deadline.md)). A

@@ -147,7 +147,9 @@ def test_a_handshake_that_times_out_is_a_timeout():
     assert probe(make_monitor(), fake_client(handler)).transport_error == "timeout"
 
 
-def test_an_expired_certificate_is_down_with_tls(dns, settings):
+def test_an_expired_certificate_is_down_with_tls(
+    dns, settings, loopback_can_be_allowed
+):
     dns["expired.test"] = ["127.0.0.1"]
     settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["expired.test"]
 
@@ -317,7 +319,7 @@ def test_assertions_still_hold_on_a_body_of_exactly_the_limit():
 )
 @pytest.mark.parametrize("assertions", [None, DEEP], ids=["status", "assertions"])
 def test_a_large_fast_answer_is_judged_on_its_first_part_in_bounded_memory(
-    settings, body, headers, assertions
+    settings, loopback_can_be_allowed, body, headers, assertions
 ):
     """A target any team member chose sends 64 MiB as fast as loopback goes: the
     check holds no more than the limit, and the answer counts as it came."""

@@ -657,7 +657,14 @@ How it decides:
    `PULSE_ALLOWED_PRIVATE_HOSTS` (in development `flaky,shop`, and since D9 `api`,
    so Pulse can monitor its own `/ready`; empty in `.env.production.example`, since
    every organization shares the list). That list comes from the environment;
-   nothing in the API can add to it.
+   nothing in the API can add to it. It opens private addresses only
+   (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`),
+   and of those neither the addresses clouds document as their own (metadata, DNS,
+   time) nor Pulse's Postgres and Redis, which are refused by name, with an empty
+   list and on a public address too, and by address. Loopback, link-local and every other
+   address of 2 stay refused whatever is listed
+   ([ADR 0071](docs/adr/0071-addresses-no-allow-list-opens.md);
+   `tests/monitors/test_ssrf.py`, `tests/core/test_own_services.py`).
 4. The check connects to the address that was judged, not to the name, so a
    second DNS answer cannot differ from the first (DNS rebinding). The name still
    goes in the `Host` header and the TLS handshake. An international name has one
@@ -706,14 +713,16 @@ refused), so a monitor's name in a subject cannot add a recipient
 same guard when it is made and whenever it changes, against its own allow list,
 `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` (`catcher` in development, empty in
 production), never monitors' list: a host a monitor may check is not thereby one
-that may receive an organization's alerts. A URL with a user or password, another
+that may receive an organization's alerts. What no list opens (3, above) is the same
+for both. A URL with a user or password, another
 scheme, or over 2048 characters is refused before any lookup; a Slack URL must
 start with `PULSE_SLACK_WEBHOOK_BASE`. `tests/notifications/test_destinations.py`:
 `postgres`, loopback, link-local, `10.0.0.1`, `[::1]`, `api` (on monitors' list),
 another scheme, a user and password and a name that does not resolve are refused
 on create and on change; `catcher` passes only through the destination list.
 
-**How long the lookup may take.** During a request it ends after 2 seconds, takes one of
+**How long the lookup may take.** During a request it ends after 2 seconds, Postgres's and
+Redis's for a listed private host included, takes one of
 the places of slow requests after half a second, and counts against the organization's
 time (`core/lookups.py`, `tests/core/test_lookups.py`;
 [ADR 0015](docs/adr/0015-ssrf-guard.md), amended 2026-12-26).
@@ -1958,7 +1967,7 @@ A restore must not hand an organization's data or access to someone else
 | A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |
 | Creating a monitor for an internal name answers 400, an unknown name 201 | the difference tells a user which internal names resolve; the body is judged before the role, so a member whose role refuses the change learns it too, from a `POST` or a `PATCH` |
-| An allow-listed hostname is trusted whatever it resolves to | whoever controls DNS for `flaky` or `shop` inside the network controls where those checks go. The same holds for `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, and nothing stops an operator listing `api` there; the README warns against it until private hosts are granted per organization |
+| An allow-listed hostname is trusted on any private address | whoever controls DNS for `flaky` or `shop` inside the network chooses which private address those checks go to, except a cloud's own services and Pulse's Postgres and Redis ([ADR 0071](docs/adr/0071-addresses-no-allow-list-opens.md)). The same holds for `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, and nothing stops an operator listing `api` there; the README warns against it until private hosts are granted per organization |
 | An admin can make Pulse mail any address | an email destination takes any one address, unconfirmed; Pulse mails it a test as soon as the destination is made, and its alerts after, within the mail limits (`emails_per_hour`; the creation test is not counted against the test limits, so making destinations is bounded only by the API's throttle, [ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md)). Confirming addresses is in ADR 0046's "When to revisit" |
 | Lookups can still slow the API a little | a new monitor's or destination's host is looked up in the request, within limits for each request, person and organization. Slow names can still cost the others some seconds a minute, and an organization's own members can keep its lookups waiting; while a "check now" hangs, even another organization's, a slow name cannot be saved ([ADR 0015](docs/adr/0015-ssrf-guard.md)) |
 | One member can keep "check now" busy | one runs at a time by default in the whole installation, for up to a minute a call on a target that never answers, and the calls can follow each other; meanwhile the others get 429. So can the reliability reports of a large organization, for 20 s each ([ADR 0065](docs/adr/0065-reports-by-time.md), part 6). Scheduled checks go on, and so does the rest of the API while its other process is free: with the default of 2, a second slow request of another kind at the same moment makes it wait until one of them ends ([ADR 0010](docs/adr/0010-check-deadline.md)) |
