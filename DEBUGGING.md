@@ -322,7 +322,21 @@ for service in api worker deliveries scheduler beat redis backup proxy; do echo 
 
 For each service it prints whether its last end was a kill for memory (`true`)
 and how many times it was restarted (`proxy` prints an error when the profile is
-off). Then what each uses now, against its limit:
+off). `true` turns back to `false` a few seconds after the restart, once the new process runs.
+Docker remembers the kill for its last events, one line each with the time and the container:
+
+```bash
+docker events --since 24h --until "$(date +%s)" --filter event=oom --format '{{.Time}} {{index .Actor.Attributes "name"}}' | while read -r time name; do echo "$(date -d "@$time" '+%F %T') $name"; done
+```
+
+The kernel's log keeps it longer; it names the process (`caddy`, `gunicorn`, `celery`), not the
+container:
+
+```bash
+sudo journalctl -k --since "7 days ago" --grep "Memory cgroup out of memory" --no-pager
+```
+
+Then what each uses now, against its limit:
 
 ```bash
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
@@ -387,7 +401,7 @@ docker compose logs --no-log-prefix api | jq -R -c 'fromjson? | select(.request_
 | 429 without `limit` | no | The address sent 10 well-formed keys that were no usable key in this minute (`PULSE_WRONG_KEY_LIMIT_PER_MINUTE`). Every key from it, a valid one too, gets 429 before any lookup until the minute ends; `Retry-After` says when |
 | 429 with `"limit": "api_key_requests_per_minute"` | yes | This key sent more than 120 requests this minute, refused ones (403, 404, 400) included |
 | 429 with `"limit": "organization_requests_per_minute"` | yes | All the organization's keys together sent more than 600 this minute |
-| 429 with `"limit": "long_reports_at_once"` | yes | A reliability report that takes long, while another long request runs. `long_report_refused` in the log says whose: `place` is `organization` for one of its own reports, `process` for a "check now", a slow lookup or another organization's report. Ask for one page after the other ([ADR 0065](docs/adr/0065-reports-by-time.md), part 6) |
+| 429 with `"limit": "long_reports_at_once"` | yes | A reliability report that takes long, while another long request runs. `long_report_refused` in the log says whose: `place` is `organization` for one of its own reports, `process` for a "check now", a slow lookup, an answer over 2 MB still being read or another organization's report. Ask for one page after the other ([ADR 0065](docs/adr/0065-reports-by-time.md), part 6) |
 
 The two 401s differ only in the counter. The failures an address has this minute
 are in Redis database 1, one counter per address and minute:

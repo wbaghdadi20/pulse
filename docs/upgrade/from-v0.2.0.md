@@ -42,6 +42,19 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY` and
   `PULSE_PROXY_MEMORY`, `PULSE_WORKER_CONCURRENCY`, and the optional TLS proxy's `PULSE_DOMAIN`,
   `PULSE_PROXY_TLS` and ports (off unless `COMPOSE_PROFILES=proxy`).
+- **Check that your own proxy waits for slow clients.** One that passes a request on before its body has arrived,
+  or an answer only as fast as its client reads, lets a few such clients stop the API, v0.2.0's too. nginx is right by
+  default; what any proxy must do: [DEPLOY.md → TLS in front of Pulse](../DEPLOY.md#tls-in-front-of-pulse). The shipped
+  proxy does it.
+- **The shipped proxy limits what passes**: a body over 64 KiB is a 413, which only a monitor's very long `assertions`
+  reached; and its own errors are JSON. It speaks HTTP/1.1 only: browsers and usual clients follow by themselves, a client
+  set to HTTP/2 only fails.
+- **`PULSE_PROXY_MEMORY` is now `384m`** by default, `128m` before; an existing `.env` keeps its own value: change it. It is
+  a limit, not a reservation (about 53 MB in ordinary use). Limit the connections of one address in the firewall in front
+  of the proxy: the command is in [DEPLOY.md → Limiting connections](../DEPLOY.md#limiting-connections).
+- **A status page over 2 MB can be a 429**, with `Retry-After` and `limit` `large_answers_at_once`, while Pulse is busy
+  with another request that waits, of any organization: another such page still being read, a "check now", a slow lookup or
+  a long reliability report. It takes about 2,300 public monitors with three incidents each, or 8,800 with none.
 - **The template's `PULSE_BACKUP_INTERVAL_HOURS` is now 1** (hourly). An existing `.env` keeps its own value;
   change it if hourly dumps are wanted. Off-site copies are optional, set in `.env.backup`
   ([ADR 0052](../adr/0052-offsite-backups.md)).
@@ -75,7 +88,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 - **One "check now" at a time in an organization**, and `WEB_CONCURRENCY` - 1 in the installation
   ([ADR 0010](../adr/0010-check-deadline.md)): with no place free, `POST …/check/` answers 429 with `Retry-After: 5` and
   `limit` `checks_now_at_once`. Before, two on slow targets stopped the API. A script that checks several monitors calls
-  them one after another. `WEB_CONCURRENCY` must now be from 1 to 50 (`pulse.E046`).
+  them one after another. `WEB_CONCURRENCY` must now be from 1 to 50, or Pulse
+  does not start (`pulse.E046`).
 - **Slow DNS no longer holds the API** ([ADR 0015](../adr/0015-ssrf-guard.md)). The host of a new or changed monitor or
   destination is looked up for 2 seconds at most. After that the monitor is saved, as one whose host does not resolve; the
   destination answers 400. Both can answer 429 with `Retry-After`: `slow_lookups_at_once` while Pulse is busy with slow

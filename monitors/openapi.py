@@ -1082,7 +1082,8 @@ status_retrieve = extend_schema(
         "`maintenance` during a maintenance window, else `up`. More values may "
         "come: show one you do not know as unknown.\n\n"
         "Needs no token, and anyone may "
-        "read it: a token sent along is not read. Not rate limited. Kept for up "
+        "read it: a token sent along is not read. Not rate limited, but a page over "
+        "2 MB is a 429 while Pulse is busy with another request that waits. Kept for up "
         "to 15 s, unless the server is set otherwise; an incident opened or "
         "resolved shows at once.\n\n"
         "Send the `ETag` of your copy back in `If-None-Match`: while nothing has "
@@ -1110,6 +1111,7 @@ status_retrieve = extend_schema(
             OpenApiParameter.HEADER,
             description="The `ETag` of the copy you have.",
         ),
+        openapi.RETRY_AFTER,
         openapi.response_header(
             "ETag", "Weak: changes when what the page says changes.", 200, 304
         ),
@@ -1127,6 +1129,7 @@ status_retrieve = extend_schema(
         200: StatusPageSerializer,
         304: OpenApiResponse(description="Your copy is current. No body."),
         404: openapi.error("No such organization.", not_found="Not found."),
+        429: openapi.LARGE_ANSWER_REFUSED,
     },
     examples=[
         OpenApiExample(
@@ -1435,8 +1438,8 @@ RELIABILITY_ERRORS = {
     429: openapi.tenant_throttled(
         "Or the report takes longer than half a second, or the organization's reports "
         "took a second of the last five, and Pulse is busy with another long request: "
-        "one of the organization's reports, another organization's, a check now or a "
-        "slow lookup of a host (`long_reports_at_once`). A client that asks for one "
+        "one of the organization's reports, another organization's, a check now, a "
+        "slow lookup of a host or an answer over 2 MB (`long_reports_at_once`). A client that asks for one "
         "page after the other is refused only for the others' requests.",
         long_report_while_busy={
             "detail": "Request was throttled. Expected available in 5 seconds.",

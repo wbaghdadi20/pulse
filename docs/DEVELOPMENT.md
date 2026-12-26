@@ -433,6 +433,7 @@ references.
 | HTTPS through the proxy | through Caddy with its root trusted: plain HTTP answers `308` to `https://`, HTTPS carries `Strict-Transport-Security`, and six logins from six forged `X-Forwarded-For` addresses get five 401s and a 429: the limit counts the real address |
 | Memory limits and the worker's concurrency | every service but `postgres` has a memory limit, `worker` runs `--concurrency 4`, and each service is on its networks only (`api` on `default` and `edge`, `proxy` on `edge`) |
 | The database's log holds no secret | `.github/database_log_smoke.py`: a signup with a taken email and a monitor with a taken name, both 409 through the API, are in Postgres's log by constraint name, without the password hash, the monitor's URL or the email |
+| Slow clients wait in the proxy | `.github/slow_client_smoke.py`: with bodies left unfinished and large answers left unread, `/health` still answers at once, and the proxy gives both up; it does not speak HTTP/2; a body over 64 KiB is a 413, in JSON |
 | The tick runs in the scheduler | the `queued N checks` line of a tick is in `scheduler`'s log, never in `worker`'s |
 | A stopped process comes back | `kill -TERM 1` in `worker`, `deliveries`, `scheduler`, `beat`, then `api`: each is started again and healthy |
 | Redis keeps its data | a key survives `kill redis`, then `down` and `up` |

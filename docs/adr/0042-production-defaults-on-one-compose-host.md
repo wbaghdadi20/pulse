@@ -1,7 +1,8 @@
 # 42. Production defaults on one Compose host
 
 - Status: accepted, amended 2026-12-14 (the proxy, the `deliveries` container, no alert receiver to set) and
-  2026-12-17 (`/ready/pipeline` exempt from the HTTPS redirect)
+  2026-12-17 (`/ready/pipeline` exempt from the HTTPS redirect). What a proxy must do about slow clients:
+  [ADR 0053](0053-deployment-artefact.md), amended 2026-12-26
 - Date: 2026-12-10 (production-readiness review of 2026-12-10, items A2b, A3b for Compose, A3c)
 
 ## Context

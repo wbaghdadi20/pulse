@@ -162,7 +162,7 @@ ERRORS = {
     "reliability_report": {"400", "401", "404", "429", "503"},
     "reliability_teams_list": {"400", "401", "404", "429", "503"},
     "reliability_monitors_list": {"400", "401", "404", "429", "503"},
-    "status_retrieve": {"404"},
+    "status_retrieve": {"404", "429"},
     "teams_list": {"401", "404", "429"},
     "teams_create": {"400", "401", "403", "404", "409", "429"},
     "teams_retrieve": {"401", "404", "429"},
@@ -413,6 +413,9 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
             elif status == "401" and operation["operationId"] == "login":
                 assert set(body["properties"]) == {"detail", "code", "challenge"}
                 assert body["required"] == ["detail"], where
+            elif status == "429" and operation["operationId"] == "status_retrieve":
+                assert set(body["properties"]) == {"detail", "limit"}, where
+                assert "Retry-After" in answer["headers"], where
             elif status == "429" and path.startswith("/t/{slug}/"):
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
                 assert shapes == [{"detail"}, {"detail", "limit"}], where

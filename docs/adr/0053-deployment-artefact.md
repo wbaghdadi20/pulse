@@ -5,7 +5,7 @@
   `release.yml` publishes the release page and its digests; a release host runs only the images whose digests the
   release published, which replaces D4; the weekly scan moves to `image-scan.yml` and reports through issues; each
   image's name comes from its release's record, so no file names the repository's account. Amended 2026-12-25: a
-  version's tag never moves (all below).
+  version's tag never moves. Amended 2026-12-26: slow clients wait in the proxy (all below).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -152,13 +152,13 @@ up; more for the smallest, whose work grows with the data):
 | beat | 93 MiB | 102 MiB | 192m |
 | redis | 20 MiB | 18 MiB | 128m |
 | backup (a 35 MB dump) | 34 MiB | 21 MiB | 128m |
-| proxy (Caddy) | not running | 53 MiB | 128m |
+| proxy (Caddy) | not running | 53 MiB | 384m (128m until 2026-12-26: _Slow clients_, below) |
 
 The api needs more when both processes check a password at once: 447 MiB (measured 2026-12-26,
-[ADR 0010](0010-check-deadline.md)).
+[ADR 0010](0010-check-deadline.md)), which leaves 65 MiB of its 512.
 
 The worker grew between the two samples; whether it levels off was not measured over hours, so its default is the
-one most likely to need raising (DEBUGGING.md, _A container was killed for its memory_). Together 2,048 MiB, 50% of a
+one most likely to need raising (DEBUGGING.md, _A container was killed for its memory_). Together 2,304 MiB, 56% of a
 4 GB host, leaving the rest to Postgres (1.2 GiB at its peak in the same run) and the
 system. Redis has no `maxmemory`: the queue must never evict, so past its limit it is killed and restarts from its
 append-only file, losing at most about a second (ADR 0042). A worker killed at its limit loses its running check
@@ -547,3 +547,152 @@ When to revisit:
   read as it is now. Until that is changed, `promote` refuses the release after the first such one, writing nothing.
 - A fix has to be released for an older line, below the newest release: `latest` rightly stays, but the page's
   _Images_ table (`release_notes.py`) would still list it.
+
+## Amended 2026-12-26: slow clients
+
+A gunicorn sync worker reads a request's body and sends its answer itself, and does nothing else meanwhile. Two
+workers are the default. Two clients that did not finish a body, or did not read a large answer, kept every other
+request waiting: `GET /health` was answered after 59 seconds through the shipped proxy, when gunicorn had killed both
+workers. No login is needed, and a rate limit does not help, since two requests are enough.
+
+| Where slow clients wait | Gives | Costs |
+| --- | --- | --- |
+| **In the proxy, with a size and a time limit** (chosen) | a worker sees complete requests only; a few lines of `deploy/Caddyfile`; what [gunicorn's documentation](https://gunicorn.org/deploy/) asks for with sync workers | the proxy's memory, measured below; an operator's own proxy must do it too |
+| In more gunicorn threads (`gthread`) | several requests per process | a thread per slow client: the same stop at 8 or 20 requests instead of 2; Pulse was never run with threads |
+| In an asynchronous worker (gevent) | thousands of slow clients for little memory | patches the standard library under psycopg and Celery's client; argon2 still blocks a whole process |
+| A size or time limit only | nothing kept in memory | a small body never finished still holds a worker, for as long as the limit |
+
+**Bodies.** Caddy reads the whole body before it calls the api (`request_buffers`), refuses more than `max_size` with
+413, and gives up after `read_body`.
+
+| Number | From |
+| --- | --- |
+| `max_size` 64 KiB | the longest body `docs/openapi.yaml` allows is 29 KB (a destination, every character escaped to 12 bytes). A monitor's `assertions` can add 12 KB, as they are limited to 2,048 bytes ([ADR 0023](0023-json-assertions.md)). The rest is room for new fields: `tests/test_project_files.py` fails when a documented body passes half the limit |
+| `request_buffers` 65 KiB | above `max_size`: a body as long as the buffer is passed on before its end is seen |
+| `read_body` 30 s | the longest documented body at 1 KB a second. Assumed: no client of an API is slower. Apache's default asks for 500 bytes a second. The check: a person whose request ends in 499 after 30 seconds |
+
+Headers need nothing here: Caddy 2.11 gives them 60 seconds and 16 KiB, and calls the api only once they are complete.
+
+**Answers.** Caddy takes up to 2 MiB of an answer from the api at once (`response_buffers`). A longer one would keep its
+worker until its client has read the rest, so it needs a place first (_Larger answers_, below).
+
+| Number | From |
+| --- | --- |
+| `response_buffers` 2 MiB | the largest answer an organization can make on purpose is a page of 100 monitors, every text at its limit in characters an answer writes as 6 bytes: 1.67 MB. `tests/monitors/test_largest_page.py` builds one and fails when a page passes the buffer, or when a new field is not in it. At 1 MiB, 20 unread pages kept `/health` waiting for 16.4 s; at 2 MiB, 0.1 s |
+| `write_idle` 15 s | for each part of about 300 KB, not for the whole answer: an answer over 650 KB is cut for a client that takes less than about 20 KB a second (whole at 20, cut at 15), a smaller one arrives at 10. Assumed: no reader of so long an answer is slower. It starts with the answer, so a "check now" that takes 30 s passes (tried). Without it, what nobody reads stays in memory for `write` |
+| `write` 2 minutes | the longest a request may take: 30 seconds for its body, 60 for gunicorn's answer, 30 to read it |
+
+**Larger answers.** No limit on monitors keeps an answer under 2 MiB. An answer over 2,000,000 bytes, which leaves 97 KB
+for its headers, takes one of the places for requests that wait ([ADR 0010](0010-check-deadline.md)) until gunicorn has
+sent it or given up (`core/large_answers.py`). With none free it is a 429 with `Retry-After: 5` and `limit`
+`large_answers_at_once`, and a log line `large_answer_refused`. A streamed answer would count as large, as its length is
+not known; Pulse has none.
+
+| For answers the proxy cannot take whole | Gives | Costs |
+| --- | --- | --- |
+| **A place while it is sent** (chosen) | a slow reader never holds the last worker | while one is read slowly, the next is refused, and so are a "check now", a slow lookup and a long reliability report; it does not limit the time or memory to make the answer |
+| A larger buffer | a larger customer | the proxy's memory for every connection, and the same stop one step further |
+| A limit on public monitors, or pages | no such answer | a change of the public API; right once a customer comes near (below) |
+
+| An answer passes 2,000,000 bytes at about | bytes per monitor |
+| --- | --- |
+| 2,300 monitors on the status page, three incidents each | 843 |
+| 6,500, no incidents, names of 95 characters | 304 |
+| 8,800, no incidents, short names | 227 |
+
+The place is given back when the answer was sent, when the reader is dropped or the sending fails, and with the database
+connection when the process is killed (0.5 s later, tried). gunicorn waits up to 2 seconds for the proxy after sending;
+that is inside the place too. The answer is made before its size is known, so the work of a refused one is spent.
+
+Measured on the image, two processes, worst wait of `/health`:
+
+| Unread | before | after |
+| --- | --- | --- |
+| 20 status pages of 2.4 to 2.7 MB | 19.5 s | 1.3 s |
+| 40 | 39.7 s | 1.7 s |
+| 40, during a "check now" that hangs | | 1.9 s |
+
+**The docs.** Swagger UI's script is 1.6 MB and `/schema` 640 KB, and both are open to anyone. The proxy takes them whole
+like the rest, but only while fewer than 20 requests are in progress (`unhealthy_request_count`, which counts all of the
+api's); then `/docs`, `/schema` and `/static/` wait up to 5 seconds and answer 503. 20 is three browsers loading at once,
+at up to 6 connections each.
+
+| For the docs' files | Gives | Costs |
+| --- | --- | --- |
+| **Whole, up to 20 requests in progress** (chosen) | 400 clients that read nothing take 104 MiB, and no worker | the docs answer 503 while they, or many other requests, are in progress |
+| Whole, without a count | the docs go on | the same 400 stop the proxy, on every installation |
+| One connection to the api, not buffered | 46 MiB | one unread script holds a worker for 15 s, and the next one after it: beside a "check now" that hung, `/health` waited 13 s. Now 0.1 s |
+| Served by Caddy from a volume | no worker at all | the image's files copied at every upgrade, and a volume that can be out of date |
+
+**HTTP/1.1 only.** What fills the proxy's memory is requests in flight, and over HTTP/2 one connection carries up to 250.
+Caddy has no option that limits them, nor connections. A firewall's limit on connections, the usual remedy, then
+limits nothing.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **HTTP/2 off** (chosen) | one connection, one request: a limit per address holds | the docs page loads in 1.9 s instead of 1.1 to 1.5; nothing for API calls (both below) |
+| HTTP/2 on, more memory | nothing changes for clients | a few connections more reach any limit: 12 took 256 MB |
+| Smaller request buffers | a third more requests in the same memory, at 48 KiB | no room for new fields; the same few connections |
+| Another proxy, or one built with a limit on streams | HTTP/2 and a limit | a second product to learn, or an image of Pulse's own to keep patched |
+
+What a client loses, measured with 80 ms of added delay, three runs each:
+
+| | HTTP/1.1 | HTTP/2 |
+| --- | --- | --- |
+| 20 requests, one after another | 1.82 to 1.91 s | 1.83 to 1.84 s |
+| 20 status pages, 6 at a time | 0.51 to 0.54 s | 0.50 to 0.52 s |
+| the docs page and its files, first visit | 1.89 to 1.94 s | 1.11 to 1.48 s |
+
+**The proxy's memory** is 384 MB (`PULSE_PROXY_MEMORY`), a limit and not a reservation: in ordinary use it takes about 53.
+The limit, the kernel's buffers and the connections of one address that [DEPLOY.md](../DEPLOY.md) advises for the firewall
+are chosen together, so that a quarter stays free with every connection at its worst.
+
+What the kernel holds for a connection counts in the container's memory limit. Linux allows several MiB each, and how much
+of it an unread answer takes differs between hosts: 44 KB on one, 1.5 MB on CI's. So `compose.yaml` allows the proxy
+512 KiB to send (`net.ipv4.tcp_wmem`) and 128 KiB to receive (`net.ipv4.tcp_rmem`). A connection then takes at most
+2 + 0.5 + 0.13 MiB, and Caddy 20 MiB: 217 MiB for 75. Measured, once each on a shared machine, with pages of 1.94 MB
+unread, clients that go on sending, and a kernel that takes all it may:
+
+| Connections | Peak at 384 MB | |
+| --- | --- | --- |
+| 64 | 225 MiB | |
+| **75** (advised) | 273 MiB | 29% free |
+| 100 | 351 MiB | 9% free |
+| 200 | at the limit | held, `/health` in 0.1 s |
+
+The measured peak is a quarter above the sum: the rest is Go's, which gives memory back late. With Linux's own maximum,
+200 unread scripts stopped a proxy of 256 MB, and 100 pages of 1.67 MB too.
+
+The smaller buffers cost a client 80 ms away about 0.15 s on the docs page and nothing on a page of 1 MB (0.74 s). With
+256 KiB to send, the page took 0.82 to 0.89 s.
+
+**Known limits**:
+
+- The place is shared, by every organization. Somebody who reads a large answer slowly makes other large answers, "check
+  now", slow lookups and long reliability reports answer 429, and an organization whose lookup was refused then looks nothing up for 5 s
+  ([ADR 0015](0015-ssrf-guard.md)). Each of those makes large answers answer 429 too.
+  It no longer stops the API. It takes an installation with an answer over 2,000,000 bytes (the table above).
+- Making large answers costs time and memory, also when they are refused. With 30,000 public monitors, 40 clients that
+  read the status page normally had API processes killed for memory; with 16,000, none was, and `/health` waited 10.4 s.
+- With `WEB_CONCURRENCY=1` a large answer, like a "check now", stops the API until it ends.
+- Port 80 only redirects, but its connections count in the same memory: 75 with unfinished headers took about 5 MiB, 4,000
+  took 226. The firewall's rule covers both ports, 75 connections each.
+- Pulse sets no limit on connections itself. Without one in front, a client that keeps hundreds of full requests open
+  stops the proxy, and everything behind it, until Docker has started it again.
+- Many machines together are a network's work, not Pulse's.
+
+**Errors** of the proxy itself (413, 502 while the api is down, and the docs' 503) are JSON, as the API's are
+(`handle_errors`).
+
+CI's `compose` job runs `.github/slow_client_smoke.py` against the shipped proxy. Taking out the place, or any one of the
+settings above but `write`, `lb_try_duration`, the kernel's and the 384 MB, makes it fail; `tests/test_project_files.py`
+holds those.
+
+When to revisit:
+- `proxy` is killed for memory (DEBUGGING.md, _A container was killed for its memory_), or its peak passes 192 MB in
+  ordinary use: raise `PULSE_PROXY_MEMORY`, or put a proxy that buffers on disk in front.
+- A browser application makes many requests at once from far away, or Caddy gains a limit on HTTP/2 streams: turn HTTP/2
+  on again, with that limit.
+- `large_answer_refused` in the logs: a customer has reached the table above. Give that answer pages.
+- An endpoint takes files or lists of objects: its own limits, by path.
+- Pulse moves to an asynchronous server: it can then wait for slow clients itself.

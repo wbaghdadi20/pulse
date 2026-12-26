@@ -3539,7 +3539,9 @@ period; why, and what would repair the lost alert better:
   slow, or the lookups took their time of this minute (10 seconds for you or your API
   key, 15 for your organization). Nothing was
   saved; send it again after `Retry-After`. `long_reports_at_once`: a reliability report
-  that takes long, while another one, a "check now" or a slow lookup runs. A 429 on `/login` with the right password, from an
+  that takes long, while another one, a "check now", a slow lookup or an answer over 2 MB
+  has Pulse busy. `large_answers_at_once`: the answer is over 2 MB, and Pulse is busy
+  with one of the same, of any organization. A 429 on `/login` with the right password, from an
   address that has not tried 5 times: someone has made 10 wrong guesses at that
   email this minute. `GET /me/activity`, once logged in, shows them as
   `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts

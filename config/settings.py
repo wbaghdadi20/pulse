@@ -110,6 +110,8 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     # Reads the view the URL resolved to, so after the tenant middleware's urlconf.
     "core.middleware.DeprecationMiddleware",
+    # Last, so that nothing after it makes the answer larger.
+    "core.large_answers.LargeAnswerMiddleware",
 ]
 
 # The tenant URLs, served under /t/<slug>/. Everything else is in the public ones.

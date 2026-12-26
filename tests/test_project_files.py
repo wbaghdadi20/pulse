@@ -481,6 +481,55 @@ def test_the_proxy_trusts_no_forwarded_header_from_its_clients():
     assert "reverse_proxy api:8000" in caddyfile
 
 
+def largest_body(schema: dict[str, Any], components: dict[str, Any]) -> int:
+    """Bytes of the longest JSON the schema allows, every character sent as an escaped
+    pair (12 bytes). A string with no maxLength counts as empty."""
+    if "$ref" in schema:
+        schema = components[schema["$ref"].rpartition("/")[2]]
+    for alternatives in ("allOf", "oneOf", "anyOf"):
+        if alternatives in schema:
+            return max(largest_body(each, components) for each in schema[alternatives])
+    if "enum" in schema:
+        return max(len(str(value)) for value in schema["enum"]) + 2
+    if "properties" in schema:
+        return 2 + sum(
+            len(name) + 5 + largest_body(field, components)
+            for name, field in schema["properties"].items()
+        )
+    if "items" in schema:
+        items = int(schema.get("maxItems", 1))
+        return 2 + items * largest_body(schema["items"], components)
+    return 40 + 12 * int(schema.get("maxLength", 0))
+
+
+def test_the_proxy_takes_every_body_the_api_documents():
+    """Twice over: a monitor's `assertions` can add 12 KB, 2,048 bytes escaped."""
+    caddyfile = (ROOT / "deploy" / "Caddyfile").read_text()
+    limits = dict(re.findall(r"(max_size|request_buffers) (\d+)KiB", caddyfile))
+    document = load("docs/openapi.yaml")
+    components = document["components"]["schemas"]
+    largest = max(
+        largest_body(content["schema"], components)
+        for path in document["paths"].values()
+        for operation in path.values()
+        for content in operation.get("requestBody", {}).get("content", {}).values()
+    )
+
+    assert 20_000 < largest
+    assert 2 * largest < int(limits["max_size"]) * 1024
+    assert int(limits["request_buffers"]) > int(limits["max_size"])
+    # What .github/slow_client_smoke.py does not notice.
+    assert "\t\t\twrite 2m\n" in caddyfile
+    assert "\t\tlb_try_duration 5s\n" in caddyfile
+    assert "PULSE_PROXY_MEMORY:-384m}" in (ROOT / "compose.release.yaml").read_text()
+    # With Linux's own, the connections the firewall lets through can stop the proxy.
+    proxy = load("compose.yaml")["services"]["proxy"]
+    assert proxy["sysctls"] == {
+        "net.ipv4.tcp_wmem": "4096 16384 524288",
+        "net.ipv4.tcp_rmem": "4096 131072 131072",
+    }
+
+
 def env_file(name: str) -> dict[str, str]:
     """The KEY=value lines of an env file; comments and blank lines left out."""
     values: dict[str, str] = {}
