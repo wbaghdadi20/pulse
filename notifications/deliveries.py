@@ -48,7 +48,13 @@ from .models import (
     Observed,
     Reason,
 )
-from .strategies import STRATEGIES, DeliveryRef, Outcome, email_read_timeout_s
+from .strategies import (
+    STRATEGIES,
+    DeliveryRef,
+    Outcome,
+    SendError,
+    email_read_timeout_s,
+)
 
 log = logging.getLogger(__name__)
 
@@ -489,7 +495,10 @@ def _send_failed(claimed: Claimed, exc: Exception) -> Outcome:
 
 
 SEND_FAILED = Outcome(
-    AttemptOutcome.ERROR, final=True, reason=Reason.SEND_FAILED, error="send_failed"
+    AttemptOutcome.ERROR,
+    final=True,
+    reason=Reason.SEND_FAILED,
+    error=SendError.SEND_FAILED,
 )
 
 
@@ -503,7 +512,7 @@ def opened_credentials(destination: Destination) -> dict[str, Any] | None | Outc
             AttemptOutcome.ERROR,
             final=True,
             reason=Reason.CANNOT_DECRYPT,
-            error="cannot_decrypt",
+            error=SendError.CANNOT_DECRYPT,
         )
 
 
