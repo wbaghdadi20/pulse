@@ -354,7 +354,12 @@ cat .release-images
 `git remote get-url origin` names the repository whose releases are read: it must
 be the one the releases are published in. `curl` prints that release's file
 (`v0.3.0` stands for the version in `.env`, `<owner>/pulse` for the origin's
-owner and name); `curl: (22) … 404` means the release, or its file, does not exist.
+owner and name); `curl: (22) … 404` means the release, or its file, does not exist, or the
+repository is private: GitHub then answers 404 to everyone without a login, and this
+command cannot tell which. Open the release's page on GitHub, logged in, to see
+whether it and its file are there; if they are, the refusal is about this host's
+credential (docs/DEPLOY.md, _Private downloads_). Never put a token in the command. For
+private images, `imagetools inspect` needs the host's `docker login` too.
 `imagetools inspect` prints, on its `Digest:` line, the digest the registry's tag
 names now (`ghcr.io/<owner>/pulse` stands for the image's name in that file, or
 `PULSE_REGISTRY/pulse` with a mirror); when it differs from the file's, the tag was moved:

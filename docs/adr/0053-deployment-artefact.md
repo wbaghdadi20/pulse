@@ -5,7 +5,8 @@
   `release.yml` publishes the release page and its digests; a release host runs only the images whose digests the
   release published, which replaces D4; the weekly scan moves to `image-scan.yml` and reports through issues; each
   image's name comes from its release's record, so no file names the repository's account. Amended 2026-12-25: a
-  version's tag never moves (all below).
+  version's tag never moves. Amended 2026-12-26: `deploy/release` reads a private repository's release with git's
+  credential (all below).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -477,12 +478,10 @@ are pinned by `@sha256`, and the registry's tag is checked where the record says
 
 Trade-offs: a transfer still needs `git remote set-url` on each host once GitHub's redirect ends (docs/DEPLOY.md,
 _To do at handover_); the old account's packages must stay while any host runs a release published there; and a
-private repository stops `deploy/release`, which reads `release-images.txt` without a login, until it can send a
-token (docs/HANDOVER.md).
+private repository needs a credential on each host (amended 2026-12-26, below).
 
-When to revisit: the repository turns private (then `deploy/release` sends a read-only token for the asset); the
-images move to a registry outside GitHub for every release (then `release.yml` publishes there and the record names
-it, with nothing else to change); or a release must be pulled from somewhere its record does not name, other than a
+When to revisit: the images move to a registry outside GitHub for every release (then `release.yml` publishes there
+and the record names it, with nothing else to change); or a release must be pulled from somewhere its record does not name, other than a
 mirror.
 
 ## Amended 2026-12-25: a version's tag never moves
@@ -544,3 +543,60 @@ When to revisit:
   read as it is now. Until that is changed, `promote` refuses the release after the first such one, writing nothing.
 - A fix has to be released for an older line, below the newest release: `latest` rightly stays, but the page's
   _Images_ table (`release_notes.py`) would still list it.
+
+## Amended 2026-12-26: a private repository's release is read with git's credential
+
+A private repository broke a release host in three places: `git fetch`, `release-images.txt` (404 without a login, so
+every upgrade was refused), and `docker pull` once the packages are private. Decided: two read-only credentials, for
+the hosts acksession runs only. One reads the code and a release's files (a fine-grained token, _Contents: read-only_ on
+this repository). One reads packages only (a classic token with `read:packages`: GitHub's registry accepts no
+fine-grained one).
+
+Where `deploy/release` takes the code credential from:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **What git already uses for `origin` (`git credential fill`)** (chosen) | nothing new to store: `git fetch` needs it anyway; any helper works, one backed by a secret store too | the account that runs `make` needs a credential helper |
+| A file or a variable of Pulse's own | independent of git | the same token in a second place, to replace twice; in `.env` every container would hold it |
+| The operator copies the file by hand | no token in the script; works with GitHub unreachable | a step to forget at every upgrade |
+| One classic token for everything | one secret | its `repo` scope can write |
+
+When it is sent:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Read without a login, and use the credential only after a 404** (chosen) | a public repository works exactly as before, even with an expired token on the host; git does the same | one more request for a private one |
+| Send it whenever there is one | one path | GitHub answers 401 to a bad token on a public repository too, so an expired one would stop upgrades that need none |
+
+How it stays out of sight:
+
+- `git credential fill | awk | curl --config -`: the token passes through pipes only, never through an argument, a
+  shell variable, the environment or a file. Compose gets the script's environment, so nothing may be exported.
+- It goes to `https://api.github.com` only, a name written in the script. GitHub answers the file's request with a redirect to its
+  storage. `curl` does not follow it: a second `curl`, given no credential, fetches that address. A redirect of the
+  first request means that the repository moved, and is refused.
+- `curl --disable`: a `~/.curlrc` could follow redirects with the credential, or write it to a trace.
+- Prompts are off, so a missing credential is a message, never a wait.
+
+What the file must hold, and the pull by digest and the check of the tag, are the same code for both ways of reading. The
+private way also requires a published release (not a draft) of the exact tag, with exactly one `release-images.txt`.
+
+Proof: `tests/test_private_downloads.py` runs the real git, `curl` and `jq` against a stand-in for GitHub over HTTPS. The
+answers it imitates were read on GitHub on 2026-12-26 without a login: 404 for a private repository's download and API
+addresses, 401 for a bad token, 301 for a moved repository, 302 to `release-assets.githubusercontent.com` for the
+file. **Not proven, and only a real private repository can**: that a fine-grained token with _Contents: read-only_ is enough
+for the release, its file and `git fetch`; that a `read:packages` token of the machine account pulls the private packages; what the
+organization's token policy adds. docs/DEPLOY.md, _To do at handover_, step 3, tries them on one host first.
+
+Trade-offs:
+- `jq` on hosts of a private repository: the release's answer also holds its notes, so text matching could be misled.
+- Both tokens lie readable in the deploy account's home (SECURITY.md, _What is still open_).
+- Releases older than this change cannot read a private repository: a host runs one only if `.release-images`
+  already lists it.
+
+When to revisit:
+- GitHub's registry accepts fine-grained tokens: one token can then serve both.
+- GitHub ends API version 2026-03-10, which the script names.
+- Someone other than acksession runs a host: they need images and digests from a place that does not need access to the code.
+- An upgrade was refused because a token had expired: use a credential that renews itself (a GitHub App behind a git
+  credential helper), with nothing to change in `deploy/release`.

@@ -69,7 +69,9 @@ call and B8's key id, run in the repository's root folder on the machine Pulse r
   every variable in both (today `PULSE_JWT_SECRET`, `DJANGO_SECRET_KEY`,
   `PULSE_SECRETS_KEY`, `PULSE_WEBHOOK_SECRET`, `POSTGRES_PASSWORD`, the mail
   relay's login, the
-  repository's address and password, and the storage's credentials), are kept in
+  repository's address and password, and the storage's credentials), and the two
+  GitHub tokens of a host with a private repository or private packages
+  (DEPLOY.md, _Private downloads_), are kept in
   acksession's secret store, with a sealed copy apart from both the server and the
   backups. **Losing `PULSE_BACKUP_OFFSITE_PASSWORD` makes every off-site copy
   unreadable**: no one, the operator or the storage's, can read them again.
@@ -121,14 +123,23 @@ call and B8's key id, run in the repository's root folder on the machine Pulse r
 The server, its disk or its account is gone, with the dumps in its volume. On a
 new machine with Docker, the commands typed in the repository's folder:
 
-1. **H1. The checkout and the secrets.** Clone the repository and check out the tag
+1. **H1. The checkout and the secrets.** If the repository or its packages are
+   private, first give this machine the two read-only tokens from the secret store:
+   DEPLOY.md, _Private downloads_, steps 1 to 3. If the store has no copy, the machine
+   account issues new ones. Once production is back, replace both and revoke the
+   old ones: the lost host held them (not after a rehearsal: production uses them).
+   If the host was stolen or broken into, do not wait: revoke both at once and set
+   this machine up with new ones.
+   Clone the repository and check out the tag
    `PULSE_VERSION` names (the release production ran). Put `.env` and
    `.env.backup` from the secret store in the repository's folder, as they were.
    **On a machine that only rehearses this** (production still runs), add the
    line `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` to its `.env.backup`, and use there
    a login that cannot change the copies where the storage has one (an S3 key
    that may only get and list). Such a machine goes no further than A6 (step 4).
-   Undo: delete the folder.
+   Undo: remove the two tokens if you set them up, with the undo of _Private
+   downloads_, step 3, then 2, then 1 (step 2's needs what step 1 set); then delete the
+   folder.
 2. **H2. `make backups-offsite`.** Lists the copies off-site, oldest first, with
    their time and size, through a new `backup` container (no database needed).
    On a rehearsal machine, the first line `backup.py` prints (after the

@@ -3459,11 +3459,11 @@ period; why, and what would repair the lost alert better:
   server and Pulse share no TLS version. The check is `down`. It is usually the
   service's failure; a proxy or firewall on the path that cuts handshakes gives
   `tls` too, so check the certificate first, then the path.
-- **`denied` when pulling `ghcr.io/<owner>/pulse` or `pulse-backup`**: both
-  packages are public (_Releases_), so the name is wrong (a mirror's `PULSE_REGISTRY`, or
+- **`denied` when pulling `ghcr.io/<owner>/pulse` or `pulse-backup`**: the
+  name is wrong (a mirror's `PULSE_REGISTRY`, or
   `pulse-backup` for v0.2.0, which published none: docs/DEPLOY.md, _Running one_), or
-  the package was made private and the host has no login (docs/DEPLOY.md, _The
-  host_).
+  the package is private and the host's login is missing, expired or refused
+  (docs/DEPLOY.md, _Private downloads_).
 - **`denied: permission_denied` in the release workflow**: the job that pushes
   needs `permissions: packages: write`.
 - **CI fails on something that passes locally**: read the failing step's log. The
