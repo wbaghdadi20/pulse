@@ -239,6 +239,7 @@ for the version Pulse uses").
 
 - The runtime image takes a Debian fix before its digest does with an exact-version `--only-upgrade` in `base`,
   under a comment naming the advisory; it goes in the pull request that moves the digest to one with those versions.
+  The first one, for CVE-2026-150246, went on 2026-12-25 with the digest that has 1:4.17.5-0+deb13u1.
 - The backup image builds restic from its release's source tarball (`ADD --checksum` with the sha256 of the release's
   signed `SHA256SUMS`) in a digest-pinned `golang` stage. A Go fix is a bump of that image; a module fix is a
   `go get <module>@<fixed>` before `go run build.go`.

@@ -451,12 +451,19 @@ they ask of `.env` is done in step 2, before step 4 checks it.
    that passes too. Nothing to undo.
 5. `make preflight`: in a one-off container of the new image (`run --rm`), while
    the running version stays up, `migrate_all --preflight` reads every
-   organization and changes nothing. It prints
+   organization and changes no data. When the release changes `postgres` or
+   `redis` in the Compose files (a new image, a new limit), this first command
+   also recreates them, on their volumes: for a few seconds the running version
+   answers some requests with a 500 and may lose a check or an alert, then goes on
+   (from v0.2.0 to v0.3.0, both; the upgrade notes say what is lost). Pick the
+   moment as you would for step 6. It prints
    `Nothing to refuse in <n> organizations.`; or it lists each monitor a
    migration of the new version would refuse and ends with an error (stop there:
    README's _Troubleshooting_ says what to do with each monitor); or it ends with
    `this version needs a planned stop` and the migrations that need it (stop
-   there: _A planned stop_). Nothing to undo.
+   there: _A planned stop_). Undo, only if `postgres` or `redis` was recreated and
+   you stay on the version that runs: step 2's undo, then step 1's; the next
+   `make up` puts them back on that version's images, with the same interruption.
 6. `make up`: `migrate_all` in a one-off container of the new image migrates
    `public`, the template and every organization while the running version serves
    them, then `up -d --build --wait` replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`
@@ -545,7 +552,8 @@ runs, and the API and the status pages do not answer.
    _Running one_, step 3, before the stop. Nothing to undo. After a refusal, undo
    step 1 before any other `make` target.
 3. `make preflight`: lists the migrations that need the stop, with their reasons,
-   and changes nothing. Nothing to undo.
+   and changes no data; `postgres` and `redis` may restart, as in _Running one_,
+   step 5. Nothing to undo.
 4. `make down`: stops every container; the data stays. Undo, before the next step:
    `git checkout <the version that ran>`, the `sed` line with that version, then
    `make up`.

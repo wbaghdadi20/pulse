@@ -111,6 +111,17 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   it and recreates `backup`; the `backups` volume, with every dump, is kept. `PULSE_BACKUP_VERSION` is set only
   after a rollback to v0.2.0, which published no `pulse-backup`
   ([DEPLOY.md → Rolling back](../DEPLOY.md#rolling-back)).
+- **`postgres` and `redis` restart once, at `make preflight`** (at `make up` if you skip it): both have a new image,
+  the same versions with Debian's security fixes, and `redis` a memory limit. Their volumes are kept. v0.2.0 is
+  still the version that runs, and for those seconds (4 on a small database; a large or busy one can take longer to
+  stop):
+  - some API requests and status pages answer 500, and `/ready` 503;
+  - a check it was running or had queued may be lost. Nothing is recorded for it, and the monitor is next checked one
+    interval later: up to a day later for the longest interval;
+  - an alert it was sending may be lost: v0.2.0 does not send it again;
+  - its worker reconnects, or exits and is started again by Docker.
+
+  Run it at a quiet moment. Going back to v0.2.0 restarts both once more, on the old images.
 - **Every container but Postgres has a memory limit**, the defaults above. A container that reaches its limit
   is killed and restarted.
 - **The host runs only the images whose digests the release published.** Every `make` target that starts,
