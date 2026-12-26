@@ -17,7 +17,7 @@ the finding classes and evidence (`../pulse-review/references/classification.md`
 
 1. **Every area gets a line.** For each area of `references/threat-map.md`, write "checked", with what you read and
    tried, or "not applicable", with why. An area skipped silently is an area nobody reviewed.
-2. **Follow the attacker's path**, not the diff's order, as three callers: anonymous; a member of another organization
+2. **Follow the attacker's path**, not the diff's order, as four callers: anonymous; a member of another organization
    (globex against acme); the weakest role that reaches the code (a member in no team); an API key (another organization's, and a team or `member` key of this
    one). Then the worker reading a message from Redis.
 3. **Check what each answer reveals**, as well as what it allows: statuses, bodies, headers, timing, order
@@ -31,8 +31,8 @@ the finding classes and evidence (`../pulse-review/references/classification.md`
 
 ## Writing it
 
-`<skills>/pulse-review/scripts/new-review --task <task> --kind security --sha <sha> --base <base> --pr "#N (topic)"
---body - <<'EOF'`, the body with its "Threat areas" section, then `EOF`. A delta: `--kind security-delta
+`<skills>/pulse-review/scripts/new-review --task <task> --kind security --sha <sha> --base <base> --pr "#N (topic)" \
+--verdict "<approve|changes needed|blocked>" --body - <<'EOF'`, the body with its "Threat areas" section, then `EOF`. A delta: `--kind security-delta
 --supersedes <earlier file>`.
 
 ## Verdict

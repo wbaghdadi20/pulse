@@ -42,7 +42,8 @@ You review a change you did not write, at one commit, and you never change it.
 The scripts are in this skill's `scripts/` folder (under the base directory shown when the skill loads):
 
 ```bash
-<skill-dir>/scripts/new-review --task <task> --kind code --sha <sha> --base <base> --pr "#N (topic)" --body - <<'EOF'
+<skill-dir>/scripts/new-review --task <task> --kind code --sha <sha> --base <base> --pr "#N (topic)" \
+  --verdict "<approve|changes needed|blocked>" --body - <<'EOF'
 <the body, in the shape of references/review-format.md>
 EOF
 ```

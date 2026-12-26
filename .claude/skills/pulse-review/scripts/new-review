@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 KINDS = ("code", "security", "code-delta", "security-delta")
+VERDICTS = ("approve", "changes needed", "blocked")
 TASK = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 NAME = re.compile(r"(\d{8}T\d{6}Z)-([a-z-]+)-([0-9a-f]{7})(?:-\d+)?\.md")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -45,7 +46,7 @@ def warn_if_trackable(folder: Path) -> None:
     try:
         top = Path(git("rev-parse", "--show-toplevel"))
         folder.relative_to(top)
-    except (SystemExit, ValueError):
+    except SystemExit, ValueError:
         return
     ignored = subprocess.run(
         ["git", "check-ignore", "-q", str(folder)],
@@ -97,6 +98,12 @@ def main() -> int:
         "--base", default="origin/main", help="the PR's base branch (origin/main)"
     )
     parser.add_argument("--pr", default="none", help='e.g. "#70 (api keys)"')
+    parser.add_argument(
+        "--verdict",
+        required=True,
+        choices=VERDICTS,
+        help="the review's verdict, the same as in its last section",
+    )
     parser.add_argument("--supersedes", help="path of the review this one follows")
     parser.add_argument(
         "--files",
@@ -158,7 +165,7 @@ def main() -> int:
             f"- Round: {round_line}",
             f"- Supersedes: {args.supersedes or 'none'}",
             f"- Created (UTC): {now.isoformat(timespec='seconds')}",
-            "- Verdict: see the last section",
+            f"- Verdict: {args.verdict}",
             "",
             f"## Files covered ({len(covered)})",
             "",

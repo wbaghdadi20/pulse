@@ -14,7 +14,7 @@ One review is one Markdown file, written whole, once, by `scripts/new-review`, a
 ## The header
 
 new-review writes it from git: task, kind, PR, `Base: <ref> @ <merge-base>`, `Reviewed SHA`, round, supersedes, time,
-then `## Files covered (N)` with each file's status. It refuses a newline or other control character in any argument
+verdict (`--verdict`, the same as the last section's), then `## Files covered (N)` with each file's status. It refuses a newline or other control character in any argument
 that becomes a header line, and a value that starts with `-`. `review-delta` reads `Reviewed SHA`, `Base` and `Files covered`: never change them.
 
 ## The body (passed with `--body -`)
