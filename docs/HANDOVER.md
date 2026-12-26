@@ -53,7 +53,8 @@ backup service and an optional TLS proxy ([README](../README.md),
 | Rules for changing the code | [AGENTS.md](../AGENTS.md) |
 
 The production acceptance procedure and the end-to-end demo are planned, not
-built (BGERP-13096 and BGERP-12322 below).
+built (_Production acceptance record_ and _Kept database connections, then the
+end-to-end demo of phase 2_, below).
 
 ## Who owns what after handover
 
@@ -91,7 +92,6 @@ there is to decide, and where it is documented.
 | Hosting platform and the host's firewall | tested on Docker Compose on one Linux host; no production network rules are written | where Pulse runs and what may reach it | [docs/DEPLOY.md, _What Pulse ships and tests_](DEPLOY.md#what-pulse-ships-and-tests), [ADR 0053](adr/0053-deployment-artefact.md) |
 | MFA on their GitHub accounts | Pulse requires a second factor of its owners and admins; GitHub accounts are outside Pulse | requiring it for everyone who can write to the repository or the packages | this file |
 | Dependabot alerts and GitHub's refusal of unpinned actions | on (repository settings); tests and the weekly run hold the same rules | keeping them on after the repository moves | [ADR 0043](adr/0043-supply-chain-checks.md) |
-| Jira | the `jira` check fails a pull request with neither a `BGERP-<number>` link nor the label `no-jira` | which tracker and project; then the key in `.github/workflows/jira.yml` and `.github/pull_request_template.md` | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration) |
 
 The three rulesets depend on GitHub's plan: public repositories have them on every
 plan, private ones only on Pro, Team or Enterprise Cloud
@@ -151,13 +151,14 @@ The ones with the widest effect:
   organization; whoever holds `PULSE_SECRETS_KEY` and a dump reads every webhook
   and Slack URL ([SECURITY.md](../SECURITY.md#what-is-still-open)).
 - **Retention is not complete.** Delivery history and used invites are kept until
-  their organization is deleted, until BGERP-13092 is built; audit entries and
-  operator events are kept without end, until BGERP-12302 is built
+  their organization is deleted, until _Data retention for every kind_ is built; audit
+  entries and operator events are kept without end, until _Audit reading, retention and
+  protection_ is built
   ([SECURITY.md](../SECURITY.md#what-is-still-open), [docs/OPERATIONS.md, _Data retention_](OPERATIONS.md#data-retention)).
 - **Failures of the off-site copy show only in Docker's health** until metrics are
-  built (BGERP-12318) ([SECURITY.md](../SECURITY.md#what-is-still-open)).
+  built ([SECURITY.md](../SECURITY.md#what-is-still-open)).
 - **One organization can slow every other's checks** while `/ready/pipeline` stays
-  `ok`, until fair checking is built (BGERP-13084)
+  `ok`, until _Fair checking between organizations_ is built
   ([SECURITY.md](../SECURITY.md#what-is-still-open)).
 - **An owner's or admin's API key acts without a second factor** once made
   ([ADR 0056, _Known limits_](adr/0056-mfa.md#known-limits)).
@@ -166,41 +167,41 @@ The ones with the widest effect:
 
 ## Planned and not built
 
-Open subtasks of the Pulse epic (BGERP-12270), and this guide's task, as of
-2026-12-17. The documents call each one "ticket N" by its number in the plan,
-given in the first column. Each section that names a ticket says what is missing
-until it is built.
+The open tickets, this guide's included, as of 2026-12-17. The documents call
+each one "ticket N" by its number in the plan, given in the first column. Each
+section that names a ticket says what is missing until it is built.
 
-| Plan | Issue | Title |
-| --- | --- | --- |
-| 35 | BGERP-12308 | Signed time and payload version |
-| 37 | BGERP-12310 | Secret rotation, planned and immediate |
-| 39 | BGERP-12318 | Metrics |
-| 41 | BGERP-13084 | Fair checking between organizations |
-| 42 | BGERP-12317 | Keep answering without Redis |
-| 43 | BGERP-13085 | Pulse-side network failures (in progress: part merged) |
-| 46 | BGERP-12298 | Remove, leave, rejoin, deactivate |
-| 49 | BGERP-12311 | Organization routes, severity and the default destination |
-| 50 | BGERP-12312 | Tags |
-| 51 | BGERP-12757 | Route alerts by team |
-| 52 | BGERP-12313 | Personal and monitor destinations |
-| 53 | BGERP-12314 | Additive, override and fallback routes |
-| 54 | BGERP-13087 | Private targets granted per organization |
-| 58 | BGERP-12303 | Quotas per organization |
-| 59 | BGERP-12304 | Rate limits per person |
-| 60 | BGERP-12302 | Audit reading, retention and protection |
-| 61 | BGERP-13092 | Data retention for every kind |
-| 62 | BGERP-12746 | Unused sessions expire |
-| 63 | BGERP-12747 | A session ends after 10 wrong passwords in a row |
-| 64 | BGERP-12320 | One status rebuild at a time |
-| 65 | BGERP-12586 | Stable status URLs |
-| 67 | BGERP-13094 | Runbook and failure drills |
-| 68 | BGERP-12321 | High availability and capacity research note |
-| 70 | BGERP-12322 | Kept database connections, then the end-to-end demo of phase 2 |
-| 70a | BGERP-13096 | Production acceptance record |
-| - | BGERP-12521 | Handover guide (this file is part of it) |
+| Plan | Title |
+| --- | --- |
+| 35 | Signed time and payload version |
+| 37 | Secret rotation, planned and immediate |
+| 39 | Metrics |
+| 41 | Fair checking between organizations |
+| 42 | Keep answering without Redis |
+| 43 | Pulse-side network failures (in progress: part merged) |
+| 46 | Remove, leave, rejoin, deactivate |
+| 49 | Organization routes, severity and the default destination |
+| 50 | Tags |
+| 51 | Route alerts by team |
+| 52 | Personal and monitor destinations |
+| 53 | Additive, override and fallback routes |
+| 54 | Private targets granted per organization |
+| 58 | Quotas per organization |
+| 59 | Rate limits per person |
+| 60 | Audit reading, retention and protection |
+| 61 | Data retention for every kind |
+| 62 | Unused sessions expire |
+| 63 | A session ends after 10 wrong passwords in a row |
+| 64 | One status rebuild at a time |
+| 65 | Stable status URLs |
+| 67 | Runbook and failure drills |
+| 68 | High availability and capacity research note |
+| 70 | Kept database connections, then the end-to-end demo of phase 2 |
+| 70a | Production acceptance record |
+| - | Handover guide (this file is part of it) |
 
-Until BGERP-12311 to BGERP-12314 and BGERP-12757 are built, every alert of an
+Until tickets 49 to 53, from _Organization routes, severity and the default
+destination_ to _Additive, override and fallback routes_, are built, every alert of an
 organization goes to each of its destinations
 ([README, _Alert destinations_](../README.md#alert-destinations)).
 

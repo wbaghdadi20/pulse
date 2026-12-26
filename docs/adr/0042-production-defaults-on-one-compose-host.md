@@ -46,7 +46,7 @@ restarts on its own probes.
 | --- | --- | --- |
 | api | `GET http://localhost:8000/health` with Python's urllib (the image has no curl) | gunicorn does not answer. Never `/ready`: a Postgres blip or a migration window must not mark the api dead (ADR 0018) |
 | worker | `celery inspect ping --destination celery@$HOSTNAME --timeout 10` | this container's worker does not answer through the broker in 10 s. Its own node, so with several workers one cannot answer for another |
-| beat | the newest of `/tmp/celerybeat-schedule*` changed in the last 300 s | beat's loop stopped. Celery syncs the schedule at least every 180 s whether or not its sends reach Redis, so this says "the loop runs", not "checks are queued": that is the outside heartbeat's job (BGERP-12316) |
+| beat | the newest of `/tmp/celerybeat-schedule*` changed in the last 300 s | beat's loop stopped. Celery syncs the schedule at least every 180 s whether or not its sends reach Redis, so this says "the loop runs", not "checks are queued": that is the outside heartbeat's job |
 
 The schedule is Python 3.14's `dbm.sqlite3`, in WAL mode: a sync writes `celerybeat-schedule-wal`, and the main
 file changes only at a checkpoint. Measured on the stack: the WAL file was rewritten every 180 s while the main
@@ -156,7 +156,7 @@ own pull request).
 - **Pulse has a host name of its own with nothing under it**: turn on `includeSubDomains`, and consider preload.
 - **Pulse sends email** (password resets, invites): an email backend from the environment, and `mail.E001` passes
   on it.
-- **The outside heartbeat (BGERP-12316) is built**: it says whether checks are queued, which beat's probe cannot;
+- **The outside heartbeat is built**: it says whether checks are queued, which beat's probe cannot;
   beat's probe can then be replaced by it. Also when a Celery or Python upgrade changes the schedule's files:
   `tests/test_project_files.py` fails when a file of the schedule no longer starts with its name, and the probe
   must follow.
