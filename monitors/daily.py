@@ -10,7 +10,7 @@ from typing import Any, Self
 
 from django.conf import settings
 from django.db import connection
-from django.db.models import Exists, Max, Min, OuterRef, Q
+from django.db.models import Exists, Max, OuterRef, Q
 from django.utils import timezone
 
 from core.db import delete_at_once
@@ -274,13 +274,39 @@ def rolled_until() -> date | None:
     return newest
 
 
+# Two or three looks into an index for each monitor. A monitor's first period starts at
+# its creation, as in timeline.ALIVE; one that began and ended inside an hour is in
+# folded_hours.
+FIRST_ALIVE = """
+SELECT min(CASE
+           WHEN last_begun.id IS NULL
+           THEN greatest(monitors.created_at, %(start)s)
+           WHEN last_begun.until IS NULL OR last_begun.until > %(start)s
+           THEN %(start)s
+           ELSE least(
+               (SELECT min(since) FROM monitor_interval_periods
+                WHERE monitor_id = monitors.id AND since > %(start)s),
+               (SELECT min(hour) FROM folded_hours
+                WHERE monitor_id = monitors.id AND hour >= %(start)s)
+           )
+       END)
+FROM monitors
+LEFT JOIN LATERAL (
+    SELECT id, until FROM monitor_interval_periods
+    WHERE monitor_id = monitors.id AND since <= %(start)s
+    ORDER BY since DESC, id DESC LIMIT 1
+) AS last_begun ON true
+WHERE deleted_at IS NULL OR deleted_at >= %(start)s
+"""
+
+
 def first_day_alive(first: date) -> date | None:
     """The first day from `first` a monitor was alive on: the days before hold no
     figures. None when no monitor is alive from `first`."""
-    oldest = Monitor.all_objects.filter(
-        Q(deleted_at__isnull=True) | Q(deleted_at__gte=start_of(first))
-    ).aggregate(oldest=Min("created_at"))["oldest"]
-    return None if oldest is None else max(first, oldest.astimezone(UTC).date())
+    with connection.cursor() as cursor:
+        cursor.execute(FIRST_ALIVE, {"start": start_of(first)})
+        ((moment,),) = cursor.fetchall()
+    return None if moment is None else moment.astimezone(UTC).date()
 
 
 def roll_up_days(now: datetime | None = None) -> int:

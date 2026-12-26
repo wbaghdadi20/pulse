@@ -15,12 +15,18 @@ from monitors.models import (
     Check,
     CheckDay,
     CheckHour,
+    FoldedHour,
     Monitor,
     MonitorIntervalPeriod,
     MonitorTeamPeriod,
 )
 from tests.conftest import create_monitor
-from tests.monitors.test_daily_figures import alive_from, checks_every_minute
+from tests.monitors.test_daily_figures import (
+    alive_from,
+    checks_every_minute,
+    deleted_at,
+    restored_at,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -175,6 +181,45 @@ def test_a_gap_with_no_monitor_alive_is_skipped(settings):
         date(2026, 11, 8),
         LAST_COMPLETE,
     ]
+
+
+@pytest.mark.parametrize("away", [1, 31, 32, 90])
+def test_days_are_stored_again_after_the_only_monitor_was_deleted_and_restored(away):
+    """However long nobody was monitored: a run stores 31 days at most, and must not
+    begin with days that hold nothing, or each run after it does too."""
+    back = datetime(2026, 11, 8, 12, tzinfo=UTC)
+    monitor = alive_from(create_monitor(interval_s=60), back - timedelta(days=away + 2))
+    deleted_at(monitor, back - timedelta(days=away))
+    daily.roll_up_days(back - timedelta(days=away - 1))
+    before = days_stored()
+    restored_at(monitor, back)
+
+    daily.roll_up_days(NOW)
+
+    assert days_stored() == sorted({*before, date(2026, 11, 8), LAST_COMPLETE})
+
+
+def test_a_monitor_restored_for_minutes_in_a_folded_hour_was_alive_that_day():
+    monitor = alive_from(
+        create_monitor(interval_s=60), datetime(2026, 9, 1, tzinfo=UTC)
+    )
+    deleted_at(monitor, datetime(2026, 9, 2, 12, tzinfo=UTC))
+    restored_at(monitor, datetime(2026, 11, 6, 9, 10, tzinfo=UTC))
+    deleted_at(monitor, datetime(2026, 11, 6, 9, 20, tzinfo=UTC))
+    restored_at(monitor, datetime(2026, 11, 8, 12, tzinfo=UTC))
+    daily.roll_up_days(datetime(2026, 9, 3, 1, tzinfo=UTC))
+    MonitorIntervalPeriod.objects.filter(since__month=11, until__isnull=False).delete()
+    FoldedHour.objects.create(
+        monitor_id=monitor.pk,
+        hour=datetime(2026, 11, 6, 9, tzinfo=UTC),
+        monitored_ms=590_000,
+        checks_due=10,
+        shortest_interval_s=60,
+    )
+
+    daily.roll_up_days(NOW)
+
+    assert days_stored()[2:] == [date(2026, 11, 6), date(2026, 11, 8), LAST_COMPLETE]
 
 
 def test_with_no_monitor_there_is_nothing_to_do():

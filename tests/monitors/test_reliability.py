@@ -39,7 +39,13 @@ from teams.errors import UnknownTeam
 from teams.models import Team, TeamTargetVersion
 from tests.conftest import create_monitor, create_team
 from tests.core.test_openapi import documented, generate, shape
-from tests.monitors.test_daily_figures import alive_from, checks_every_minute, moved
+from tests.monitors.test_daily_figures import (
+    alive_from,
+    checks_every_minute,
+    deleted_at,
+    moved,
+    restored_at,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -1120,6 +1126,18 @@ def lagging(stored_until: date) -> Monitor:
     monitor = alive_from(create_monitor(name="erp-api"), OCTOBER)
     all_rolled_until(stored_until)
     return monitor
+
+
+def test_days_nobody_was_monitored_in_are_not_waited_for():
+    """The only monitor, deleted for forty days and restored this morning."""
+    monitor = alive_from(create_monitor(name="erp-api"), OCTOBER)
+    deleted_at(monitor, NOW - timedelta(days=40))
+    all_rolled_until((NOW - timedelta(days=40)).date())
+    restored_at(monitor, NOW - timedelta(hours=2))
+
+    report = services.get_reliability(days=7, now=NOW)
+
+    assert report["organization"]["monitors"] == 1
 
 
 @pytest.mark.parametrize(
