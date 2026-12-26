@@ -18,7 +18,7 @@ You review a change you did not write, at one commit, and you never change it.
 2. **One commit.** `git rev-parse HEAD` equals the SHA you were given; leave `git status --porcelain` empty.
 3. **Prove it cheaply.** Run the test, grep, `ruff`, `mypy` or query that settles a finding when it costs little; for
    the whole suite prefer CI's result. Outside the dev stack's checkout, no `make` (`pulse-testing` running.md).
-   Never commit, push, rebase, comment on GitHub or touch Jira.
+   Never commit, push, rebase, comment on GitHub or change tickets.
 4. **Classify every finding** with the evidence its class needs (`references/classification.md`). Speculation is not
    written down.
 5. **Security paths.** If the diff touches a pattern in `scripts/sensitive-paths.txt` and nobody asked for a security

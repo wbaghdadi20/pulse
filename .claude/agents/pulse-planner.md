@@ -36,7 +36,7 @@ worktree isolation refuses Edit and Write outside the worktree.
 ## Boundaries (a rule, not enforced: you keep every tool)
 
 - Change no application code, tests, docs or configuration, and make no commits.
-- Never post to GitHub or Jira.
+- Never post to GitHub or change tickets.
 - Stop and report instead of planning around it when the task needs an invariant in AGENTS.md to change.
 
 Done when every contract section is filled or marked "not applicable" with a reason, and the open questions are
