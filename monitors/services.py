@@ -228,7 +228,9 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
         if contact_id != actor.membership_id:
             policy.require(actor, Action.SET_CONTACT, team_id)
         _require_to_name_by_id(actor, contact_id)
-        contact = None if contact_id is None else require_active_member(contact_id)
+        contact = (
+            None if contact_id is None else require_active_member(contact_id, lock=True)
+        )
         if _past_member_limit(fields, None):
             policy.require(actor, Action.LONG_MAINTENANCE, team_id)
         monitor = Monitor(contact=contact, team=team, **fields)
@@ -441,16 +443,17 @@ def set_contact(
     """The active member with this membership id, or this email, made its contact;
     with neither, nobody. The roles are checked before anyone is looked up: whether
     an email or an id is a member's is not for a caller who may not set it to
-    learn."""
+    learn. Again under the monitor's lock: it may have moved to another team."""
     with transaction.atomic():
-        _read_again_locked(monitor)
         policy.require(actor, Action.SET_CONTACT, monitor.team_id)
         _require_to_name_by_id(actor, contact_id)
         contact = None
         if email is not None:
-            contact = active_member_with_email(email)
+            contact = active_member_with_email(email, lock=True)
         elif contact_id is not None:
-            contact = require_active_member(contact_id)
+            contact = require_active_member(contact_id, lock=True)
+        _read_again_locked(monitor)
+        policy.require(actor, Action.SET_CONTACT, monitor.team_id)
         contact_id = None if contact is None else contact.pk
         previous = monitor.contact_id
         if contact_id == previous:

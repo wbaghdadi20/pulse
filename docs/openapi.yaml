@@ -36,8 +36,9 @@ info:
     monitor or a team answers `403` `{"detail": "Your role does not allow this.",
     "code": "role_not_allowed"}`, after the `404` of a monitor or a team that is not
     there and the `400` of an invalid body. The organization's people are the owner's
-    and admins': its member list, its invites, promoting and demoting. There the same
-    `403` comes first, before the body or the id is read. Putting someone in a team
+    and admins': its member list, its invites, promoting, demoting and removing. There the
+    same `403` comes first, before the body or the id is read; that only the owner
+    removes an admin is known once the id is. Putting someone in a team
     names them by email, and whether an email is a member's is theirs and the team's
     lead's to learn: the `400` of an email no active member has comes after the
     `403`. The organization's API keys and its alert destinations are the owner's and
@@ -3536,6 +3537,325 @@ paths:
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no active member of
             this organization has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    delete:
+      operationId: members_destroy
+      description: |-
+        Their access ends at once: their next request here answers `404`, as an unknown slug does. With it, their places in teams end, the invites they made that are still pending are revoked, and the monitors they are the contact of have none; those monitors stay in their teams and are still checked. Their other organizations and the API keys they created do not change. Invited again, they come back with a new membership `id`, in no team.
+
+        A member: the owner and admins. An admin: the owner only. With the password typed in the last 5 minutes. No body. An API key gets 403 `key_not_allowed`.
+      summary: Remove a member
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The member's `id` (their membership), from `GET /t/<slug>/members/`.
+        required: true
+        examples:
+          '4':
+            value: 4
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: Removed. No body.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                Oneself:
+                  value:
+                    non_field_errors:
+                    - Leave with POST /t/<slug>/leave.
+                  summary: oneself
+          description: This is your own membership.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: your role here does not allow this; confirming
+            the password would not help. `reauth_required`: This action needs your
+            password typed in the last 5 minutes: at a login, or with `POST /reauth`,
+            which answers a token that does. Once you have set up a second factor,
+            a code of it typed for that token in the same 5 minutes too (one of a
+            factor since replaced counts for nothing): send it with the password to
+            `POST /reauth`. A token from `POST /token/refresh` never does. Confirm,
+            then send the action again with the new token. `key_not_allowed`: an API
+            key never does this. An owner or admin acts only from a session that proved
+            their second factor: `mfa_required` until it does (`POST /reauth` with
+            a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMember:
+                  value:
+                    detail: Member 4 not found.
+                  summary: no member
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no active member of
+            this organization has this id.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Owner:
+                  value:
+                    detail: Transfer ownership first.
+                  summary: owner
+          description: This is the owner's membership.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/leave:
+    post:
+      operationId: organization_leave
+      description: |-
+        Your access here ends at once, with your places in teams, your pending invites and your name as the contact of monitors, as when you are removed (`DELETE /t/<slug>/members/<id>/`). Your other organizations do not change.
+
+        The owner transfers ownership first (`POST /t/<slug>/ownership/`). An owner who is the only active member deletes the organization by leaving, as `DELETE /t/<slug>/` does: that needs the password typed in the last 5 minutes, and they can restore it until its `purge_after`. Nobody else is asked for a recent password. No body. An API key gets 403 `key_not_allowed`.
+      summary: Leave the organization
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - organizations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: Left. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+          description: '`mfa_required`, `mfa_enrollment_required`: an owner or admin,
+            from a session that has not proven their second factor. `reauth_required`:
+            you are the only person here, and This action needs your password typed
+            in the last 5 minutes: at a login, or with `POST /reauth`, which answers
+            a token that does. Once you have set up a second factor, a code of it
+            typed for that token in the same 5 minutes too (one of a factor since
+            replaced counts for nothing): send it with the password to `POST /reauth`.
+            A token from `POST /token/refresh` never does. Confirm, then send the
+            action again with the new token. `key_not_allowed`: an API key never does
+            this.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Owner:
+                  value:
+                    detail: Transfer ownership first.
+                  summary: owner
+          description: You are the owner, and someone else is an active member.
         '429':
           headers:
             Retry-After:

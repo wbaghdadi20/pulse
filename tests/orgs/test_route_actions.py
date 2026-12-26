@@ -353,6 +353,20 @@ ORGANIZATION_USES = [
         {"role": "member"},
         path=lambda rows: {"pk": rows.targets[Membership.Role.ADMIN]},
     ),
+    OrganizationUse(
+        "member-detail",
+        "delete",
+        frozenset({C.REMOVE_MEMBER}),
+        204,
+        path=lambda rows: {"pk": rows.targets[Membership.Role.MEMBER]},
+    ),
+    OrganizationUse(
+        "member-detail",
+        "delete",
+        frozenset({C.REMOVE_MEMBER, C.REMOVE_ADMIN}),
+        204,
+        path=lambda rows: {"pk": rows.targets[Membership.Role.ADMIN]},
+    ),
     OrganizationUse("organization", "delete", frozenset({C.DELETE_ORGANIZATION}), 202),
     OrganizationUse(
         "ownership",

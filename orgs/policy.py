@@ -49,6 +49,8 @@ class Action(StrEnum):
     INVITE_MEMBER = "invite_member"
     INVITE_ADMIN = "invite_admin"
     SET_ADMIN = "set_admin"
+    REMOVE_MEMBER = "remove_member"
+    REMOVE_ADMIN = "remove_admin"
     TRANSFER_OWNERSHIP = "transfer_ownership"
     MANAGE_API_KEYS = "manage_api_keys"
     MANAGE_DESTINATIONS = "manage_destinations"
@@ -82,6 +84,8 @@ SCOPE: dict[Action, Scope] = {
     Action.INVITE_MEMBER: Scope.ORGANIZATION,
     Action.INVITE_ADMIN: Scope.ORGANIZATION,
     Action.SET_ADMIN: Scope.ORGANIZATION,
+    Action.REMOVE_MEMBER: Scope.ORGANIZATION,
+    Action.REMOVE_ADMIN: Scope.ORGANIZATION,
     Action.TRANSFER_OWNERSHIP: Scope.ORGANIZATION,
     Action.MANAGE_API_KEYS: Scope.ORGANIZATION,
     Action.MANAGE_DESTINATIONS: Scope.ORGANIZATION,
@@ -110,6 +114,7 @@ _OWNER_ONLY = frozenset(
     {
         Action.INVITE_ADMIN,
         Action.SET_ADMIN,
+        Action.REMOVE_ADMIN,
         Action.TRANSFER_OWNERSHIP,
         Action.DELETE_ORGANIZATION,
     }
@@ -140,6 +145,8 @@ MFA_ACTIONS = frozenset(
         Action.INVITE_MEMBER,
         Action.INVITE_ADMIN,
         Action.SET_ADMIN,
+        Action.REMOVE_MEMBER,
+        Action.REMOVE_ADMIN,
         Action.TRANSFER_OWNERSHIP,
         Action.MANAGE_API_KEYS,
         Action.MANAGE_DESTINATIONS,
@@ -176,6 +183,8 @@ _KEYS_NEVER_ON_PEOPLE = frozenset(
         Action.INVITE_MEMBER,
         Action.INVITE_ADMIN,
         Action.SET_ADMIN,
+        Action.REMOVE_MEMBER,
+        Action.REMOVE_ADMIN,
         Action.SET_TEAM_LEAD,
         Action.ADD_TEAM_MEMBER,
         Action.REMOVE_TEAM_MEMBER,

@@ -27,6 +27,7 @@ from tests.conftest import (
     client_for,
     create_monitor,
     create_team,
+    default_owner,
     membership_of,
 )
 
@@ -64,6 +65,8 @@ OPERATIONS = {
     ("post", "/t/{slug}/invites/{id}/resend/"): "invites_resend",
     ("get", "/t/{slug}/members/"): "members_list",
     ("patch", "/t/{slug}/members/{id}/"): "members_partial_update",
+    ("delete", "/t/{slug}/members/{id}/"): "members_destroy",
+    ("post", "/t/{slug}/leave"): "organization_leave",
     ("post", "/t/{slug}/ownership/"): "ownership_create",
     ("get", "/t/{slug}/monitors/"): "monitors_list",
     ("post", "/t/{slug}/monitors/"): "monitors_create",
@@ -141,6 +144,8 @@ ERRORS = {
     "invites_resend": {"401", "403", "404", "409", "429", "503"},
     "members_list": {"401", "403", "404", "429"},
     "members_partial_update": {"400", "401", "403", "404", "429"},
+    "members_destroy": {"400", "401", "403", "404", "409", "429"},
+    "organization_leave": {"401", "403", "404", "409", "429"},
     "ownership_create": {"400", "401", "403", "404", "429"},
     "monitors_list": {"400", "401", "404", "429"},
     "monitors_create": {"400", "401", "403", "404", "409", "429"},
@@ -190,6 +195,8 @@ REFUSED_TO_KEYS = {
     "invites_resend",
     "members_list",
     "members_partial_update",
+    "members_destroy",
+    "organization_leave",
     "team_members_create",
     "team_members_partial_update",
     "team_members_destroy",
@@ -470,7 +477,7 @@ def test_the_operations_refused_to_keys_say_so_and_no_other_does(schema):
 
 # Asks the owner's factor, but answers anyone else the 404 of a slug that is not
 # theirs to restore: no role_not_allowed (docs/adr/0061).
-FACTOR_WITHOUT_A_ROLE_REFUSAL = {"me_organizations_restore"}
+FACTOR_WITHOUT_A_ROLE_REFUSAL = {"me_organizations_restore", "organization_leave"}
 
 
 def test_every_change_in_an_organization_names_both_factor_refusals(schema):
@@ -976,6 +983,13 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
             "patch",
             "/t/{slug}/members/{id}/",
         ),
+        (api.delete("/members/999999/"), "delete", "/t/{slug}/members/{id}/"),
+        (
+            api.delete(f"/members/{membership_of(default_owner()).pk}/"),
+            "delete",
+            "/t/{slug}/members/{id}/",
+        ),
+        (api.post("/leave"), "post", "/t/{slug}/leave"),
         (
             client_for(reader).post("/invites/accept", {"token": "x"}, "json"),
             "post",

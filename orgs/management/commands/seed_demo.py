@@ -170,5 +170,7 @@ def _member(
     user = User.objects.filter(email=email).first() or User.objects.create_user(
         email, password
     )
-    existing = Membership.objects.filter(user=user, organization=org).first()
+    existing = Membership.objects.filter(
+        user=user, organization=org, removed_at=None
+    ).first()
     return existing or members.add_member(org, user, role)

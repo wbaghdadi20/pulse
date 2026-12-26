@@ -1,0 +1,18 @@
+"""Whether an operator deactivated the account. Expand only: the previous release
+does not read it, so there a deactivated account can log in (docs/upgrade)."""
+
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+    dependencies = [
+        ("accounts", "0009_mfa_replaced"),
+    ]
+
+    operations = [
+        migrations.AddField(
+            model_name="user",
+            name="is_active",
+            field=models.BooleanField(db_default=True, default=True),
+        ),
+    ]
