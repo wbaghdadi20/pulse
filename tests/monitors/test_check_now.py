@@ -10,11 +10,12 @@ from django.utils import timezone
 
 from accounts.models import User
 from core import pipeline
-from monitors import daily, reliability, retention, services, status_page
+from monitors import daily, retention, services, status_page
 from monitors.models import Alert, Check, CheckDay, CheckHour, Incident, Monitor
 from orgs.models import Membership
 from tests.conftest import FakeCheck, client_for, create_monitor, membership_of
 from tests.monitors.test_daily_figures import alive_from
+from tests.monitors.whole_report import whole_report
 
 pytestmark = pytest.mark.django_db
 
@@ -183,14 +184,13 @@ def test_clicks_are_not_on_the_public_status_page(api, checked, soon):
 
 
 def test_clicks_are_not_in_the_reliability_report_or_its_target(api, checked, soon):
-    period = reliability.period(7, None, soon)
-    before = reliability.report(period, None, soon)
+    before = whole_report(days=7, now=soon)
     (shown,) = before["monitors"]
     assert shown["checks"] == SCHEDULED_CHECKS
 
     click(api, checked, CLICKS)
 
-    assert reliability.report(period, None, soon) == before
+    assert whole_report(days=7, now=soon) == before
 
 
 def test_a_click_does_not_hide_a_monitor_nobody_checks(api, checked, soon):

@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from accounts.models import User
-from monitors import reliability
+from monitors import report_sums
 from monitors.errors import DaysNotStoredYet
 from monitors.serializers import DAYS_OR_MONTH, NOT_A_TEAM_FILTER
 from orgs.models import Membership
@@ -19,6 +19,7 @@ from tests.conftest import (
     membership_of,
 )
 from tests.monitors.test_reliability import stored_day
+from tests.monitors.whole_report import whole_answer
 
 pytestmark = pytest.mark.django_db
 
@@ -30,6 +31,10 @@ def months_allowed() -> str:
     newest = today.replace(day=1)
     oldest = newest.replace(year=newest.year - 1)
     return f"Give a month from {oldest:%Y-%m} to {newest:%Y-%m}, as YYYY-MM."
+
+
+ROUTES = ["/reliability/", "/reliability/teams/", "/reliability/monitors/"]
+each_route = pytest.mark.parametrize("route", ROUTES)
 
 
 def test_with_no_query_it_reports_the_last_30_days(api):
@@ -48,6 +53,7 @@ def test_a_month_in_range_is_reported(api):
     assert answer.json()["period"]["month"] == month
 
 
+@each_route
 @pytest.mark.parametrize(
     ("query", "errors"),
     [
@@ -62,8 +68,8 @@ def test_a_month_in_range_is_reported(api):
         ({"team": "999999"}, {"team": [UNKNOWN_TEAM]}),
     ],
 )
-def test_a_bad_query_is_a_400_on_its_field(api, query, errors):
-    answer = api.get("/reliability/", query)
+def test_a_bad_query_is_a_400_on_its_field(api, query, errors, route):
+    answer = api.get(route, query)
 
     assert answer.status_code == 400
     assert answer.json() == (errors or {"month": [months_allowed()]})
@@ -74,8 +80,8 @@ def test_a_team_or_none_narrows_it(api):
     create_monitor(name="erp-api", team=erp)
     create_monitor(name="intranet")
 
-    teams = api.get("/reliability/", {"team": erp.pk}).json()
-    none = api.get("/reliability/", {"team": "none"}).json()
+    teams = whole_answer(api, {"team": erp.pk})
+    none = whole_answer(api, {"team": "none"})
 
     assert [each["name"] for each in teams["monitors"]] == ["erp-api"]
     assert [each["id"] for each in teams["teams"]] == [erp.pk]
@@ -88,10 +94,9 @@ def test_a_member_in_no_team_reads_it():
     membership_of(reader, role=Membership.Role.MEMBER)
     create_monitor(name="erp-api", team=create_team("ERP"))
 
-    answer = client_for(reader).get("/reliability/")
+    answer = whole_answer(client_for(reader))
 
-    assert answer.status_code == 200
-    assert [each["name"] for each in answer.json()["monitors"]] == ["erp-api"]
+    assert [each["name"] for each in answer["monitors"]] == ["erp-api"]
 
 
 @pytest.mark.parametrize("role", ["member", "admin"])
@@ -99,10 +104,10 @@ def test_an_api_key_reads_it(anon, role):
     _, secret = create_api_key(role=role)
     create_monitor(name="erp-api")
 
-    answer = anon.get("/reliability/", HTTP_AUTHORIZATION=f"Bearer {secret}")
+    answer = whole_answer(anon, HTTP_AUTHORIZATION=f"Bearer {secret}")
 
-    assert answer.status_code == 200
-    assert answer.json()["organization"]["monitors"] == 1
+    assert answer["organization"]["monitors"] == 1
+    assert [each["name"] for each in answer["monitors"]] == ["erp-api"]
 
 
 def test_another_organizations_team_is_unknown_and_its_monitors_never_appear(
@@ -119,22 +124,24 @@ def test_another_organizations_team_is_unknown_and_its_monitors_never_appear(
         )
         stored_day(1_000_000, datetime.now(UTC).date().replace(day=1), eligible_h=24)
 
-    refused = api.get("/reliability/", {"team": theirs.pk})
-    answer = api.get("/reliability/").json()
+    refused = [api.get(route, {"team": theirs.pk}) for route in ROUTES]
+    answer = whole_answer(api)
 
-    assert refused.status_code == 400
-    assert refused.json() == {"team": [UNKNOWN_TEAM]}
+    assert [(each.status_code, each.json()) for each in refused] == [
+        (400, {"team": [UNKNOWN_TEAM]})
+    ] * 3
     assert [each["name"] for each in answer["monitors"]] == ["acme-shop"]
     assert answer["monitors"][0]["targets"] == []
     assert answer["teams"] == []
     assert "99.123" not in str(answer) and "99.456" not in str(answer)
 
 
-def test_days_not_stored_yet_answer_503_with_retry_after(api, monkeypatch):
-    monkeypatch.setattr(reliability, "LIVE_DAYS", 0)
+@each_route
+def test_days_not_stored_yet_answer_503_with_retry_after(api, monkeypatch, route):
+    monkeypatch.setattr(report_sums, "LIVE_DAYS", 0)
     create_monitor(name="erp-api")
 
-    answer = api.get("/reliability/", {"days": "7"})
+    answer = api.get(route, {"days": "7"})
 
     assert answer.status_code == 503
     assert answer["Retry-After"] == "900"

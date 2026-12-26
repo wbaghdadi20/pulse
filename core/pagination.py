@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any
 
 from django.db.models import Model, QuerySet
@@ -14,6 +15,25 @@ class DefaultPagination(LimitOffsetPagination):
 
     default_limit = 20
     max_limit = 100
+
+
+class ReportPagination(DefaultPagination):
+    """For the reliability report's lists, whose items hold up to 90 stretches: at most
+    40, so that the largest page stays under 2,000,000 bytes (docs/adr/0065)."""
+
+    max_limit = 40
+
+    def paginate_read[T](
+        self, read: Callable[[int, int], tuple[int, list[T]]], request: Request
+    ) -> list[T]:
+        """The page of a list that is not a queryset: `read(limit, offset)` gives the
+        count of all of it and the page's rows."""
+        self.request = request
+        limit = self.get_limit(request)
+        assert limit is not None, "default_limit is always set"
+        self.limit, self.offset = limit, self.get_offset(request)
+        self.count, rows = read(self.limit, self.offset)
+        return rows
 
 
 class _KeysetPagination:

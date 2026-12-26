@@ -2,9 +2,11 @@
 daily rows and incidents whose every figure is computed by hand below: November
 2026 for five monitors in ERP, Web and no team, one of them moved, one deleted."""
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +20,14 @@ from hypothesis import strategies as st
 
 from core.db import database_clock
 from core.errors import InvalidInputError
-from monitors import daily, incident_rules, latency, reliability, retention, services
+from monitors import (
+    daily,
+    incident_rules,
+    latency,
+    report_sums,
+    retention,
+    services,
+)
 from monitors.errors import DaysNotStoredYet
 from monitors.models import (
     HOUR_MS,
@@ -33,6 +42,7 @@ from monitors.models import (
     PurgedMonitor,
 )
 from monitors.reliability import NOTES, PURGED_NOTE, percent_text
+from monitors.report_sums import Sums
 from monitors.targets import judge_monitor, judge_team
 from monitors.uptime import Time
 from teams.errors import UnknownTeam
@@ -46,6 +56,7 @@ from tests.monitors.test_daily_figures import (
     moved,
     restored_at,
 )
+from tests.monitors.whole_report import whole_report
 
 pytestmark = pytest.mark.django_db
 
@@ -223,7 +234,7 @@ def november() -> dict[str, Any]:
 
 
 def november_report(team: Any = None) -> dict[str, Any]:
-    return services.get_reliability(month="2026-11", team=team, now=NOW)
+    return whole_report(month="2026-11", team=team, now=NOW)
 
 
 def monitor_target(monitor: Monitor, since: date, target: str | None) -> None:
@@ -584,28 +595,29 @@ def test_the_organization_as_the_mean_of_its_monitors(november):
     assert answer["monitors_without_team"] == 1
 
 
-def test_the_notes_state_the_rules_then_each_low_coverage(november):
+def test_the_notes_state_the_rules_then_how_many_have_low_coverage(november):
     notes = november_report()["notes"]
 
     assert notes[: len(NOTES)] == NOTES
     assert notes[len(NOTES) :] == [
-        "Monitor erp-batch: coverage is below the 90% required for this period.",
-        "Monitor intranet: it had no time to observe.",
+        "Coverage is below what is required, or there was no time to observe, for "
+        "0 of the teams and 2 of the monitors (`low_coverage`).",
         "1 of the monitors were in no team for some or all of the period: they "
         "count in the organization's figures only.",
     ]
 
 
-def test_the_answer_is_shaped_as_documented(november, api, monkeypatch):
+@pytest.mark.parametrize("part", ["", "teams/", "monitors/"])
+def test_each_answer_is_shaped_as_documented(november, api, monkeypatch, part):
     monkeypatch.setattr(services, "timezone", SimpleNamespace(now=lambda: NOW))
     team_target(november["erp"], NOV_1, "99")
     monitor_target(november["monitors"]["erp-api"], NOV_1, "99")
 
-    answer = api.get("/reliability/?month=2026-11")
+    answer = api.get(f"/reliability/{part}?month=2026-11")
 
     assert answer.status_code == 200
     assert shape(answer.json()) == documented(
-        generate(), "get", "/t/{slug}/reliability/", "200"
+        generate(), "get", f"/t/{{slug}}/reliability/{part}", "200"
     )
 
 
@@ -638,7 +650,7 @@ def test_a_teams_report_holds_its_part_only(november):
 
 
 def test_the_part_in_no_team(november):
-    answer = services.get_reliability(month="2026-11", team="none", now=NOW)
+    answer = whole_report(month="2026-11", team="none", now=NOW)
 
     assert set(by_name(answer)) == {"intranet"}
     assert answer["teams"] == []
@@ -778,14 +790,14 @@ def test_a_month_read_from_stored_days_only_equals_it_computed_from_its_hours(
         monitor=monitor, checked_at__lt=august_3 + timedelta(hours=1)
     ).update(outcome="down", status_code=500, error_type="wrong_status")
     retention.roll_up(NOW)
-    monkeypatch.setattr(reliability, "LIVE_DAYS", 31)
-    computed = services.get_reliability(month="2026-08", now=NOW)
+    monkeypatch.setattr(report_sums, "LIVE_DAYS", 31)
+    computed = whole_report(month="2026-08", now=NOW)
 
     assert daily.roll_up_days(NOW) == 31
     Check.objects.all().delete()
     CheckHour.objects.all().delete()
 
-    assert services.get_reliability(month="2026-08", now=NOW) == computed
+    assert whole_report(month="2026-08", now=NOW) == computed
     (figures,) = computed["monitors"]
     assert (figures["judged_checks"], figures["down_checks"]) == (1440, 60)
     # 30 days, less the creation's grace and the last check's.
@@ -832,18 +844,18 @@ def test_coverage_below_the_setting_flags_the_monitor_its_team_and_the_organizat
     assert answer["monitors"][0]["low_coverage"] is True
     assert answer["teams"][0]["low_coverage"] is True
     assert answer["organization"]["low_coverage"] is True
-    for who in ("The organization", "Team ERP", "Monitor erp-api"):
-        assert (
-            f"{who}: coverage is below the 90% required for this period."
-            in answer["notes"]
-        )
+    assert answer["notes"][len(NOTES) :] == [
+        "The organization: coverage is below the 90% required for this period.",
+        "Coverage is below what is required, or there was no time to observe, for "
+        "1 of the teams and 1 of the monitors (`low_coverage`).",
+    ]
 
 
 def test_an_incident_still_open_counts_to_now():
     monitor = create_monitor()
     incident(monitor, "availability", NOW - timedelta(hours=3), None)
 
-    answer = services.get_reliability(days=7, now=NOW)
+    answer = whole_report(days=7, now=NOW)
 
     assert answer["organization"]["incidents"]["availability"] == kind(
         count=1, open=1, total_seconds=3 * 3600, longest_seconds=3 * 3600
@@ -851,7 +863,7 @@ def test_an_incident_still_open_counts_to_now():
 
 
 def test_an_organization_without_monitors_answers_nulls_and_zeros():
-    answer = services.get_reliability(days=30, now=NOW)
+    answer = whole_report(days=30, now=NOW)
 
     assert answer["organization"] == {
         "monitors": 0,
@@ -877,7 +889,7 @@ def test_an_organization_without_monitors_answers_nulls_and_zeros():
 
 @pytest.mark.parametrize("days", [7, 30, 90])
 def test_days_are_whole_utc_days_up_to_now(days):
-    answer = services.get_reliability(days=days, now=NOW)
+    answer = whole_report(days=days, now=NOW)
 
     assert answer["period"] == {
         "from": datetime(2026, 12, 10, tzinfo=UTC) - timedelta(days=days - 1),
@@ -888,7 +900,7 @@ def test_days_are_whole_utc_days_up_to_now(days):
 
 
 def test_the_current_month_runs_to_now():
-    assert services.get_reliability(month="2026-12", now=NOW)["period"] == {
+    assert whole_report(month="2026-12", now=NOW)["period"] == {
         "from": datetime(2026, 12, 1, tzinfo=UTC),
         "to": NOW,
         "days": None,
@@ -899,7 +911,7 @@ def test_the_current_month_runs_to_now():
 @pytest.mark.parametrize("month", ["2025-11", "2027-01", "11-2026", "2026-13", ""])
 def test_a_month_outside_the_last_twelve_is_refused(month):
     with pytest.raises(InvalidInputError) as refused:
-        services.get_reliability(month=month, now=NOW)
+        whole_report(month=month, now=NOW)
 
     assert (refused.value.field, refused.value.messages) == (
         "month",
@@ -911,12 +923,12 @@ def test_a_month_older_than_the_figures_kept_is_refused(settings):
     settings.PULSE_DAILY_ROLLUP_DAYS = 120
 
     with pytest.raises(InvalidInputError) as refused:
-        services.get_reliability(month="2026-08", now=NOW)
+        whole_report(month="2026-08", now=NOW)
 
     assert refused.value.messages == [
         "Figures are kept 120 days: give a month from 2026-09 to 2026-12."
     ]
-    assert services.get_reliability(month="2026-09", now=NOW)["period"]["month"]
+    assert whole_report(month="2026-09", now=NOW)["period"]["month"]
 
 
 # --- what it costs --------------------------------------------------------------------
@@ -939,13 +951,14 @@ def test_the_queries_do_not_grow_with_monitors_or_their_targets(how_many):
         team_target(erp, date(2026, 12, day), f"9{day % 10}")
     all_rolled_until(date(2026, 12, 8))
 
-    with CaptureQueriesContext(connection) as queries:
-        services.get_reliability(days=7, team=erp.pk, now=NOW)
+    def queries(read: Callable[..., Any]) -> int:
+        with CaptureQueriesContext(connection) as made:
+            read(days=7, team=erp.pk, now=NOW)
+        return len(made)
 
-    # the team, the monitors' and the teams' targets, the newest stored day, stored
-    # sums, stored counts, the oldest monitor, whether an hour waits for its estimate,
-    # computed days, incidents, monitors, purged monitors, teams
-    assert len(queries) == 13
+    assert queries(services.get_reliability) == 12
+    assert queries(partial(services.reliability_of_teams, 40, 0)) == 16
+    assert queries(partial(services.reliability_of_monitors, 40, 0)) == 17
 
 
 # --- a monitor's team, and incidents, at the edges of a move ---------------------------
@@ -977,8 +990,8 @@ def test_an_incident_opened_in_a_team_the_monitor_left_still_counts_for_it():
     still_open = kind(count=1, open=1, total_seconds=7 * 86400 - 12 * 3600,
                       longest_seconds=7 * 86400 - 12 * 3600)  # fmt: skip
 
-    whole = services.get_reliability(days=7, now=NOW)
-    erps = services.get_reliability(days=7, team=erp.pk, now=NOW)
+    whole = whole_report(days=7, now=NOW)
+    erps = whole_report(days=7, team=erp.pk, now=NOW)
 
     (left,) = [each for each in whole["teams"] if each["id"] == erp.pk]
     assert (left["monitors"], left["availability_ratio"]) == (0, None)
@@ -1005,7 +1018,7 @@ def test_an_incident_is_opened_on_the_database_clock_whatever_the_workers(
 
     moved_at = MonitorTeamPeriod.objects.get(monitor_id=monitor.pk, team_id=web.pk)
     assert opened.opened_at >= moved_at.since
-    answer = services.get_reliability(days=7, team=web.pk, now=database_clock())
+    answer = whole_report(days=7, team=web.pk, now=database_clock())
     assert answer["organization"]["incidents"]["availability"]["count"] == 1
 
 
@@ -1047,7 +1060,8 @@ def test_the_report_reads_as_little_however_often_a_monitor_changed_teams(moves)
         incident(monitor, "latency", opened, opened + timedelta(days=1))
 
     with CaptureQueriesContext(connection) as queries:
-        answer = services.get_reliability(days=7, now=NOW)
+        answer = whole_report(days=7, now=NOW)
+        whole_report(days=7, team=erp.pk, now=NOW)
 
     assert answer["monitors"][0]["team"] == web.pk
     touched = 0
@@ -1057,7 +1071,7 @@ def test_the_report_reads_as_little_however_often_a_monitor_changed_teams(moves)
                 cursor.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) {query['sql']}")
                 (([plan],),) = cursor.fetchall()
             touched += team_periods_read(plan["Plan"])
-    assert 0 < touched < 1_000
+    assert 0 < touched < 8_000
 
 
 def team_periods_read(node: dict[str, Any]) -> int:
@@ -1099,24 +1113,27 @@ def test_the_last_team_and_an_incidents_team_whatever_the_moves(
             monitor_id=monitor.pk, team_id=team, since=since, until=until
         )
     gone = None if deleted is None else start + timedelta(hours=deleted)
+    if gone:
+        deleted_at(monitor, gone)
     opened_at = start + timedelta(hours=opened)
     incident(monitor, "latency", opened_at, None)
+    CheckDay.objects.all().delete()
+    for team in had:
+        stored_day(monitor.pk, start.date(), team_id=team, eligible_h=1)
 
-    last = reliability._last_teams(
-        {monitor.pk: had}, {monitor.pk: {"deleted_at": gone}}, end
-    )
+    day = start.date(), start.date(), start
+    _, (listed,) = Sums(*day, end, None, NOW).monitors(limit=1, offset=0)
 
     before = min(end, gone or end)
     found = [team for team, since in reversed(periods) if since < before]
     in_rows = [team for team in found if team in had]
     fallback = min(had, key=lambda team: (team is None, team))
-    assert last == {monitor.pk: in_rows[0] if in_rows else fallback}
-    month = reliability.Period(
-        start, NOW, start.date(), NOW.date(), days=None, month=None
-    )
-    (span,) = reliability._incidents(month, None)
+    assert listed["team"] == (in_rows[0] if in_rows else fallback)
+    sums = Sums(*day, NOW, None, NOW)
     then = [team for team, since in periods if since <= opened_at]
-    assert span.team_id == (then[-1] if then else periods[0][0])
+    assert list(sums.incidents("team_id", sums.of)) == [
+        then[-1] if then else periods[0][0]
+    ]
 
 
 # --- days not stored yet ----------------------------------------------------------------
@@ -1135,7 +1152,7 @@ def test_days_nobody_was_monitored_in_are_not_waited_for():
     all_rolled_until((NOW - timedelta(days=40)).date())
     restored_at(monitor, NOW - timedelta(hours=2))
 
-    report = services.get_reliability(days=7, now=NOW)
+    report = whole_report(days=7, now=NOW)
 
     assert report["organization"]["monitors"] == 1
 
@@ -1151,24 +1168,24 @@ def test_up_to_three_days_not_stored_yet_are_computed_more_are_a_503(
 
     if refused:
         with pytest.raises(DaysNotStoredYet) as raised:
-            services.get_reliability(days=7, now=NOW)
+            whole_report(days=7, now=NOW)
         assert raised.value.retry_after == 900
     else:
-        answer = services.get_reliability(days=7, now=NOW)
+        answer = whole_report(days=7, now=NOW)
         assert answer["monitors"][0]["name"] == "erp-api"
 
 
 def test_a_month_fully_stored_answers_while_later_days_are_not():
     lagging(date(2026, 12, 6))
 
-    assert services.get_reliability(month="2026-11", now=NOW)["period"]["month"]
+    assert whole_report(month="2026-11", now=NOW)["period"]["month"]
 
 
 def test_days_before_the_first_monitor_cost_nothing_and_are_never_refused():
     """A new organization has no day stored yet: only its monitors' days count."""
     alive_from(create_monitor(name="erp-api"), NOW - timedelta(hours=30))
 
-    answer = services.get_reliability(days=90, now=NOW)
+    answer = whole_report(days=90, now=NOW)
 
     assert answer["monitors"][0]["name"] == "erp-api"
 

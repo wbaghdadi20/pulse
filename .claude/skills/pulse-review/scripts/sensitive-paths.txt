@@ -84,6 +84,7 @@ monitors/estimates.py
 monitors/folding.py
 monitors/intervals.py
 monitors/reliability.py
+monitors/report_sums.py
 monitors/timeline.py
 
 # Schema changes, in every organization

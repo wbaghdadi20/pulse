@@ -346,9 +346,11 @@ RETRY_AFTER = OpenApiParameter(
 )
 
 
-def limit_parameter(rows: str) -> OpenApiParameter:
-    """`limit` of a DefaultPagination list of `rows` ("Monitors")."""
-    default, most = DefaultPagination.default_limit, DefaultPagination.max_limit
+def limit_parameter(
+    rows: str, pages: type[DefaultPagination] = DefaultPagination
+) -> OpenApiParameter:
+    """`limit` of a list of `rows` ("Monitors") in `pages`."""
+    default, most = pages.default_limit, pages.max_limit
     return OpenApiParameter(
         "limit",
         int,

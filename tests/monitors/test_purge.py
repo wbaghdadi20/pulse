@@ -16,7 +16,7 @@ from django.test.utils import CaptureQueriesContext
 
 from audit.models import AuditEvent
 from core.db import database_clock
-from monitors import daily, purge, rollup, services
+from monitors import daily, purge, rollup
 from monitors.alerting import group_key_for_monitor
 from monitors.models import (
     Alert,
@@ -43,6 +43,7 @@ from orgs.purge import run as purge_run
 from tests.conftest import create_destination, create_monitor, create_team
 from tests.monitors.test_daily_figures import alive_from
 from tests.monitors.test_reliability import all_rolled_until, day_row
+from tests.monitors.whole_report import whole_report
 
 pytestmark = pytest.mark.django_db
 
@@ -486,11 +487,11 @@ def test_the_report_gives_the_same_figures_after_the_purge(acme):
         {"month": month},
         {"days": 30, "team": team.pk},
     ]
-    before = [services.get_reliability(**each, now=now) for each in asked]
+    before = [whole_report(**each, now=now) for each in asked]
 
     assert isinstance(purge.purge(monitor.pk), Purged)
 
-    after = [services.get_reliability(**each, now=now) for each in asked]
+    after = [whole_report(**each, now=now) for each in asked]
     for was, now_is in zip(before, after, strict=True):
         assert was["organization"]["incidents"] == now_is["organization"]["incidents"]
         assert {**was["organization"], "worst_monitor": None} == {

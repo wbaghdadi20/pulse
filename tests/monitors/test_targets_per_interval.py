@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from monitors import daily, purge, retention, services
+from monitors import daily, purge, retention
 from monitors.models import CheckDay, Monitor
 from teams.models import Team, TeamTargetVersion
 from tests.conftest import create_monitor, create_team
@@ -26,6 +26,7 @@ from tests.monitors.test_reliability import (
     team_target,
 )
 from tests.monitors.test_timeline import every
+from tests.monitors.whole_report import whole_report
 
 pytestmark = pytest.mark.django_db
 
@@ -132,7 +133,7 @@ def test_february_of_a_leap_year_has_its_29th():
         day_row(shop, date(2028, 2, day), checks=10, failures=int(day == 29))
     stored_day(999_999, date(2028, 3, 9))
 
-    answer = services.get_reliability(month="2028-02", now=now)
+    answer = whole_report(month="2028-02", now=now)
 
     (shown,) = answer["monitors"]
     assert verdicts(shown) == [(1, 28, "99.000", True), (29, 29, "95.000", False)]
@@ -148,7 +149,7 @@ def test_days_not_stored_yet_are_judged_by_the_target_of_their_day():
     monitor_target(shop, november(11), "99")
     monitor_target(shop, november(12), "95")
 
-    live = services.get_reliability(days=7, now=now)
+    live = whole_report(days=7, now=now)
     retention.roll_up(now)
     daily.roll_up_days(now)
 
@@ -156,7 +157,7 @@ def test_days_not_stored_yet_are_judged_by_the_target_of_their_day():
         (11, 11, "99.000", True),
         (12, 13, "95.000", False),
     ]
-    assert services.get_reliability(days=7, now=now) == live
+    assert whole_report(days=7, now=now) == live
 
 
 def test_availability_exactly_at_the_target_meets_it():
@@ -272,6 +273,7 @@ def test_a_member_observed_too_little_leaves_the_team_without_a_verdict(erp):
         "coverage_required_percent": 90.0,
         "low_coverage": False,
         "low_coverage_monitors": [sparse.pk],
+        "low_coverage_monitor_count": 1,
     }
 
 

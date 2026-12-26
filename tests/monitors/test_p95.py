@@ -184,7 +184,7 @@ def test_one_timeout_in_20_checks_is_the_p95_of_no_endpoint(now):
 
     path = f"/monitors/{monitor.pk}/uptime/"
     (on_the_status_page,) = get(client, "/status")["monitors"]
-    (in_the_report,) = get(client, "/reliability/", days=WEEK)["monitors"]
+    (in_the_report,) = get(client, "/reliability/monitors/", days=WEEK)["results"]
 
     assert get(client, path, days=WEEK)["p95_latency_ms"] == 100
     for figures in (

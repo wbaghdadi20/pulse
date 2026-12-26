@@ -31,6 +31,7 @@ from .models import (
     StatusClass,
 )
 from .reliability import WINDOWS_DAYS as RELIABILITY_DAYS
+from .report_sums import LOW_NAMED
 from .services import NO_CONTACT, NO_TEAM
 from .state import State, Status, state_of
 from .thresholds import ThresholdSource
@@ -893,9 +894,12 @@ class ReliabilityTeamTargetSerializer(ReliabilityTargetSerializer):
     low_coverage_monitors = serializers.ListField(
         child=serializers.IntegerField(),
         help_text="Ids of the monitors observed less than their days required, one "
-        "with no result at all included. The team has no verdict while there is one, "
-        "whatever its own `low_coverage`. A monitor in maintenance all the time is "
-        "not one.",
+        f"with no result at all included: the first {LOW_NAMED} by id. The team has no "
+        "verdict while there is one, whatever its own `low_coverage`. A monitor in "
+        "maintenance all the time is not one.",
+    )
+    low_coverage_monitor_count = serializers.IntegerField(
+        help_text="How many there are in all."
     )
 
 
@@ -1029,7 +1033,9 @@ class ReliabilityMonitorSerializer(serializers.Serializer[Any]):
         many=True,
         help_text="One for each stretch of days with one target of its own, never its "
         "team's, oldest first, those of a purged monitor included. Days without a "
-        "target are not listed.",
+        "target are not listed. With `team`, each is judged only on the monitor's days "
+        "in that team, though `from` and `to` show the whole stretch: the verdict can "
+        "differ from the one without `team`.",
     )
 
 
@@ -1053,17 +1059,31 @@ class ReliabilitySerializer(serializers.Serializer[Any]):
     period = ReliabilityPeriodSerializer()
     notes = serializers.ListField(
         child=serializers.CharField(),
-        help_text="The rules the figures follow, then each low coverage, in sentences.",
+        help_text="The rules the figures follow, then how many teams and monitors have "
+        "low coverage, in sentences.",
     )
     organization = ReliabilityAggregateSerializer()
-    teams = ReliabilityTeamSerializer(
-        many=True,
-        help_text="Each team any monitor was in during the period, by name then id.",
-    )
     monitors_without_team = serializers.IntegerField(
         help_text="Monitors in no team for some or all of the period."
     )
-    monitors = ReliabilityMonitorSerializer(many=True, help_text="By name, then id.")
+
+
+class ReliabilityTeamPageSerializer(serializers.Serializer[Any]):
+    """A page of the report's teams."""
+
+    count = serializers.IntegerField(help_text="How many there are in all.")
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = ReliabilityTeamSerializer(many=True)
+
+
+class ReliabilityMonitorPageSerializer(serializers.Serializer[Any]):
+    """A page of the report's monitors."""
+
+    count = serializers.IntegerField(help_text="How many there are in all.")
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = ReliabilityMonitorSerializer(many=True)
 
 
 # breakdown.read(). The keys of `outcomes`, `status_classes` and `errors` are fixed,

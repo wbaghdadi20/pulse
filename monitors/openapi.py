@@ -11,10 +11,11 @@ from drf_spectacular.utils import (
 )
 
 from core import openapi
+from core.pagination import ReportPagination
 from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .breakdown import STATUS_CLASSES
-from .errors import DaysNotStoredYet
+from .errors import DaysNotStoredYet, ReportTooSlow
 from .models import Check
 from .reliability import DEFAULT_DAYS, MONTHS_BACK, NOTES, WINDOWS_DAYS
 from .serializers import (
@@ -34,7 +35,9 @@ from .serializers import (
     MonitorPageSerializer,
     MonitorSerializer,
     MonitorTeamSerializer,
+    ReliabilityMonitorPageSerializer,
     ReliabilitySerializer,
+    ReliabilityTeamPageSerializer,
     StatusPageSerializer,
     UptimeSerializer,
 )
@@ -1268,84 +1271,198 @@ ERP_FIGURES = {
     "incidents": {"availability": ONE_OUTAGE, "latency": NO_INCIDENTS},
 }
 
+ERP_TEAM = {
+    "id": 3,
+    "name": "ERP",
+    **ERP_FIGURES,
+    "targets": [
+        {
+            "from": "2026-11-01",
+            "to": "2026-11-30",
+            "availability_target": "98.500",
+            "met": True,
+            "reason": None,
+            "budget_used_percent": 92.86,
+            "budget_percent_left": 7.14,
+            "availability_ratio": 0.9860724233983287,
+            "availability_percent": "98.60",
+            "coverage_percent": 99.86,
+            "coverage_required_percent": 90.0,
+            "low_coverage": False,
+            "low_coverage_monitors": [],
+            "low_coverage_monitor_count": 0,
+        }
+    ],
+}
+
+ERP_API = {
+    "id": 5,
+    "name": "erp-api",
+    "team": 3,
+    "deleted_at": None,
+    "availability_ratio": 0.9721448467966574,
+    "availability_percent": "97.21",
+    "judged_checks": 8616,
+    "down_checks": 240,
+    "invalid_checks": 0,
+    "slow_percent": 0.71,
+    "maintenance_percent": 0.27,
+    "coverage_percent": 100.0,
+    "coverage_required_percent": 90.0,
+    "low_coverage": False,
+    "observed_minutes": 43080.0,
+    "down_minutes": 1200.0,
+    "unobserved_minutes": 0.0,
+    "checks": 8640,
+    "checks_due": 8640,
+    "completion_percent": 100.0,
+    "p95_latency_ms": 212,
+    "top_errors": [
+        {"error_type": "timeout", "checks": 200},
+        {"error_type": "connection", "checks": 40},
+    ],
+    "incidents": {
+        "availability": ONE_OUTAGE,
+        "latency": NO_INCIDENTS,
+    },
+    "targets": [
+        {
+            "from": "2026-11-01",
+            "to": "2026-11-30",
+            "availability_target": "99.500",
+            "met": False,
+            "reason": None,
+            "budget_used_percent": 557.11,
+            "budget_percent_left": -457.11,
+            "budget_minutes": 215.4,
+            "down_minutes": 1200.0,
+            "unobserved_minutes": 0.0,
+            "availability_ratio": 0.9721448467966574,
+            "availability_percent": "97.21",
+            "coverage_percent": 100.0,
+            "coverage_required_percent": 90.0,
+            "low_coverage": False,
+        }
+    ],
+}
+
+ERP_BATCH = {
+    "id": 6,
+    "name": "erp-batch",
+    "team": 3,
+    "deleted_at": None,
+    "availability_ratio": 1.0,
+    "availability_percent": "100.00",
+    "judged_checks": 8616,
+    "down_checks": 0,
+    "invalid_checks": 0,
+    "slow_percent": 0.0,
+    "maintenance_percent": 0.0,
+    "coverage_percent": 99.72,
+    "coverage_required_percent": 90.0,
+    "low_coverage": False,
+    "observed_minutes": 43080.16,
+    "down_minutes": 0.0,
+    "unobserved_minutes": 119.84,
+    "checks": 8616,
+    "checks_due": 8640,
+    "completion_percent": 99.72,
+    "p95_latency_ms": 95,
+    "top_errors": [],
+    "incidents": {
+        "availability": NO_INCIDENTS,
+        "latency": NO_INCIDENTS,
+    },
+    "targets": [],
+}
+
+RELIABILITY_PARAMETERS = [
+    *TENANT_PARAMETERS,
+    OpenApiParameter(
+        "days",
+        int,
+        enum=WINDOWS_DAYS,
+        description=f"The last 7, 30 or 90 UTC days, today included; "
+        f"{DEFAULT_DAYS} when neither this nor `month` is given.",
+    ),
+    OpenApiParameter(
+        "month",
+        {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$"},
+        description=f"A UTC month, YYYY-MM: the current one (to now) or one of "
+        f"the {MONTHS_BACK} before it, as far back as daily figures are kept "
+        "(PULSE_DAILY_ROLLUP_DAYS). Not with `days`.",
+        examples=[OpenApiExample("November 2026", value="2026-11")],
+    ),
+    OpenApiParameter(
+        "team",
+        {"type": "string", "pattern": TEAM_FILTER},
+        description=(
+            "A team's id: that team's part only, its monitors' time in it. "
+            "`none`: the part in no team."
+        ),
+        examples=[
+            OpenApiExample("a team", value="3"),
+            OpenApiExample("in no team", value=NO_TEAM),
+        ],
+    ),
+]
+
+RELIABILITY_ERRORS = {
+    400: openapi.field_errors(
+        "`days` is not 7, 30 or 90; `month` is not a month that may be asked "
+        "for, or comes with `days`; `team` is neither a team's id nor `none`, or "
+        "no team of this organization has that id.",
+        other_days=OTHER_DAYS,
+        bad_month={"month": ["Give a month from 2025-12 to 2026-12, as YYYY-MM."]},
+        month_not_kept={
+            "month": [
+                "Figures are kept 120 days: give a month from 2026-09 to 2026-12."
+            ]
+        },
+        days_and_month={"month": [DAYS_OR_MONTH]},
+        bad_team={"team": [NOT_A_TEAM_FILTER]},
+        unknown_team={"team": [UNKNOWN_TEAM]},
+    ),
+    503: openapi.error(
+        "More than three days of the period are not stored yet (after the "
+        "upgrade, or after the hourly job stopped), or the report took too long to "
+        "compute. Try again after "
+        "`Retry-After` seconds.",
+        not_stored=DaysNotStoredYet().args[0],
+        too_slow=ReportTooSlow().args[0],
+    ),
+    **TENANT_ERRORS,
+}
+
+PERIOD_TEXT = (
+    f"over the last 7, 30 or 90 UTC days (`days`, {DEFAULT_DAYS} unless given; today "
+    "counts up to now) or a UTC calendar month (`month`, the current one or one of the "
+    f"{MONTHS_BACK} before it). Any member and any API key reads it."
+)
+TARGETS_TEXT = (
+    "`targets` has an item for each stretch of days with one availability target: "
+    "whether it was met on those days, and how much of its error budget, the share of "
+    "observed time the target allows down, was used. A target applies from the UTC day "
+    "after it was set, so changing one changes no past verdict."
+)
+RELIABILITY_PAGES = "Pages with `limit` and `offset`; follow `next` until it is null."
+
 reliability_report = extend_schema(
     operation_id="reliability_report",
     summary="The reliability report",
     description=(
-        "Availability, slowness, maintenance, coverage and incidents for each "
-        "monitor, each team and the organization, over the last 7, 30 or 90 UTC "
-        f"days (`days`, {DEFAULT_DAYS} unless given; today counts up to now) or a "
-        f"UTC calendar month (`month`, the current one or one of the {MONTHS_BACK} "
-        "before it). Any member and any API key reads it. Availability is a share of "
-        "time; a team's and the organization's is the mean of their monitors'. "
-        "Unobserved time is never counted as up, maintenance is left out and "
-        "shown, and a monitor's past stays with the team it was in then. `notes` "
-        "says each rule in a sentence, and names each low coverage.\n\n"
-        "`targets` of a team or a monitor has an item for each stretch of days with "
-        "one availability target: whether it was met on those days, and how much of "
-        "its error budget, the share of observed time the target allows down, was "
-        "used. A target applies from the UTC day after it was set, so changing one "
-        "changes no past verdict. No verdict when too little was observed, of a "
-        "team's any monitor, or when some of the time is estimated (`reason`). A "
-        "monitor is judged by its own target only, never its team's. Information, "
-        "not a contractual SLA."
+        "Availability, slowness, maintenance, coverage and incidents of the "
+        f"organization, {PERIOD_TEXT} Its teams and its monitors have their own "
+        "routes, in pages: `reliability/teams/` and `reliability/monitors/`, with the "
+        "same query.\n\n"
+        "Availability is a share of time; a team's and the organization's is the mean "
+        "of their monitors'. Unobserved time is never counted as up, maintenance is "
+        "left out and shown, and a monitor's past stays with the team it was in then. "
+        "`notes` says each rule in a sentence, for all three routes."
     ),
     tags=["monitors"],
-    parameters=[
-        *TENANT_PARAMETERS,
-        OpenApiParameter(
-            "days",
-            int,
-            enum=WINDOWS_DAYS,
-            description=f"The last 7, 30 or 90 UTC days, today included; "
-            f"{DEFAULT_DAYS} when neither this nor `month` is given.",
-        ),
-        OpenApiParameter(
-            "month",
-            {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$"},
-            description=f"A UTC month, YYYY-MM: the current one (to now) or one of "
-            f"the {MONTHS_BACK} before it, as far back as daily figures are kept "
-            "(PULSE_DAILY_ROLLUP_DAYS). Not with `days`.",
-            examples=[OpenApiExample("November 2026", value="2026-11")],
-        ),
-        OpenApiParameter(
-            "team",
-            {"type": "string", "pattern": TEAM_FILTER},
-            description=(
-                "A team's id: that team's part only, its monitors' time in it. "
-                "`none`: the part in no team."
-            ),
-            examples=[
-                OpenApiExample("a team", value="3"),
-                OpenApiExample("in no team", value=NO_TEAM),
-            ],
-        ),
-    ],
-    responses={
-        200: ReliabilitySerializer,
-        400: openapi.field_errors(
-            "`days` is not 7, 30 or 90; `month` is not a month that may be asked "
-            "for, or comes with `days`; `team` is neither a team's id nor `none`, or "
-            "no team of this organization has that id.",
-            other_days=OTHER_DAYS,
-            bad_month={"month": ["Give a month from 2025-12 to 2026-12, as YYYY-MM."]},
-            month_not_kept={
-                "month": [
-                    "Figures are kept 120 days: give a month from 2026-09 to 2026-12."
-                ]
-            },
-            days_and_month={"month": [DAYS_OR_MONTH]},
-            bad_team={"team": [NOT_A_TEAM_FILTER]},
-            unknown_team={"team": [UNKNOWN_TEAM]},
-        ),
-        503: openapi.error(
-            "More than three days of the period are not stored yet (after the "
-            "upgrade, or after the hourly job stopped). Try again after "
-            "`Retry-After` seconds.",
-            not_stored=DaysNotStoredYet().args[0],
-        ),
-        **TENANT_ERRORS,
-    },
+    parameters=RELIABILITY_PARAMETERS,
+    responses={200: ReliabilitySerializer, **RELIABILITY_ERRORS},
     examples=[
         OpenApiExample(
             "ERP in November",
@@ -1360,112 +1477,68 @@ reliability_report = extend_schema(
                 },
                 "notes": NOTES,
                 "organization": ERP_FIGURES,
-                "teams": [
-                    {
-                        "id": 3,
-                        "name": "ERP",
-                        **ERP_FIGURES,
-                        "targets": [
-                            {
-                                "from": "2026-11-01",
-                                "to": "2026-11-30",
-                                "availability_target": "98.500",
-                                "met": True,
-                                "reason": None,
-                                "budget_used_percent": 92.86,
-                                "budget_percent_left": 7.14,
-                                "availability_ratio": 0.9860724233983287,
-                                "availability_percent": "98.60",
-                                "coverage_percent": 99.86,
-                                "coverage_required_percent": 90.0,
-                                "low_coverage": False,
-                                "low_coverage_monitors": [],
-                            }
-                        ],
-                    }
-                ],
                 "monitors_without_team": 0,
-                "monitors": [
-                    {
-                        "id": 5,
-                        "name": "erp-api",
-                        "team": 3,
-                        "deleted_at": None,
-                        "availability_ratio": 0.9721448467966574,
-                        "availability_percent": "97.21",
-                        "judged_checks": 8616,
-                        "down_checks": 240,
-                        "invalid_checks": 0,
-                        "slow_percent": 0.71,
-                        "maintenance_percent": 0.27,
-                        "coverage_percent": 100.0,
-                        "coverage_required_percent": 90.0,
-                        "low_coverage": False,
-                        "observed_minutes": 43080.0,
-                        "down_minutes": 1200.0,
-                        "unobserved_minutes": 0.0,
-                        "checks": 8640,
-                        "checks_due": 8640,
-                        "completion_percent": 100.0,
-                        "p95_latency_ms": 212,
-                        "top_errors": [
-                            {"error_type": "timeout", "checks": 200},
-                            {"error_type": "connection", "checks": 40},
-                        ],
-                        "incidents": {
-                            "availability": ONE_OUTAGE,
-                            "latency": NO_INCIDENTS,
-                        },
-                        "targets": [
-                            {
-                                "from": "2026-11-01",
-                                "to": "2026-11-30",
-                                "availability_target": "99.500",
-                                "met": False,
-                                "reason": None,
-                                "budget_used_percent": 557.11,
-                                "budget_percent_left": -457.11,
-                                "budget_minutes": 215.4,
-                                "down_minutes": 1200.0,
-                                "unobserved_minutes": 0.0,
-                                "availability_ratio": 0.9721448467966574,
-                                "availability_percent": "97.21",
-                                "coverage_percent": 100.0,
-                                "coverage_required_percent": 90.0,
-                                "low_coverage": False,
-                            }
-                        ],
-                    },
-                    {
-                        "id": 6,
-                        "name": "erp-batch",
-                        "team": 3,
-                        "deleted_at": None,
-                        "availability_ratio": 1.0,
-                        "availability_percent": "100.00",
-                        "judged_checks": 8616,
-                        "down_checks": 0,
-                        "invalid_checks": 0,
-                        "slow_percent": 0.0,
-                        "maintenance_percent": 0.0,
-                        "coverage_percent": 99.72,
-                        "coverage_required_percent": 90.0,
-                        "low_coverage": False,
-                        "observed_minutes": 43080.16,
-                        "down_minutes": 0.0,
-                        "unobserved_minutes": 119.84,
-                        "checks": 8616,
-                        "checks_due": 8640,
-                        "completion_percent": 99.72,
-                        "p95_latency_ms": 95,
-                        "top_errors": [],
-                        "incidents": {
-                            "availability": NO_INCIDENTS,
-                            "latency": NO_INCIDENTS,
-                        },
-                        "targets": [],
-                    },
-                ],
+            },
+        )
+    ],
+)
+
+reliability_teams = extend_schema(
+    operation_id="reliability_teams_list",
+    summary="The reliability report's teams",
+    description=(
+        "Each team any monitor was in, or had an incident opened in, by name then id, "
+        f"one deleted since last: its figures over all its monitors, {PERIOD_TEXT} "
+        f"{RELIABILITY_PAGES}\n\n"
+        f"{TARGETS_TEXT} No verdict when too little of any one of its monitors was "
+        "observed, or when some of the time is estimated (`reason`). Information, not "
+        "a contractual SLA."
+    ),
+    tags=["monitors"],
+    parameters=[
+        *RELIABILITY_PARAMETERS,
+        openapi.limit_parameter("Teams", ReportPagination),
+        openapi.offset_parameter("by name, then id"),
+    ],
+    responses={200: ReliabilityTeamPageSerializer, **RELIABILITY_ERRORS},
+    examples=[
+        OpenApiExample(
+            "ERP in November",
+            response_only=True,
+            status_codes=[200],
+            value={"count": 1, "next": None, "previous": None, "results": [ERP_TEAM]},
+        )
+    ],
+)
+
+reliability_monitors = extend_schema(
+    operation_id="reliability_monitors_list",
+    summary="The reliability report's monitors",
+    description=(
+        "Each monitor with time in the period, by name then id, a purged one (no name) "
+        f"last: its figures {PERIOD_TEXT} {RELIABILITY_PAGES}\n\n"
+        f"{TARGETS_TEXT} A monitor is judged by its own target only, never its team's; "
+        "no verdict when too little was observed, or when some of the time is "
+        "estimated (`reason`). With `team`, only its days in that team are counted and "
+        "judged. Information, not a contractual SLA."
+    ),
+    tags=["monitors"],
+    parameters=[
+        *RELIABILITY_PARAMETERS,
+        openapi.limit_parameter("Monitors", ReportPagination),
+        openapi.offset_parameter("by name, then id"),
+    ],
+    responses={200: ReliabilityMonitorPageSerializer, **RELIABILITY_ERRORS},
+    examples=[
+        OpenApiExample(
+            "ERP in November",
+            response_only=True,
+            status_codes=[200],
+            value={
+                "count": 2,
+                "next": None,
+                "previous": None,
+                "results": [ERP_API, ERP_BATCH],
             },
         )
     ],

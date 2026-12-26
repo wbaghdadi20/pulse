@@ -240,12 +240,16 @@ def start_of(day: date) -> datetime:
     return datetime.combine(day, time(), tzinfo=UTC)
 
 
-def statement(first: date, last: date, now: datetime) -> tuple[str, dict[str, Any]]:
+def statement(
+    first: date, last: date, now: datetime, ids: list[int] | None = None
+) -> tuple[str, dict[str, Any]]:
     """DAILY over the days from `first` to `last`, of every monitor alive in them,
-    deleted ones included; up to `now`."""
+    deleted ones included, or of those of `ids`; up to `now`."""
     start, end = start_of(first), start_of(last) + DAY
     alive = Monitor.all_objects.filter(
-        Q(deleted_at__isnull=True) | Q(deleted_at__gte=start), created_at__lt=end
+        Q() if ids is None else Q(pk__in=ids),
+        Q(deleted_at__isnull=True) | Q(deleted_at__gte=start),
+        created_at__lt=end,
     )
     by_hour, params = uptime.time_statement(alive, start, min(end, now), "hour")
     line = settings.PULSE_LOW_COVERAGE_PERCENT

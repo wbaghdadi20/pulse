@@ -9,7 +9,7 @@ hands them the caller (orgs.permissions.current_actor).
 
 import secrets
 from collections.abc import Callable
-from functools import wraps
+from functools import partial, wraps
 from typing import Any
 
 from django.http import Http404, HttpRequest, HttpResponse
@@ -21,7 +21,12 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.pagination import AfterIdPagination, BeforeIdPagination, DefaultPagination
+from core.pagination import (
+    AfterIdPagination,
+    BeforeIdPagination,
+    DefaultPagination,
+    ReportPagination,
+)
 from core.views import PublicAPIView, get_only
 from orgs.permissions import current_actor
 
@@ -223,15 +228,47 @@ class MonitorBreakdownView(APIView):
         )
 
 
+def _reliability_query(request: Request) -> dict[str, Any]:
+    # From a QueryDict, DRF reads an empty value as none.
+    query = ReliabilityQuerySerializer(data=request.query_params.dict())
+    query.is_valid(raise_exception=True)
+    asked: dict[str, Any] = query.validated_data
+    return asked
+
+
 class ReliabilityView(APIView):
     """/reliability/?days=7|30|90 or ?month=YYYY-MM, and ?team=<id>|none"""
 
     @openapi.reliability_report
     def get(self, request: Request) -> Response:
-        # From a QueryDict, DRF reads an empty value as none.
-        query = ReliabilityQuerySerializer(data=request.query_params.dict())
-        query.is_valid(raise_exception=True)
-        return Response(services.get_reliability(**query.validated_data))
+        return Response(services.get_reliability(**_reliability_query(request)))
+
+
+class ReliabilityTeamListView(APIView):
+    """/reliability/teams/ : the report's teams, with the same query and in pages."""
+
+    @openapi.reliability_teams
+    def get(self, request: Request) -> Response:
+        asked = _reliability_query(request)
+        paginator = ReportPagination()
+        page = paginator.paginate_read(
+            partial(services.reliability_of_teams, **asked), request
+        )
+        return paginator.get_paginated_response(page)
+
+
+class ReliabilityMonitorListView(APIView):
+    """/reliability/monitors/ : the report's monitors, with the same query and in
+    pages."""
+
+    @openapi.reliability_monitors
+    def get(self, request: Request) -> Response:
+        asked = _reliability_query(request)
+        paginator = ReportPagination()
+        page = paginator.paginate_read(
+            partial(services.reliability_of_monitors, **asked), request
+        )
+        return paginator.get_paginated_response(page)
 
 
 class MonitorIncidentListView(APIView):

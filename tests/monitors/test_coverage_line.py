@@ -9,7 +9,7 @@ import pytest
 from django.db import IntegrityError, transaction
 
 from core.db import violated_constraint
-from monitors import daily, retention, services
+from monitors import daily, retention
 from monitors.models import CheckDay, Monitor
 from tests.conftest import create_monitor, create_team
 from tests.monitors.test_daily_figures import alive_from
@@ -23,6 +23,7 @@ from tests.monitors.test_reliability import (
     november_report,
 )
 from tests.monitors.test_timeline import every
+from tests.monitors.whole_report import whole_report
 
 pytestmark = pytest.mark.django_db
 
@@ -85,7 +86,7 @@ def test_a_month_observed_less_than_its_days_required_has_no_verdict(monitor, se
     (target,) = shown["targets"]
     assert (target["met"], target["reason"]) == (None, "insufficient_coverage")
     assert (
-        "Monitor shop: coverage is below the 85% required for this period."
+        "The organization: coverage is below the 85% required for this period."
         in answer["notes"]
     )
 
@@ -132,7 +133,7 @@ def test_without_time_to_observe_nothing_is_required_and_the_note_says_why(monit
     answer = november_report()
 
     assert required(answer["monitors"][0]) == (None, True)
-    assert "Monitor shop: it had no time to observe." in answer["notes"]
+    assert "The organization: it had no time to observe." in answer["notes"]
 
 
 # --- where a day's line comes from ------------------------------------------------------
@@ -178,14 +179,14 @@ def test_a_day_not_stored_yet_takes_the_setting_of_now(checked, settings):
     settings.PULSE_LOW_COVERAGE_PERCENT = 95
     first, last = date(2026, 11, 12), date(2026, 11, 12)
     assert lines(lambda: daily.figures(first, last, NOW)) == [(12, 95)]
-    before = services.get_reliability(days=7, now=NOW)
+    before = whole_report(days=7, now=NOW)
     # ((48 h - 10 s) x 80 + 24.5 h x 95) / (72.5 h - 10 s)
     assert required(before["monitors"][0]) == (85.06, False)
 
     retention.roll_up(NOW)
     daily.roll_up_days(NOW)
 
-    assert services.get_reliability(days=7, now=NOW) == before
+    assert whole_report(days=7, now=NOW) == before
 
 
 @pytest.mark.parametrize("line", [49, 101])

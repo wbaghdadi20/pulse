@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 from monitors import (
     daily,
     estimates,
-    reliability,
+    report_sums,
     retention,
     services,
     state,
@@ -37,6 +37,7 @@ from tests.monitors.test_daily_figures import (
     restored_at,
 )
 from tests.monitors.test_timeline import TENTH, alive, at, every, one
+from tests.monitors.whole_report import whole_report
 
 pytestmark = pytest.mark.django_db
 
@@ -175,16 +176,14 @@ def test_the_four_answers_agree_on_the_same_seven_days(rolled, monkeypatch):
     every(monitor, 300, "2026-11-07T09:30", "2026-11-11", lost=(40,))
     if rolled:
         retention.roll_up(now + retention.SETTLE)
-    monkeypatch.setattr(reliability, "LIVE_DAYS", 7)
+    monkeypatch.setattr(report_sums, "LIVE_DAYS", 7)
     monkeypatch.setattr(status_page, "WINDOW_DAYS", 7)
 
     seen = services.get_uptime(monitor, 7, now)
     broken_down = services.get_breakdown(monitor, 7, per_day=True, now=now)
     (public,) = status_page.build_status_page(now)["monitors"]
     # The report's last seven days end with the 10th's last moment, not the 11th.
-    report = services.get_reliability(
-        days=7, team=None, now=now - timedelta(microseconds=1)
-    )
+    report = whole_report(days=7, team=None, now=now - timedelta(microseconds=1))
     (reported,) = report["monitors"]
 
     for shared in ("coverage_percent", "unobserved_minutes"):
@@ -222,9 +221,7 @@ def test_no_later_change_moves_the_figures_of_days_gone_by(change):
     now = at("2026-12-01")
 
     def report() -> Any:
-        found = services.get_reliability(
-            month="2026-11", team=None, now=now + 24 * HOUR
-        )
+        found = whole_report(month="2026-11", team=None, now=now + 24 * HOUR)
         (reported,) = found["monitors"]
         return {**reported, "deleted_at": None}
 
