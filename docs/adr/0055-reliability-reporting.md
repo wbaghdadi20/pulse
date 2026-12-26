@@ -145,6 +145,10 @@ was deleted or, later, purged (ticket 48).
 
 #### What a day holds
 
+> Since 2026-12-26 a day holds time, not hours judged by the freshness rule:
+> `eligible_ms`, `judged_ms`, `down_ms`, `degraded_ms`, `maintenance_ms` and
+> `checks_due` ([ADR 0065](0065-reports-by-time.md), part 2).
+
 - (a) The hourly counts summed (checks, down, degraded, those in maintenance, the
   latency buckets, codes and causes), plus the day's hours judged by ADR 0047's
   rule: counted, in maintenance, covered. Chosen. The hours are judged with the
@@ -238,9 +242,6 @@ days (8.5 s for the first run when it read up to the roll-up's end).
   not in its figures.
 - Checks are given to a team by the hour: a monitor moved at 14:30 counts that
   hour in the team it left. Incidents are given by the second (part 3).
-- A monitor deleted then restored: days stored while it was deleted have no row
-  for it; on days not stored yet at the restore, the hours in between count as
-  without checks.
 - Days whose hourly rows had already gone before the first run (older than 91
   days at the upgrade) are stored as days without checks: a report says "no
   data" for them, never "up".
@@ -269,6 +270,12 @@ the last 12.
 ### Options
 
 #### Availability
+
+> Since 2026-12-26 availability is by time, but not the time of incidents (b): each
+> check stands for the time until the next one
+> ([ADR 0065](0065-reports-by-time.md), part 2). A monitor whose interval changed no
+> longer weighs the days it was checked more often. Coverage, the slow share and
+> maintenance are shares of the same time. The counts of checks stay beside them.
 
 - (a) By checks: of the checks outside maintenance that judged something, the
   share not `down`. Chosen (the ticket's rule, the owner's on 2026-12-10): it is

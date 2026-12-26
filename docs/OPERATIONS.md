@@ -318,17 +318,17 @@ table grows with time. Each row also holds the milliseconds of the hour its chec
 stand for (`judged_ms`, `down_ms`, `degraded_ms`, `maintenance_ms`,
 [ADR 0065](adr/0065-reports-by-time.md)), and whether that time was estimated
 (`time_estimated`). An hour that only an earlier check stands for has a row with
-`checks` 0. No figure reads them yet.
+`checks` 0. Uptime and coverage are read from these times.
 
 Each of the two deletions is one `DELETE`: no row passes
 through the worker, and a week of checks of 500 monitors goes in under a second.
 
 Each complete day is then summed up once more, into one row of `check_days`
-per monitor and team: the same counts and jsonb counts as the hours, the
-`invalid_checks` that were no result, and the day's clock hours the monitor was
-alive in, judged as the uptime endpoint judges them (`hours_counted`,
-`hours_maintenance`, `hours_covered`: an hour with no check is counted and not
-covered, never left out). A monitor moved during a day has one row per team, each
+per monitor and team: the same counts, jsonb counts and times as the hours, the
+`invalid_checks` that were no result, the time the monitor was monitored outside
+maintenance (`eligible_ms`: time no check stands for is in it, never left out) and
+the checks its interval asked for (`checks_due`). `time_estimated` is true when an
+hour of the day was. A monitor moved during a day has one row per team, each
 hour going to the team it was in when the hour began (`monitor_team_periods`).
 Days and months are UTC for every organization (the owner's decision,
 2026-12-15): a team in UTC-8 sees a month that starts at 16:00 local time. A day
@@ -340,7 +340,13 @@ the current month and the 12 before it); so are the team periods that ended with
 them, and a monitor's current period whatever its age. The reliability report
 reads them ([ADR 0055](adr/0055-reliability-reporting.md)). The periods each monitor
 was monitored in, with its interval (`monitor_interval_periods`), are kept as long;
-nothing reads them yet ([ADR 0065](adr/0065-reports-by-time.md)). So is each
+coverage is measured against them ([ADR 0065](adr/0065-reports-by-time.md)). Once an
+hour is summed up, the changes of a monitor's interval that began and ended inside it
+become one row of `folded_hours`, so a monitor changed thousands of times an hour costs
+a report no more than any other. The log line `roll_up_checks: <slug> (<id>) has
+changes of interval left to fold after <n>` means that 20 s were not enough for an
+organization, or that a lock was not free within a second: the next runs go on, and its
+figures are right meanwhile. The same goes for each
 availability target with the day it applied from (`monitor_target_versions`,
 `team_target_versions`), a purged monitor's and a deleted team's too; the one in
 force on the oldest day kept stays, whatever its age. A purged monitor

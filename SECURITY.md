@@ -247,8 +247,8 @@ monitor, and a change outside the caller's roles is a 403.
 The public status page is the deliberate exception: it shows the monitors of every
 member of the organization, but only those with `is_public` set (default off), and nothing about the
 others is read. `tests/monitors/test_status_page.py`. For each one it shows its name,
-`state`, `stale`, uptime, p95, coverage (`coverage_percent`, `hours_without_checks`:
-how much of 90 days Pulse had a fresh result for) and its latest incidents, and, while the monitor is
+`state`, `stale`, uptime, p95, coverage (`coverage_percent`, `unobserved_minutes`:
+how much of 90 days Pulse's checks stand for) and its latest incidents, and, while the monitor is
 `unknown` or `stale`, `not_checked_since`: when Pulse last had a result for it. That
 tells the public when Pulse itself stopped checking a public monitor, on purpose
 (the truthful status, [ADR 0047](docs/adr/0047-truthful-status.md)); nothing about
@@ -1045,19 +1045,19 @@ ordinary apostrophe was a syntax error.
 %s", [owner_id, name])`. The statement and the values travel separately and the
 database never parses a value. The Django ORM does this for every query, and so
 does every raw statement Pulse has: `seed_checks`, the roll-up, and since the Tenancy task
-the statements of `orgs/services.py` and `orgs/template.py`. Coverage
-(`monitors/uptime.py`, `COVERAGE`) formats two queries the ORM compiled into its
-text: the monitors' query and `retention.newest_hour()`'s, whose values stay
-parameters; every value it adds is a `%s` parameter, and its tables are
-unqualified (the connection's schema). Its hours are now composed once
-(`uptime.JUDGED_HOURS`) and shared with the daily figures (`monitors/daily.py`,
-`DAILY`, and the roll-up's `INSERT ... SELECT` of it), built the same way: the
+the statements of `orgs/services.py` and `orgs/template.py`. The time
+behind uptime and coverage (`monitors/uptime.py`, `time_statement`) formats two queries
+the ORM compiled into its text: the monitors' query and `retention.newest_hour()`'s,
+whose values stay parameters; every value it adds is a `%s` parameter, and its tables
+are unqualified (the connection's schema). The daily figures (`monitors/daily.py`,
+`DAILY`, and the roll-up's `INSERT ... SELECT` of it) are built the same way: the
 ORM's monitors query inlined with its own parameters, the days and times as `%s`
 parameters, the outcomes and the bucket formula module constants, no value from a
 request.
-The time each check stands for (`monitors/timeline.py`, in the roll-up's statement, and
-`monitors/estimates.py`, ADR 0065) is fixed text: module constants, unqualified tables,
-and the hours it runs over as parameters.
+The time each check stands for (`monitors/timeline.py`, in the roll-up's statement and
+in these reads), `monitors/estimates.py` and `monitors/folding.py` (ADR 0065) are fixed
+text: module constants, unqualified tables, and the hours or ids they run over as
+parameters.
 The reliability report (`monitors/reliability.py`) adds two: the stored days'
 jsonb counts unpacked over the ORM's `check_days` query (inlined with its own
 parameters), and the incidents with the team of their opening (`INCIDENTS`, the

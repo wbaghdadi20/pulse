@@ -2,7 +2,8 @@
 
 - Status: accepted. Part 1, the interval history, built 2026-12-25; part 2, the time
   each check stands for, stored per hour, and part 3, dated targets, its recording,
-  built 2026-12-26. All three only record: no figure and no verdict reads them yet.
+  built 2026-12-26. Every figure reads the time since the same day; no verdict reads
+  the dated targets yet.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then
   contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft deletion),
@@ -222,6 +223,34 @@ checks are kept for a week.
 | **In the hourly job, 31 days of hours a run, oldest first** | the migration stays instant; hours v0.2.0 writes after a rollback are estimated at the next upgrade | three runs until all are done |
 | In the migration | done at once | a long migration, and nothing for a rollback's hours |
 
+#### What a figure is a share of
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Everything by time**: availability, coverage, the slow share, maintenance; counts of checks and the p95 stay beside them | one rule, and an interval change moves no past figure | past figures move once, at the upgrade |
+| Only availability by time | fewer changes | coverage still says 100% for one check in 60 |
+| The time of incidents | what contracts often use | depends on the thresholds N and M; an outage shorter than N checks is nothing |
+
+#### Where a window starts
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The top of its first hour, the 7-day one too** | counts and time cover the same checks, before and after the hour is summed up | up to an hour more than N days |
+| The exact moment, for 7 days | as v0.2.0 | a second rule for a slot cut at the window's start, and figures that disagree with the 30-day window's |
+
+#### Very many interval changes
+
+Coverage divides by the monitored time, which the interval periods say. Each change
+of an interval adds a period, and one organization's API keys can make 36,000 an hour
+(600 requests a minute). Read as they are, a day of that on one public monitor made
+every 90-day read of the organization take over 9 s.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Fold the periods that began and ended inside one past hour into one row of that hour** | what a read costs follows the hours it covers; a monitor nobody changes thousands of times costs nothing | a second table to read; one more step in the hourly job |
+| A total for every monitor and hour | one simple read | 91 days of rows for 500 monitors to save work almost no monitor makes: 94 bytes a row, 15 s to fill, and 1.7 s more for a read of all 500 |
+| A limit on changes a day | nothing to build | no number that is not a guess; a customer's script refused for a cost Pulse can remove; still grows for as long as periods are kept |
+
 ### Decision
 
 **The slot.** A check started at `t`, when the interval was `i`, stands for the time
@@ -302,6 +331,83 @@ periods each:
 
 860,000 changes spread over 400 days take 0.1 s: older ones are not read.
 
+**The figures.** For a window, a day, a team:
+
+| Figure | Is |
+| --- | --- |
+| availability, `uptime_percent` | 1 - down / judged |
+| coverage | judged / (monitored - maintenance) |
+| `maintenance_percent` | maintenance / monitored |
+| the breakdown's `slow_percent`, the report's slow share | degraded / judged |
+| `checks_due`, `completion_percent` | the checks the interval in force asked for, and the share of them made |
+
+- Unknown time is never up: it lowers coverage, and is given as
+  `unobserved_minutes`.
+- `coverage_percent` and `completion_percent` are floored, so 100 means all of it. The
+  report floors its shares; `uptime_percent`, `maintenance_percent` and `slow_percent`
+  are rounded, as in v0.2.0.
+- Hours not summed up yet are measured from raw checks by the same SQL
+  (`uptime.time_statement`), so no figure moves when the job runs. v0.2.0's hours
+  without time are shared by their checks at read time too.
+- `check_days` holds the day's times and `checks_due` (`monitors` 0042).
+  `time_estimated` is true for a day when it is for one of its hours, and the report's
+  notes say until which day it is.
+- The public page's ETag changes with each new minute of unobserved time, so a page
+  with a gap is sent again more often.
+
+**Folding.** After the hours are summed up, `monitors/folding.py` moves each period
+that began and ended inside one of them into `folded_hours` (`monitors` 0043): the
+monitored time, the checks due and the shortest interval of the hour. Every reader cuts
+time at the top of an hour, and both sums add up over periods, so no figure moves.
+
+- These periods stay: a monitor's first (its creation is read from it); the one its
+  newest check before the end began in, whose slot can still reach further; every one
+  that crosses the top of an hour. So a monitor keeps about one period and one row for
+  an hour at most.
+- Nothing is folded from the first hour without its time on: measuring and estimating
+  it need the exact periods.
+- `counts_from` on each period says since when its unbroken run of monitoring counts:
+  a run whose first periods are folded keeps its grace. The trigger writes it, so the
+  previous release's changes have it.
+- The job folds 50,000 periods a statement, each in a transaction of its own, and
+  stops after 20 s for one organization, or when a lock is not free within 1 s. The next
+  run goes on, and a warning says so.
+  Figures are the same at every moment in between.
+
+**Postgres's JIT is off** on Pulse's connections. Postgres guesses the cost of these
+statements far too high, and compiled them for seconds to run them in a fraction of one:
+
+| 500 monitors, 91 days | JIT on | off |
+| --- | --- | --- |
+| The report, 90 days | 2.8 s | 0.57 s |
+| Daily figures of three days not stored yet | 2.6 s | 0.63 s |
+| The hourly job | 5.5 s | 3.4 s |
+| One hour summed up | 0.30 s | 0.24 s |
+| The status page, 20 public monitors | 0.29 s | 0.25 s |
+| Uptime; breakdown per day, one monitor, 90 days | 48; 41 ms | 47; 37 ms |
+
+Measured with 500 monitors at 60 s, 20 of them public, 91 days, on a shared development
+machine; the changes are one monitor's, at the most the API's limits allow:
+
+| 90-day read | Nobody changes intervals | One day of changes, not folded | A week of them, folded |
+| --- | --- | --- | --- |
+| Uptime, one monitor | 0.05 s | 9.5 s | 1.0 s |
+| The status page | 0.25 s | 9.1 s | 1.1 s |
+| The report | 0.57 s | 9.5 s | 1.4 s |
+
+The last column was read with the newest hour's 38,570 changes still to fold: they are
+most of it. When no hour waits, the same reads take 0.25 to 0.7 s.
+
+| The fold | |
+| --- | --- |
+| Nothing to fold, 500 monitors | 0.08 s |
+| An hour of changes at the limit (36,000, less than a batch) | 0.3 s |
+| A week of them (6 million, 1.5 GB) | five runs of 20 s at most: 1.4 million or more a run, 39 hours of changes |
+| What the week leaves | 167 rows of `folded_hours`, a period for each hour |
+
+The other organizations wait for one that folds: with 20 s each, 180 of them would have
+to be folding a backlog at once to fill an hour.
+
 **The migration** (`monitors` 0041) is an expand step. v0.2.0 goes on writing its
 columns, and the four times stay null. `ck_check_hour_time` holds them together:
 all null, or `down_ms + degraded_ms <= judged_ms` and
@@ -332,6 +438,14 @@ million), on a shared development machine:
   does not keep the day of checks before the first hour to sum up. That time is unknown.
 - The estimate still compares each hour with each period of its monitor. That matters
   only after such a rollback, for a monitor changed very many times during it.
+- A folded hour keeps only its shortest interval. An estimate that needs an hour's
+  interval takes that one, which can leave time unknown, never count it twice.
+- The hour under way is not folded yet: a monitor changed 36,000 times in it makes the
+  reads that include it slower until the next run.
+- Undoing the migration (`monitors` 0043) loses the time of folded hours: coverage and
+  the checks due of those hours lack it. Going back to the previous release does not
+  undo it.
+- An outage between two checks is not seen, and one failed check a day stands for a day.
 - When no hour of an organization has had a check for longer than
   `PULSE_RAW_CHECK_DAYS`, the raw checks of its last day stay until checks run again.
 
@@ -348,6 +462,10 @@ million), on a shared development machine:
 - The scheduler's tick changes: the grace is that tick.
 - `MAX_INTERVAL_S` grows: more raw checks must be kept.
 - The hourly job takes over 5 s for one organization when it has nothing to estimate.
+- The warning that a run could not fold everything comes in two runs in a row for one
+  organization: changes come faster than they are folded.
+- `folded_hours` has a row for more than one monitor-hour in ten: totals for every hour
+  would then cost little more, and be simpler.
 
 ## Part 3: from which day a target applies
 
