@@ -4026,6 +4026,8 @@ paths:
                       degraded_latency_ms: null
                       latency_threshold: null
                       availability_target: null
+                      availability_target_from: null
+                      availability_target_in_force: null
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -4066,6 +4068,8 @@ paths:
                       degraded_latency_ms: null
                       latency_threshold: null
                       availability_target: null
+                      availability_target_from: null
+                      availability_target_in_force: null
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -4280,6 +4284,8 @@ paths:
                     degraded_latency_ms: null
                     latency_threshold: null
                     availability_target: null
+                    availability_target_from: null
+                    availability_target_in_force: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -4317,6 +4323,8 @@ paths:
                       ms: 800
                       source: team
                     availability_target: '99.500'
+                    availability_target_from: '2026-12-01'
+                    availability_target_in_force: '99.500'
                     timeout_s: 10
                     interval_s: 60
                     time_to_detect_s: 180
@@ -4602,6 +4610,8 @@ paths:
                       degraded_latency_ms: null
                       latency_threshold: null
                       availability_target: null
+                      availability_target_from: null
+                      availability_target_in_force: null
                       timeout_s: 5
                       interval_s: 60
                       time_to_detect_s: 180
@@ -4751,6 +4761,8 @@ paths:
                     degraded_latency_ms: null
                     latency_threshold: null
                     availability_target: null
+                    availability_target_from: null
+                    availability_target_in_force: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -4851,7 +4863,7 @@ paths:
 
         Slow answers: `degraded_latency_ms` sets its own slow-response threshold, below `timeout_s` × 1000; `null` goes back to its team's default. From the next check on, a correct answer slower than it is `degraded`: `degraded` checks in a row open a `latency` incident as failed ones open an availability incident, and fast ones resolve it the same way. Checks already made are not judged again.
 
-        Availability target: `availability_target`, a percent from 90 to 99.999, is what the reliability report judges this monitor by; `null` removes it. Its team's target does not apply to it.
+        Availability target: `availability_target`, a percent from 90 to 99.999, is what the reliability report judges this monitor by; `null` removes it. Its team's target does not apply to it. A change is dated from the next UTC day, `availability_target_from`; the last one of a day replaces those before it, and sending the target in force cancels it.
 
         Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many in a row as always. After the deploy, send `null` to end it sooner.
 
@@ -4942,6 +4954,8 @@ paths:
                     degraded_latency_ms: null
                     latency_threshold: null
                     availability_target: null
+                    availability_target_from: null
+                    availability_target_in_force: null
                     timeout_s: 5
                     interval_s: 300
                     time_to_detect_s: 900
@@ -5342,6 +5356,8 @@ paths:
                     degraded_latency_ms: null
                     latency_threshold: null
                     availability_target: null
+                    availability_target_from: null
+                    availability_target_in_force: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -5551,6 +5567,8 @@ paths:
                     degraded_latency_ms: null
                     latency_threshold: null
                     availability_target: null
+                    availability_target_from: null
+                    availability_target_in_force: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -5771,6 +5789,8 @@ paths:
                     degraded_latency_ms: null
                     latency_threshold: null
                     availability_target: null
+                    availability_target_from: null
+                    availability_target_in_force: null
                     timeout_s: 5
                     interval_s: 60
                     time_to_detect_s: 180
@@ -7624,6 +7644,8 @@ paths:
                       name: ERP
                       degraded_latency_ms: 800
                       availability_target: '99.900'
+                      availability_target_from: '2026-12-02'
+                      availability_target_in_force: '99.900'
                       members: 2
                       leads:
                       - id: 13
@@ -7746,6 +7768,8 @@ paths:
                     name: Payroll
                     degraded_latency_ms: null
                     availability_target: null
+                    availability_target_from: null
+                    availability_target_in_force: null
                     members: 0
                     leads: []
                     created_at: '2026-12-03T09:00:00Z'
@@ -7923,6 +7947,8 @@ paths:
                     name: ERP
                     degraded_latency_ms: 800
                     availability_target: '99.900'
+                    availability_target_from: '2026-12-02'
+                    availability_target_in_force: '99.900'
                     members: 2
                     leads:
                     - id: 13
@@ -8014,8 +8040,11 @@ paths:
         default applies from each monitor''s next check on, and turns latency incidents
         on for those monitors. And its `availability_target`, a percent from 90 to
         99.999 that the reliability report judges the team''s mean availability by
-        (`null`: none); its monitors do not take it. Who may: the team''s lead, an
-        admin or the owner. Its monitors and people stay as they are.'
+        (`null`: none); its monitors do not take it. A change of target is dated from
+        the next UTC day, `availability_target_from`; the last one of a day replaces
+        those before it, and sending the target in force cancels it. Who may: the
+        team''s lead, an admin or the owner. Its monitors and people stay as they
+        are.'
       summary: Change a team
       parameters:
       - in: path
@@ -8079,6 +8108,8 @@ paths:
                     name: ERP systems
                     degraded_latency_ms: 800
                     availability_target: '99.900'
+                    availability_target_from: '2026-12-02'
+                    availability_target_in_force: '99.900'
                     members: 2
                     leads:
                     - id: 13
@@ -12883,6 +12914,25 @@ components:
             at most 3 decimals: the reliability report says whether it was met and
             how much of its error budget was used. Information, not a contractual
             SLA. Its team''s target does not apply to it. null: none, the default.'
+        availability_target_from:
+          type: string
+          format: date
+          readOnly: true
+          nullable: true
+          description: 'The UTC day `availability_target` applies from: the day after
+            it was set, or the day the monitor was created with it. Until then another
+            change replaces it, and the target in force sent again cancels it. When
+            `availability_target` is null, the first day without one; null when there
+            never was one. The reliability report does not use these days yet: it
+            judges every period by `availability_target`.'
+        availability_target_in_force:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          readOnly: true
+          nullable: true
+          description: 'The target that applies today (UTC), in percent: `availability_target`
+            once its day has come, the one before it until then. null: none.'
         timeout_s:
           type: integer
           maximum: 30
@@ -12997,6 +13047,8 @@ components:
       required:
       - assertions
       - availability_target
+      - availability_target_from
+      - availability_target_in_force
       - contact
       - created_at
       - degraded_latency_ms
@@ -14307,6 +14359,25 @@ components:
             at most 3 decimals: the reliability report says whether it was met and
             how much of its error budget was used. Information, not a contractual
             SLA. Its team''s target does not apply to it. null: none, the default.'
+        availability_target_from:
+          type: string
+          format: date
+          readOnly: true
+          nullable: true
+          description: 'The UTC day `availability_target` applies from: the day after
+            it was set, or the day the monitor was created with it. Until then another
+            change replaces it, and the target in force sent again cancels it. When
+            `availability_target` is null, the first day without one; null when there
+            never was one. The reliability report does not use these days yet: it
+            judges every period by `availability_target`.'
+        availability_target_in_force:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          readOnly: true
+          nullable: true
+          description: 'The target that applies today (UTC), in percent: `availability_target`
+            once its day has come, the one before it until then. null: none.'
         timeout_s:
           type: integer
           maximum: 30
@@ -14407,6 +14478,8 @@ components:
       required:
       - assertions
       - availability_target
+      - availability_target_from
+      - availability_target_in_force
       - contact
       - created_at
       - degraded_latency_ms
@@ -16054,6 +16127,24 @@ components:
             availability of its monitors met it and how much of the error budget was
             used. Information, not a contractual SLA. Its monitors do not take it:
             each sets its own. null: none, the default.'
+        availability_target_from:
+          type: string
+          format: date
+          readOnly: true
+          nullable: true
+          description: 'The UTC day `availability_target` applies from: the day after
+            it was set. Until then another change replaces it, and the target in force
+            sent again cancels it. When `availability_target` is null, the first day
+            without one; null when there never was one. The reliability report does
+            not use these days yet: it judges every period by `availability_target`.'
+        availability_target_in_force:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          readOnly: true
+          nullable: true
+          description: 'The target that applies today (UTC), in percent: `availability_target`
+            once its day has come, the one before it until then. null: none.'
         members:
           type: integer
           readOnly: true
@@ -16072,6 +16163,8 @@ components:
           readOnly: true
       required:
       - availability_target
+      - availability_target_from
+      - availability_target_in_force
       - created_at
       - degraded_latency_ms
       - id
@@ -16109,6 +16202,24 @@ components:
             availability of its monitors met it and how much of the error budget was
             used. Information, not a contractual SLA. Its monitors do not take it:
             each sets its own. null: none, the default.'
+        availability_target_from:
+          type: string
+          format: date
+          readOnly: true
+          nullable: true
+          description: 'The UTC day `availability_target` applies from: the day after
+            it was set. Until then another change replaces it, and the target in force
+            sent again cancels it. When `availability_target` is null, the first day
+            without one; null when there never was one. The reliability report does
+            not use these days yet: it judges every period by `availability_target`.'
+        availability_target_in_force:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,3}(?:\.\d{0,3})?$
+          readOnly: true
+          nullable: true
+          description: 'The target that applies today (UTC), in percent: `availability_target`
+            once its day has come, the one before it until then. null: none.'
         members:
           type: integer
           readOnly: true
@@ -16135,6 +16246,8 @@ components:
             API key.'
       required:
       - availability_target
+      - availability_target_from
+      - availability_target_in_force
       - created_at
       - degraded_latency_ms
       - id

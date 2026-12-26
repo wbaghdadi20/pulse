@@ -41,6 +41,8 @@ def test_the_list_is_every_team_by_name_with_its_size_and_leads(api):
         "name": "ERP",
         "degraded_latency_ms": None,
         "availability_target": "99.900",
+        "availability_target_from": None,
+        "availability_target_in_force": None,
         "members": 3,
         "leads": [
             {"id": alice.pk, "email": "alice@example.com"},

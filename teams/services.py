@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Prefetch, QuerySet
+from django.db.models import Count, OuterRef, Prefetch, QuerySet
 from django.db.models.functions import Lower
 
 from accounts.models import User
@@ -17,6 +17,7 @@ from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import check_at_each_statement, delete_at_once, violated_constraint
+from monitors import target_history
 from monitors.models import TEAM_FOREIGN_KEY, Monitor
 from orgs import members, policy
 from orgs.models import Membership, Organization
@@ -31,7 +32,7 @@ from .errors import (
     TeamNotFound,
     UnknownTeam,
 )
-from .models import Team, TeamMember, TeamRole
+from .models import Team, TeamMember, TeamRole, TeamTargetVersion
 
 # Putting someone in a team, or taking someone else out of it, needs the action of
 # the role they get or hold there. Leaving needs none.
@@ -62,11 +63,13 @@ def _people() -> QuerySet[TeamMember]:
     ).order_by("membership__user__email", "id")
 
 
-def _with_size_and_leads() -> QuerySet[Team]:
-    """Each team with `member_count` and its `leads`: two queries, however many."""
+def _as_shown() -> QuerySet[Team]:
+    """Each team with `member_count`, its target's dates and its `leads`: two
+    queries, however many."""
+    targets = TeamTargetVersion.objects.filter(team_id=OuterRef("pk"))
     return (
         _teams()
-        .annotate(member_count=Count("members"))
+        .annotate(member_count=Count("members"), **target_history.dates(targets))
         .prefetch_related(
             Prefetch("members", _people().filter(role=TeamRole.LEAD), to_attr="leads")
         )
@@ -76,14 +79,14 @@ def _with_size_and_leads() -> QuerySet[Team]:
 def list_teams() -> QuerySet[Team]:
     # Lazy: the paginator counts and slices first. lower(name) is uq_team_name's
     # expression, so the order is total.
-    return _with_size_and_leads().order_by(Lower("name"))
+    return _as_shown().order_by(Lower("name"))
 
 
 def get_team(pk: int) -> Team:
     """The team with its `roster` too: everyone in it, by email."""
     try:
         return (
-            _with_size_and_leads()
+            _as_shown()
             .prefetch_related(Prefetch("members", _people(), to_attr="roster"))
             .get(pk=pk)
         )
@@ -163,6 +166,9 @@ def change_team(actor: Actor, team: Team, changes: dict[str, Any]) -> None:
             before,
             {**before, **changes},
         )
+        target = changes.get("availability_target", before["availability_target"])
+        if target != before["availability_target"]:
+            target_history.change(TeamTargetVersion, target, team_id=team.pk)
 
 
 def delete_team(actor: Actor, pk: int) -> None:

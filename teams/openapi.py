@@ -50,6 +50,8 @@ ERP = {
     "name": "ERP",
     "degraded_latency_ms": 800,
     "availability_target": "99.900",
+    "availability_target_from": "2026-12-02",
+    "availability_target_in_force": "99.900",
     "members": 2,
     "leads": [LEAD],
     "created_at": "2026-12-01T09:00:00Z",
@@ -111,6 +113,8 @@ NEW_TEAM = {
     "name": "Payroll",
     "degraded_latency_ms": None,
     "availability_target": None,
+    "availability_target_from": None,
+    "availability_target_in_force": None,
     "members": 0,
     "leads": [],
     "created_at": "2026-12-03T09:00:00Z",
@@ -161,7 +165,9 @@ teams_partial_update = extend_schema(
         "and turns latency incidents on for those monitors. And its "
         "`availability_target`, a percent from 90 to 99.999 that the reliability "
         "report judges the team's mean availability by (`null`: none); its "
-        "monitors do not take it. Who may: the team's "
+        "monitors do not take it. A change of target is dated from the next UTC day, "
+        "`availability_target_from`; the last one of a day replaces those before it, "
+        "and sending the target in force cancels it. Who may: the team's "
         "lead, an admin or the owner. Its monitors and people stay as they are."
     ),
     tags=["teams"],

@@ -28,6 +28,19 @@ AVAILABILITY_TARGET_HELP = (
     "the default."
 )
 
+AVAILABILITY_TARGET_FROM_HELP = (
+    "The UTC day `availability_target` applies from: the day after it was set. Until "
+    "then another change replaces "
+    "it, and the target in force sent again cancels it. When `availability_target` is "
+    "null, the first day without one; null when there never was one. The reliability "
+    "report does not use these days yet: it judges every period by "
+    "`availability_target`."
+)
+AVAILABILITY_TARGET_IN_FORCE_HELP = (
+    "The target that applies today (UTC), in percent: `availability_target` once its "
+    "day has come, the one before it until then. null: none."
+)
+
 
 class TeamSummarySerializer(serializers.ModelSerializer[Team]):
     """A team, by its id and name."""
@@ -77,6 +90,18 @@ class TeamSerializer(serializers.ModelSerializer[Team]):
         "In email order to a person, in membership id order to an API key. `[]` for none."
     )
 
+    # From target_history.dates().
+    availability_target_from = serializers.DateField(
+        read_only=True, allow_null=True, help_text=AVAILABILITY_TARGET_FROM_HELP
+    )
+    availability_target_in_force = serializers.DecimalField(
+        max_digits=6,
+        decimal_places=3,
+        read_only=True,
+        allow_null=True,
+        help_text=AVAILABILITY_TARGET_IN_FORCE_HELP,
+    )
+
     class Meta:
         model = Team
         fields = [
@@ -84,6 +109,8 @@ class TeamSerializer(serializers.ModelSerializer[Team]):
             "name",
             "degraded_latency_ms",
             "availability_target",
+            "availability_target_from",
+            "availability_target_in_force",
             "members",
             "leads",
             "created_at",

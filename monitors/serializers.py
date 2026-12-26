@@ -69,6 +69,19 @@ AVAILABILITY_TARGET_HELP = (
     "does not apply to it. null: none, the default."
 )
 
+AVAILABILITY_TARGET_FROM_HELP = (
+    "The UTC day `availability_target` applies from: the day after it was set, or the "
+    "day the monitor was created with it. Until then another change replaces "
+    "it, and the target in force sent again cancels it. When `availability_target` is "
+    "null, the first day without one; null when there never was one. The reliability "
+    "report does not use these days yet: it judges every period by "
+    "`availability_target`."
+)
+AVAILABILITY_TARGET_IN_FORCE_HELP = (
+    "The target that applies today (UTC), in percent: `availability_target` once its "
+    "day has come, the one before it until then. null: none."
+)
+
 
 # The JSON object services._monitors() builds in SQL.
 class LatestCheckSerializer(serializers.Serializer[dict[str, Any]]):
@@ -173,6 +186,19 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
     # Absent on a monitor that was not loaded through services._monitors(), which
     # is only one just created: it has no checks, and allow_null renders null.
     latest_check = LatestCheckSerializer(read_only=True, allow_null=True)
+    # From target_history.dates(). Absent on a monitor just created without a target,
+    # as latest_check is.
+    availability_target_from = serializers.DateField(
+        read_only=True, allow_null=True, help_text=AVAILABILITY_TARGET_FROM_HELP
+    )
+    availability_target_in_force = serializers.DecimalField(
+        max_digits=6,
+        decimal_places=3,
+        read_only=True,
+        allow_null=True,
+        help_text=AVAILABILITY_TARGET_IN_FORCE_HELP,
+    )
+
     # What ModelSerializer would make of the model's JSONField, documented as the
     # object validate_assertions accepts.
     assertions = AssertionsField(
@@ -244,6 +270,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "degraded_latency_ms",
             "latency_threshold",
             "availability_target",
+            "availability_target_from",
+            "availability_target_in_force",
             "timeout_s",
             "interval_s",
             "time_to_detect_s",

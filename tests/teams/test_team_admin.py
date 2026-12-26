@@ -70,6 +70,8 @@ def test_an_admin_creates_a_team_that_every_member_then_reads(admin, reader):
         "name": "ERP",
         "degraded_latency_ms": None,
         "availability_target": None,
+        "availability_target_from": None,
+        "availability_target_in_force": None,
         "members": 0,
         "leads": [],
         "created_at": team.created_at.isoformat().replace("+00:00", "Z"),

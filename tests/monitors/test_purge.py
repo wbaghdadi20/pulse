@@ -7,6 +7,7 @@ delivery history in detail: test_purge_history.py."""
 import logging
 import uuid
 from datetime import UTC, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -26,6 +27,7 @@ from monitors.models import (
     IncidentSummary,
     Monitor,
     MonitorIntervalPeriod,
+    MonitorTargetVersion,
     MonitorTeamPeriod,
     PurgedMonitor,
 )
@@ -329,6 +331,26 @@ def test_its_interval_history_is_kept_as_its_deletion_left_it(acme):
 
     assert not Monitor.all_objects.filter(pk=monitor.pk).exists()
     assert list(periods.all().values()) == kept
+
+
+def test_its_targets_stay_while_its_days_do(acme, settings):
+    days_stored()
+    monitor = deleted(create_monitor(availability_target=Decimal("99.9")))
+    versions = MonitorTargetVersion.objects.filter(monitor_id=monitor.pk)
+    MonitorTargetVersion.objects.create(
+        monitor_id=monitor.pk,
+        effective_from=monitor.created_at.date(),
+        availability_target=Decimal("99.9"),
+    )
+
+    purge.purge(monitor.pk)
+
+    settings.PULSE_DAILY_ROLLUP_DAYS = 92
+    assert monitor.deleted_at is not None
+    daily.forget_days(monitor.deleted_at + timedelta(days=92))
+    assert versions.count() == 1
+    daily.forget_days(monitor.deleted_at + timedelta(days=93))
+    assert versions.count() == 0
 
 
 def test_a_live_monitor_with_its_old_name_is_untouched(due):

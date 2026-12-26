@@ -52,6 +52,7 @@ from . import (
     incident_rules,
     reliability,
     status_page,
+    target_history,
     thresholds,
     uptime,
     verdict,
@@ -63,7 +64,15 @@ from .errors import (
     MonitorNotFound,
     TimeoutNotBelowInterval,
 )
-from .models import NEVER_DUE, TEAM_FOREIGN_KEY, Alert, Check, Incident, Monitor
+from .models import (
+    NEVER_DUE,
+    TEAM_FOREIGN_KEY,
+    Alert,
+    Check,
+    Incident,
+    Monitor,
+    MonitorTargetVersion,
+)
 from .state import state_of
 from .thresholds import Threshold
 from .verdict import Observation, Verdict
@@ -109,12 +118,12 @@ class CheckNowResult(CheckResult):
 def _monitors(caller: Actor) -> QuerySet[Monitor]:
     """Every monitor of the organization, whoever asks (docs/adr/0036): the one place
     a per-team "members only" switch would filter. Each with its team, its contact,
-    its newest check as `latest_check` and the kinds of its open incidents as
-    `open_incident_kinds`, in one query."""
-    return _with_latest(Monitor.objects.all())
+    its newest check as `latest_check`, the kinds of its open incidents as
+    `open_incident_kinds` and its target's dates, in one query."""
+    return _as_shown(Monitor.objects.all())
 
 
-def _with_latest(monitors: QuerySet[Monitor]) -> QuerySet[Monitor]:
+def _as_shown(monitors: QuerySet[Monitor]) -> QuerySet[Monitor]:
     """A correlated subquery builds the check as a JSON object. With LIMIT 1 over the
     (monitor_id, checked_at) index it reads one index entry per monitor."""
     newest_check = (
@@ -133,11 +142,13 @@ def _with_latest(monitors: QuerySet[Monitor]) -> QuerySet[Monitor]:
     open_kinds = Incident.objects.filter(
         monitor=OuterRef("pk"), resolved_at__isnull=True
     ).values("kind")
+    targets = MonitorTargetVersion.objects.filter(monitor_id=OuterRef("pk"))
     return monitors.select_related(
         "team", "contact__user", "contact__organization"
     ).annotate(
         latest_check=Subquery(newest_check),
         open_incident_kinds=ArraySubquery(open_kinds),
+        **target_history.dates(targets),
     )
 
 
@@ -174,7 +185,7 @@ def list_deleted_monitors(caller: Actor) -> QuerySet[Monitor]:
     deleted = Monitor.all_objects.filter(
         deleted_at__isnull=False, purge_after__gt=database_clock()
     )
-    return _with_latest(deleted).order_by("-deleted_at", "-id")
+    return _as_shown(deleted).order_by("-deleted_at", "-id")
 
 
 def get_monitor(pk: int, caller: Actor) -> Monitor:
@@ -232,6 +243,9 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
             after=_audited(monitor),
             subject=contact,
         )
+        if monitor.availability_target is not None:
+            target_history.start(monitor)
+            monitor = get_monitor(monitor.pk, actor)
     if monitor.is_public:
         status_page.invalidate()
     return monitor
@@ -260,6 +274,14 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
             _audited(monitor)
             | ({"url_changed": True} if monitor.url != before["url"] else {}),
         )
+        if monitor.availability_target != before["availability_target"]:
+            target_history.change(
+                MonitorTargetVersion,
+                monitor.availability_target,
+                monitor_id=monitor.pk,
+            )
+        # Its row is still locked: a deletion meanwhile cannot make this a 404.
+        monitor = get_monitor(monitor.pk, actor)
     # A monitor made private must leave the page now, not when the cache expires.
     if was_public or monitor.is_public:
         status_page.invalidate()
@@ -529,7 +551,7 @@ def move_monitor(actor: Actor, monitor: Monitor, team_id: int | None) -> Monitor
                 {"team_id": before},
                 {"team_id": team_id},
             )
-    return monitor
+        return get_monitor(monitor.pk, actor)
 
 
 def check_monitor_now(actor: Actor, monitor: Monitor) -> CheckNowResult:
