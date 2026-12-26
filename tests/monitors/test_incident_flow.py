@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from django.db import connection
 from django.utils import timezone
 
 from monitors import incident_rules, services
@@ -402,6 +403,38 @@ def test_evaluate_reports_nothing_during_maintenance(monitor, fake_check):
     check(monitor, fake_check, 3, ok=False)
 
     assert set(incident_rules.evaluate_incidents(monitor).values()) == {Action.NOTHING}
+
+
+ENDED_INCIDENTS = """
+INSERT INTO incidents (monitor_id, kind, opened_at, resolved_at, cause)
+SELECT %(monitor)s, 'availability', ended - interval '5 minutes', ended, ''
+FROM (
+    SELECT %(now)s::timestamptz - n * interval '1 hour' AS ended
+    FROM generate_series(1, 3000) AS n
+) AS past
+"""
+INCIDENTS_READ = """
+SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables
+WHERE schemaname = current_schema() AND relname = 'incidents'
+"""
+
+
+def test_a_check_does_not_read_every_incident_its_monitor_ever_had(monitor):
+    """Incidents are kept for good, and every check asks when the last one ended."""
+    now = timezone.now()
+    with connection.cursor() as cursor:
+        cursor.execute(ENDED_INCIDENTS, {"monitor": monitor.pk, "now": now})
+        cursor.execute("ANALYZE incidents")
+        cursor.execute(INCIDENTS_READ)
+        (before,) = cursor.fetchone()
+
+        standing = incident_rules.reread_window(monitor)
+
+        cursor.execute(INCIDENTS_READ)
+        (after,) = cursor.fetchone()
+    assert standing is not None
+    assert standing.last_ended == {"availability": now - timedelta(hours=1)}
+    assert after - before <= len(Incident.Kind)
 
 
 def test_a_check_in_a_window_reads_the_open_incident_and_nothing_more(
