@@ -50,6 +50,8 @@ monitors/clients.py
 monitors/checks.py
 monitors/alerting.py
 monitors/routing.py
+# Who may read a monitor
+monitors/reading.py
 monitors/validators.py
 # Mail: TLS, header safety, the request and tenant guards, the redaction, the limits
 core/mail.py
@@ -226,6 +228,8 @@ tests/core/test_system_checks.py
 tests/test_project_files.py
 # Jobs that delete data for good, and the holds on a deleted organization's slug
 monitors/purge.py
+# What a purge does to an alert route: never widened
+monitors/routes.py
 monitors/retention.py
 orgs/management/commands/purge.py
 orgs/management/commands/purge_dry_run.py
@@ -239,6 +243,7 @@ tests/orgs/test_organization_purge_columns.py
 tests/orgs/test_organization_deletion.py
 tests/orgs/test_organization_deletion_race.py
 tests/monitors/test_purge*.py
+tests/monitors/test_rout*.py
 # The audit trail
 audit/
 orgs/operator_log.py

@@ -20,6 +20,14 @@ LimitName: TypeAlias = Literal[  # noqa: UP040
     "destination_pings_per_minute",
     "destination_pings_per_hour",
     "manual_retries_per_hour",
+    "max_organization_destinations",
+    "max_personal_destinations",
+    "max_monitor_destinations",
+    "max_organization_routes",
+    "max_personal_routes",
+    "max_monitor_routes",
+    "max_tags",
+    "max_monitor_tags",
 ]
 
 
@@ -45,6 +53,16 @@ class Limits:
     # Deliveries sent again by hand in a clock hour, every destination's together
     # (notifications/resend.py).
     manual_retries_per_hour: int = 60
+    # Destinations not deleted, by layer: at most 50 for one incident (docs/adr/0070).
+    max_organization_destinations: int = 40
+    max_personal_destinations: int = 5
+    max_monitor_destinations: int = 5
+    # Alert routes, by layer.
+    max_organization_routes: int = 200
+    max_personal_routes: int = 10
+    max_monitor_routes: int = 10
+    max_tags: int = 100
+    max_monitor_tags: int = 20
 
 
 def limits_of(organization: Organization) -> Limits:

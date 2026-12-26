@@ -89,6 +89,9 @@ class Destination(models.Model):
     created_at = models.DateTimeField(db_default=Now())
     deleted_at = models.DateTimeField(null=True, blank=True)
     purge_after = models.DateTimeField(null=True, blank=True)
+    # True: a trigger gives it a route without filters (docs/adr/0070). Every insert
+    # that leaves it out does, the previous release's included.
+    needs_route = models.BooleanField(db_default=True, editable=False)
     # Emptied by the purge: no secret or configuration left, kept as a name for
     # the deliveries that still name it (docs/adr/0059).
     purged_at = models.DateTimeField(null=True, blank=True)

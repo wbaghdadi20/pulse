@@ -62,7 +62,8 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    2026-12-02). `ApiKey.created_by` is the third such column: nullable, written only by `apikeys.services.create_key`
    with the caller's membership read again after the organization lock, and it may name a membership that has ended
    (a key outlives its creator). A fourth, `Destination.membership_id` (for
-   personal destinations), has no writer and no checker yet: the change that first writes it adds both. A new such
+   personal destinations), has no writer and no checker yet: the change that first writes it adds both. A fifth,
+   `AlertRoute.contact_id` (a route's filter), is the same: no writer and no checker yet (ADR 0070). A new such
    column gets a checker next to `contact_problems()`,
    `team_member_problems()` and `api_key_creator_problems()` in `tests/conftest.py`, and a line in that amendment's
    SQL query.

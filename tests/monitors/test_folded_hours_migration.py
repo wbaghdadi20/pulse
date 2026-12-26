@@ -9,10 +9,9 @@ import pytest
 from django.core.management import call_command
 from django.db import connection
 
-from monitors.models import FoldedHour, Monitor
+from monitors.models import FoldedHour
 from orgs.models import Organization
 from orgs.template import TEMPLATE_SCHEMA, _compose, template_is_current
-from tests.conftest import create_monitor
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
 
@@ -55,9 +54,14 @@ def migrate() -> None:
 def monitor_with_a_history(org: Organization) -> int:
     """Created a month before the history began; its interval changed on the 2nd, it
     was deleted on the 3rd and restored on the 4th. The old trigger wrote the last."""
-    with org:
-        monitor = create_monitor(None, interval_s=10)
-        Monitor.objects.filter(pk=monitor.pk).update(created_at=CREATED)
+    # In SQL: the model has columns this schema does not have yet.
+    ((monitor,),) = query(
+        org.schema_name,
+        "INSERT INTO {}.monitors (name, url, is_public, method, timeout_s, interval_s,"
+        " created_at, next_check_at) VALUES ('backend', 'http://target:8000/', false,"
+        " 'GET', 5, 10, %s, now()) RETURNING id",
+        CREATED,
+    )
     query(org.schema_name, "DELETE FROM {}.monitor_interval_periods")
     for interval_s, since, until in (
         (10, HISTORY, HISTORY + DAY),
@@ -68,7 +72,7 @@ def monitor_with_a_history(org: Organization) -> int:
             org.schema_name,
             "INSERT INTO {}.monitor_interval_periods"
             " (monitor_id, interval_s, since, until) VALUES (%s, %s, %s, %s)",
-            monitor.pk,
+            monitor,
             interval_s,
             since,
             until,
@@ -76,9 +80,9 @@ def monitor_with_a_history(org: Organization) -> int:
     query(
         org.schema_name,
         "UPDATE {}.monitors SET interval_s = 60 WHERE id = %s",
-        monitor.pk,
+        monitor,
     )
-    return int(monitor.pk)
+    return int(monitor)
 
 
 def counting(org: Organization) -> list[tuple[int, datetime]]:

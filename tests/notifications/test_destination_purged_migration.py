@@ -49,7 +49,7 @@ def test_it_applies_undoes_and_applies_again(acme, globex):
 
 def test_it_refuses_to_undo_while_an_emptied_destination_exists(acme):
     with acme:
-        destination = create_destination(deleted=True)
+        destination = create_destination(deleted=True, routed=False)
         Destination.objects.filter(pk=destination.pk).update(
             credentials_ciphertext=None,
             key_id="",

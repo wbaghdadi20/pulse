@@ -231,6 +231,9 @@ set inactive (`target_purged`). Routes and tags do not exist yet; ticket 49 adds
 that statement to the monitor and destination steps, in their transaction. No
 empty hook is built ahead of it.
 
+Built 2026-12-26 with the routes, [ADR 0070](0070-alert-routes.md), "What a purge does to
+a route": a route also keeps an emptied destination's row, as a delivery does.
+
 ### Decision
 
 The options marked chosen. `orgs.tasks.purge_deleted` (beat `purge-deleted`)
@@ -291,8 +294,9 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
 - No lock timeout and no batch limit: one monitor is one transaction. A DELETE
   waiting on the hourly roll-up's row lock waits for that transaction.
 - Nothing can be restored after `purge_after`, purged or not.
-- An emptied destination stays, by name, type and scope, while a delivery names
-  it: until delivery retention (ticket 61), so for good until then. Its name can
+- An emptied destination stays, by name, type and scope, while a delivery or a
+  route names it: until delivery retention (ticket 61) and an admin deleting its
+  routes ([ADR 0070](0070-alert-routes.md)), so for good until then. Its name can
   be sensitive ("CEO personal mail"); it is the documented exception to "no name
   remains", which is about monitors (the owner's decision, 2026-12-16).
 - What a destination's purge removes is its row's secret and configuration, and
@@ -309,7 +313,7 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
   monitor's and the destination's entries (asked of the owner).
 - More than a few restores asked for after `purge_after` in a quarter: a longer
   grace period, or a way back.
-- Ticket 49 (routes) or 37 (secret rotation) is built: its rule or columns join
+- Ticket 37 (secret rotation) is built: its rule or columns join
   the steps.
 
 ## Amended 2026-12-16: delivery history after a purge

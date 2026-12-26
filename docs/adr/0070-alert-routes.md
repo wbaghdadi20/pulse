@@ -1,0 +1,305 @@
+# 70. Alert routes
+
+- Status: accepted. Built 2026-12-26: the tables, who an opening goes to, an incident's
+  severity, what a purge does to a route. No endpoint yet: until there is one, every
+  destination has one route without filters and receives everything, as before. Changed
+  2026-12-27, before the merge: filters are judged before a destination's state, and a
+  destination's purge leaves the routes to it enabled.
+- Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database holds),
+  [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then contract),
+  [ADR 0044](0044-audit-log.md) (audit), [ADR 0046](0046-destinations.md)
+  (destinations), [ADR 0054](0054-delivery-per-destination.md) (deliveries),
+  [ADR 0059](0059-purge.md) (the purge; its section "Routes" is settled here).
+
+## Context
+
+Every active destination of an organization gets every alert. A team that wants
+everything in a channel and only critical outages on its on-call receiver cannot say so,
+and an alert that reaches nobody looks like one that was sent.
+
+A route says which alerts go to a destination. It must never fail silently: not when
+what it names is removed, not during an upgrade, not after a rollback.
+
+## Decision
+
+A route sends to one destination. Each of its filters is empty (anything) or names one
+value: the monitor, its team, its contact, its tags (any of them), the incident's kind,
+a lowest severity. **All its filters must match.** A destination that several routes
+match is told once.
+
+Three layers, by whose the route is:
+
+| Layer | Sends to | Applies |
+| --- | --- | --- |
+| `organization` | the organization's destinations | when the monitor's `alert_mode` is `additive`; a fallback route only as below |
+| `personal` | a person's own destination | when that person is the monitor's contact |
+| `monitor` | the monitor's own destination | always, for that monitor |
+
+A monitor set to `override` leaves out the organization's routes, but not its fallback
+routes.
+
+**Filters are judged first, then whether a destination can be used** (active, not
+deleted). A *primary* is a destination of the organization or of the monitor that a
+matching route, not a fallback one, sends to; a *backup*, one that a matching fallback
+route sends to. In this order:
+
+| An opening whose | is told to | reason |
+| --- | --- | --- |
+| primaries include a usable one | every usable primary; the backups stand by | none |
+| primaries are all switched off, deleted or purged | the usable backups, now | `destination_not_usable` |
+| monitor is set to `override` and has no enabled route of its own at all | the usable backups, now | `no_own_route` |
+| event matches no route to a primary, otherwise | nobody, no backup either | `no_matching_route` |
+
+- A route that a filter leaves out was left out on purpose: no backup takes its place,
+  whatever became of its destination. Somebody disabling every route of an `override`
+  monitor is the third row, not the last.
+- **The contact's own destination is told besides, and decides nothing**: it is no
+  primary, stops no backup and changes no reason. An alert only it receives counts as
+  not covered.
+- The backups that stand by are those a later failure of the primaries may tell. Nothing
+  keeps them or tells them yet: that comes with the fallback.
+
+- A monitor has a severity, `info`, `warning` or `critical` (the default). **An incident
+  keeps the one its monitor had when it opened**, and the webhook body says it
+  (`severity`).
+- An opening is routed by **the monitor row it locks**, not by the one its check read
+  earlier: a monitor that changed team or contact meanwhile tells the new one.
+- **An ending reads no route.** It goes to those told the opening (ADR 0054).
+- An opening told to no destination of the organization or of the monitor writes one
+  line, `alert_not_routed`, with the alert's and the monitor's ids and the reason above.
+
+`monitors.routing.Routes.decide` is the one function that decides, for a real opening and
+for whatever will show in advance who would be told.
+
+## Options
+
+### What a filter and a destination's state decide
+
+| Option for `override` | Gives | Costs |
+| --- | --- | --- |
+| **Filters first, then availability** (chosen) | whether a filter leaves an alert out never depends on a destination's state | the reason must be worked out before the destinations are looked at |
+| Any usable route of the monitor counts, matching or not | one question | a warning that a critical-only route leaves out reaches the backup once that route's destination is off; and an alert whose own destination is off reaches nobody while an unrelated route is usable. Both were seen on a real opening |
+
+A critical incident therefore does not always reach everybody a lesser one does: a
+warning whose primary is off goes to the backup, and as critical it may match a second,
+usable primary instead. It is always covered when the lesser one is.
+
+### One table or three
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **One table, with its layer** (chosen) | one matcher, one list, one purge rule | a check constraint keeps the filters a layer may not have empty |
+| One table per layer | no such constraint | every rule written three times |
+
+The whole schema comes at once, though endpoints write some columns only later: a
+rollback between two later releases then meets no missing column. That a route sends
+only to a destination of its own layer is checked when it is written and again when it
+is read; neither the layer nor the destination's scope ever changes.
+
+### Match in SQL or in Python
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| One SQL predicate | a list of monitors can be filtered in the database | a subquery per monitor and route for tags; hard to read |
+| **Read the routes once, match in Python** (chosen) | plain rules, tested against a second reading of them; the cost hardly depends on tags | a filter on a list computes the ids first |
+
+Measured on Postgres 16 with 200 routes of 100 tags each, 20 tags per monitor and no
+match, the worst case; medians of 5 on a busy machine, so upper bounds:
+
+| Monitors | One event, SQL | A page of 100, SQL | A page of 100, Python |
+| --- | --- | --- | --- |
+| 50 | 26 ms | 841 ms | 37 ms |
+| 1,000 | 10 ms | 190 ms | 56 ms |
+| 5,000 | 7 ms | 172 ms | 52 ms |
+
+An opening reads its routes in one query and its monitor's tags in another.
+
+### Destinations that exist, or that the previous release makes
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The migration gives each destination not purged a route without filters, and a trigger gives one to each inserted with `needs_route`** (chosen) | every destination receives what it did: an inactive or a deleted one too, once back; one made by the previous release while it serves too | a column and a trigger, dropped one release later |
+| The migration alone | nothing to drop | a destination made during the upgrade or a rollback silently receives nothing |
+| "No route" means "everything" | no trigger | removing a destination's last route would send it everything |
+
+`needs_route` is true by default in the database: the previous release does not name it.
+
+### What a purge does to a route
+
+| Purged | The organization's route | A personal route | The monitor's route |
+| --- | --- | --- | --- |
+| Its destination | stays as it is, and so does the emptied row it names, until an admin deletes the route | deleted | as the organization's |
+| The monitor it names | `monitor_id` null and disabled, `target_purged` | the same | deleted |
+
+| Option for a route that names a purged monitor | Gives | Costs |
+| --- | --- | --- |
+| **Keep it, disabled, with the reason** (chosen) | an admin sees what stopped and why | a row somebody must delete |
+| Cascade | nothing to clean | the route is gone and nobody is told |
+| Only empty the filter | one statement | the route now matches **every** monitor |
+
+| Option for a route to a purged destination | Gives | Costs |
+| --- | --- | --- |
+| **Leave it enabled** (chosen) | the opening goes to the backup the day after the purge as the day before: the route matches, its destination is not usable | an enabled route to a destination that is gone; what lists routes must show that it cannot be used |
+| Disable it | an admin sees what stopped | the reason turns from `destination_not_usable` to `no_matching_route` that night, and the backup stops with it |
+| Disable it, and match it all the same for that reason | both | one reason with two meanings: a route that lost its monitor must never match |
+
+Every change is in the audit log, by `system`, in the purge's transaction, with the old
+`monitor_id`. A purge that must wait changes no route.
+
+A team that a route names cannot be deleted: its foreign key refuses.
+
+### After a rollback
+
+The previous release's purge knows no route. Its `DELETE` of a destination or a monitor
+that a route names would be refused by the foreign key: that night's run fails for the
+object, and **the destination's secret is kept past its `purge_after`**, every night
+until the next upgrade. Tried with that release's code: 2 of 3 due objects failed, each
+night.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Say it in the upgrade notes | nothing to build | secrets kept longer than promised |
+| Foreign keys that cascade or set null | no trigger | routes vanish, or widen to every monitor, with nothing recorded |
+| **Triggers that treat the routes before the row goes** (chosen) | the old purge succeeds, secrets go on time, each route's end is in the audit log | three functions, dropped one release later |
+
+- A destination deleted: its routes are deleted and audited, then it goes. They are not
+  kept disabled, since the row they name goes. Suppressing the `DELETE` and emptying the
+  row instead would keep them listed, but the old purge would record `deleted` for a row
+  that stays, and find it due again every night.
+  Until the next upgrade nothing reads them; after it, an alert only they matched has no
+  matching route, and so no backup.
+- A destination emptied: as in the table above.
+- A monitor deleted: as in the table above. The monitor's own destinations are marked
+  deleted and due, so the destination step of the same run purges them.
+
+This release's services treat the routes first, so the triggers find nothing left. The
+exception is a monitor's own destinations: nothing makes one yet, and the change that
+does must also purge them in `monitors/purge.py` before these triggers go. It must lock
+those destinations before the monitor's routes (`lock_routes_naming`), since a
+destination's purge locks the destination, then its routes: the other way round, two
+purges at once deadlock (reproduced with rows made by hand).
+
+The route a trigger gives a new destination has no audit entry of its own;
+`destination.created` stands for it.
+
+**Proven with the previous release's code** (main at `361286e5`) on a database this
+migration had upgraded: an opening reached all four usable destinations, one made after
+the rollback included; the night's purge removed or emptied everything due with no
+failure, and the second night found nothing. Without the triggers the same run failed for 2 of its
+3 objects. Its own tests for monitors, notifications and teams: 2,498 passed; the 35
+that failed and 7 errors are tests of older migrations undone under newer tables, a
+list of columns, and two tests that change a destination's id by hand.
+
+Tried again once a route to a purged destination stayed enabled, with `main` at
+`c842aed7`: two nights, no failure; the emptied destination's route was still enabled,
+the deleted one's had gone, with its audit entry.
+
+What a rollback still changes:
+
+- **Every alert goes to every usable organization destination again**, whatever the
+  routes say. Personal and monitors' own destinations get nothing.
+- Deleting a team that a route names answers 500 instead of a 409. Nothing is deleted,
+  and no secret is involved. The previous release maps one constraint by name, to "has
+  1 monitor", which would be false here.
+
+### The migration itself
+
+The new tables reference `teams`, `monitors` and `destinations`, and `incidents` and
+`monitors` get columns, while the previous release writes all four. A migration that
+holds one of them and waits for another can meet a transaction that did the reverse:
+Postgres then ends one of the two ("deadlock detected"), the migration or a request.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| One migration, its locks in an order the previous release follows | one file | there is no such order: an opening locks `monitors`, then `incidents`; the message of a delivery reads `incidents`, then `monitors`; deleting a team locks its row, then `monitors`, then writes `teams` |
+| **Four migrations, each its own transaction, each locking one of those tables** (chosen) | whatever order a transaction takes, the migration never holds what it waits for | four files; the foreign keys are added after the tables |
+
+- `monitors` 0046: the new tables, `incidents`. 0047: `teams`. 0048: `monitors`. 0049:
+  `destinations`, with the backfill. `notifications` 0010 locks `destinations` alone too.
+- 0049 locks `destinations` before the new tables, as the trigger of 0048 does.
+- Stopped between two, the previous release goes on, and the next run does the rest.
+- `tests/monitors/test_route_migration_locks.py` holds the rule: it reads what each step
+  has locked, and pauses the previous release's transactions while the steps run. With
+  one migration, a team's deletion and an alert's reading ended in a deadlock there.
+- With that release's own code (main at `ff1e049b`) paused between its locks, in an
+  opening, the deletion of a team or a monitor, both purges and a destination's change,
+  the steps and the transaction both ended, in eight cases of eight.
+
+No step rewrites a table: each new column has a constant default. How long each holds its
+table, from its first lock on it to the end of its commit, per organization:
+
+| Step | Table | Median / max |
+| --- | --- | --- |
+| `notifications` 0010 | `destinations` | 2.3 / 3.8 ms |
+| 0046, with `incidents` in the middle | `incidents` | 159 / 253 ms |
+| 0047 | `teams` | 1.6 / 2.9 ms |
+| 0048 | `monitors` | 54 / 135 ms |
+| 0049 | `destinations` | 25 / 31 ms |
+
+Measured with `migrate_all` on a quiet machine, Postgres 16, 103 schemas of up to 200
+monitors, no other traffic, from Postgres's statement log. The whole run took 40 s, about
+0.4 s a schema.
+
+Most of that time is Django preparing the next statements, so 0046 changes `incidents`
+last. Both orders in turn on one busy machine, 200,000 incidents, 8 runs each: 310 ms at
+the median with 27 statements after the first lock, 37 ms (at most 54) with 8. Reading the
+rows for the check constraint grows with them: 57 ms for 1,000,000.
+
+Not measured: many monitors or destinations in one organization, and waits under live
+traffic. The checks of an organization wait while `monitors` or `incidents` is locked. A
+step waits at most 5 s for its lock, then `migrate_all` stops and can be run again.
+
+## Limits
+
+Defaults in `orgs/limits.py`, per organization later. Only named now: each is enforced
+by the change that lets people create the thing.
+
+| Limit | Default | Evidence, or the assumption and how to check it |
+| --- | --- | --- |
+| Organization destinations | 40 | With 40 + 5 + 5 = 50 receivers that all hang, the last one's first try comes after 253 s; with 60, after 303 s, past the 5 minutes planned before a fallback. Simulated from the pacing of ADR 0054 (4 processes, 2 at once per organization, a 10 s timeout), without the hourly quota or mail. Check with a run of a real alert storm |
+| Destinations per person, and per monitor | 5, 5 | Assumed: one of each type and a spare. Check the largest counts in use |
+| Organization routes | 200 | Measured above at 200 |
+| Routes per person, and per monitor | 10, 10 | Assumed: two per destination. An event reads at most 200 + 10 + 10 |
+| Tags | 100 | Measured above with every route carrying 100 |
+| Tags per monitor | 20 | A page of 100 monitors then carries 2,000, about 70 KB. Check on real tags |
+
+A limit per layer, not one for all: any member could otherwise fill it with personal
+destinations, and an admin could not add the on-call channel.
+
+What they add up to:
+
+- One event reaches at most 50 destinations, one delivery each; one incident, with its
+  one ending, makes at most 100 deliveries.
+- If all 50 receivers fail, one event needs about 650 attempts (13 each, simulated),
+  more than the organization's hourly 600 (`deliveries_per_hour`): its other alerts
+  wait. Other organizations' do not.
+- If they work, 600 an hour is six incidents at the largest fan-out, or fifty monitors
+  going down and recovering with 6 destinations each.
+
+## Known limits
+
+- Whoever may change a monitor may lower its severity, and so take it out of a
+  critical-only route. They could already change its URL or put it in maintenance.
+- Nothing shows a route, nor a tag, nor changes a severity, through the API yet.
+- **A purged destination's emptied row stays, with its name**, even one that no delivery
+  names, which the previous release deletes: its route still names it, and nobody can
+  delete a route yet. The deliveries' retention does not release it. Its secret and its
+  configuration are gone. It ends when an admin can delete a route.
+- `alert_routes.contact_id` is a membership id in another schema, with no foreign key.
+  Nothing writes one yet: the change that does also checks it, and disables the route
+  when the person leaves.
+- An `incidents` row from before this release, or written by the previous one, is
+  `critical`.
+
+## When to revisit
+
+- One release after this one: drop the triggers, their functions and
+  `destinations.needs_route`, marked `# contract:`.
+- `alert_not_routed` lines in an organization that has destinations: somebody expects an
+  alert that no route sends. Show it where they look, not only in the log.
+- Reading the routes shows in the time of an opening: more than 200 routes, or tags on
+  most of them.
+- An alert storm in which first tries come later than 5 minutes: fewer destinations per
+  organization, or more deliveries at once.
+- An organization asks for a filter that is not "all of these": routes that exclude, or
+  a rule language. Several routes to one destination already say "or".

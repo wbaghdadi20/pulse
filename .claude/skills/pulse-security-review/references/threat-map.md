@@ -11,14 +11,14 @@ nothing else fits.
 | The diff touches | Areas |
 |---|---|
 | `orgs/middleware.py`, `orgs/tenancy.py`, `orgs/lookup.py`, `orgs/template.py`, `orgs/schemas.py`, `orgs/tenant_urls.py`, `config/urls*.py`, a schema switch | 1, 3 |
-| `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, a write in `*/services.py`, a new route | 2, 3 |
+| `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, `monitors/reading.py`, a write in `*/services.py`, a new route | 2, 3 |
 | A new or changed error, status, list, or lookup by email or slug | 3 |
 | `core/ssrf.py`, `core/outbound.py`, `monitors/clients.py`, `checks.py`, `validators.py`, `alerting.py`, `routing.py`, `core/mail.py`, a new outbound call | 4 |
 | A field that could hold a credential, URL fields, `core/logs.py` | 5 |
 | `core/encryption.py`, `orgs/sealed.py`, `reencrypt_secrets.py`, `check_secrets.py` | 5 |
 | `notifications/` | 1, 2, 4, 5, 8 |
 | `orgs/invite_mail.py` | 3, 4, 5 |
-| `orgs/models.py`, `orgs/releases.py`, `orgs/purge.py`, `orgs/checks.py`, `orgs/onboarding.py` and its commands, `orgs/slug_holds.py`, `orgs/slugs.py`, `hold_slug.py`, `purge_dry_run.py`, `monitors/purge.py`, `monitors/retention.py` | 1, 12 |
+| `orgs/models.py`, `orgs/releases.py`, `orgs/purge.py`, `orgs/checks.py`, `orgs/onboarding.py` and its commands, `orgs/slug_holds.py`, `orgs/slugs.py`, `hold_slug.py`, `purge_dry_run.py`, `monitors/purge.py`, `monitors/routes.py`, `monitors/retention.py` | 1, 12 |
 | `audit/`, `orgs/operator_log.py` | 1, 5 |
 | `core/exception_handler.py`, `core/views.py`, `monitors/state.py`, `monitors/status_page.py` | 3, 10 |
 | `core/system_checks.py`, `core/startup.py`, `core/management/commands/flush_redis.py`, `config/env.py`, `.dockerignore`, `.grype.yaml`, `docs/DEPLOY.md` | 11 |

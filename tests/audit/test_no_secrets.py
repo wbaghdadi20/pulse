@@ -40,6 +40,8 @@ from tests.accounts.test_signup_organization import SIGNUP
 from tests.conftest import (
     MONITOR_PAYLOAD,
     TenantClient,
+    create_destination,
+    create_route,
     enrol,
     handed,
     membership_of,
@@ -244,6 +246,10 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
             deleted_at=timezone.now() - timedelta(days=500),
             purge_after=timezone.now() - timedelta(days=1),
         )
+        create_route(
+            create_destination("Its own", routed=False), "monitor", monitor_id=monitor
+        )
+        create_route(create_destination("ERP", routed=False), monitor_id=monitor)
         assert isinstance(monitor_purge.purge(monitor), Purged)
     ok(owner.delete(f"/api-keys/{made['id']}/"))
 

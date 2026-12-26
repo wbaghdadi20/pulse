@@ -26,7 +26,7 @@ from orgs.purge import (
     Waiting,
 )
 
-from . import daily
+from . import daily, routes
 from .alerting import group_key_for_monitor
 from .models import (
     Alert,
@@ -100,6 +100,7 @@ def purge(pk: int) -> Outcome:
         if monitor is None:
             return Gone()
         now = database_clock()
+        routes.lock_routes_naming(monitor)
         rows = history.delivery_rows(_deliveries(pk).select_for_update(no_key=True))
         reason = _waits_for(monitor, history.in_flight(rows, now))
         if reason is not None:
@@ -163,6 +164,7 @@ def _delete(monitor: Monitor) -> dict[str, int]:
         "checks": delete_at_once(Check.objects.filter(monitor=monitor)),
         "hours": delete_at_once(CheckHour.objects.filter(monitor=monitor)),
     }
+    routes.monitor_leaving(monitor)
     delete_at_once(Monitor.all_objects.filter(pk=monitor.pk))
     return counts
 
