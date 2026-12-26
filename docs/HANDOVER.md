@@ -172,7 +172,6 @@ until it is built.
 | 59 | BGERP-12304 | Rate limits per person |
 | 60 | BGERP-12302 | Audit reading, retention and protection |
 | 61 | BGERP-13092 | Data retention for every kind |
-| 62 | BGERP-12746 | Unused sessions expire |
 | 63 | BGERP-12747 | A session ends after 10 wrong passwords in a row |
 | 64 | BGERP-12320 | One status rebuild at a time |
 | 65 | BGERP-12586 | Stable status URLs |
