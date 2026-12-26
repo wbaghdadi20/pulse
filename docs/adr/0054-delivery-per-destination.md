@@ -429,12 +429,38 @@ destination's secret (`notifications/signing.py`).
 | Ed25519 | A receiver's leak forges nothing | Keys to publish and rotate; fewer receivers can check it |
 
 - **The receiver enforces the window.** Only it knows its clock and its tolerance. The
-  README's guide and the catcher use 300 s.
+  README's guide and the catcher use 300 s ("Why 300 s and 7 days", below).
 - **Every attempt is signed again**, so a retry an hour later is not stale.
 - **The time is the attempt's**, read once from the database's clock at the claim, not
-  read again at the signature. It can be as old as the attempt's lease (70 s at the
-  longest `PULSE_DELIVERY_TIMEOUT_S`): the claim is checked right before the request.
+  read again at the signature. The whole attempt ends within its hard limit, 2T + 5 s, so
+  the time is at most that old when the request leaves: 15 s with the default
+  `PULSE_DELIVERY_TIMEOUT_S` (5), 65 s with the longest (30). One exception: when the
+  destination's type cannot be read as the message is queued, the message carries a
+  mail's limit, 135 s at most, still well inside 300 s.
 - **The header is a list**: a second `v1=` value can follow when secrets rotate.
+
+**Why 300 s and 7 days.** Both are advice to receivers; Pulse enforces neither.
+
+- *The window has a floor*: the age a genuine request can have, 65 s at most, plus the
+  difference between the database's clock and the receiver's. 300 s leaves 235 s for the
+  clocks. Below 65 s, a slow attempt could be refused as a replay.
+- *It has no sharp ceiling*: inside it, a replay is still dropped by `delivery_id`, as long
+  as the receiver keeps ids for longer than the window. A shorter window protects only a
+  receiver that keeps no ids.
+- *300 s is also what others use*: the default of [Stripe's libraries](https://docs.stripe.com/webhooks),
+  [Slack's advice](https://docs.slack.dev/authentication/verifying-requests-from-slack) and the
+  [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) reference library. None of
+  them says why, so the floor above is the reason here, not their choice.
+- *Assumed, not measured*: that receivers' clocks are within 235 s of Pulse's. To check it:
+  a receiver logs its clock minus `X-Pulse-Timestamp`; in Pulse, a wrong clock shows as 401
+  on every attempt and `receiver_auth_refused` in the delivery log.
+- *Ids for 7 days cover every repeat Pulse makes by itself*: no attempt starts once a
+  delivery is older than `PULSE_DELIVERY_MAX_AGE_HOURS`, 168 at most. At the limit of 600
+  attempts an hour for an organization, that is at most 100,800 ids of 36 characters, about
+  3.6 MB, and it does not grow with the months.
+- *They do not cover a retry by hand made later*: its age counts from the retry (ADR 0063).
+  It is a `failed` or `expired` delivery, which the receiver has handled only if its answer
+  was lost. One that must never act twice keeps the ids for good.
 
 **What the body says.** Pulse's own fields are the same for every event: `version` (1),
 `event_id`, `event`, `organization_id`, `organization`, `occurred_at`, `delivery_id` and
@@ -504,6 +530,8 @@ there, and only there, the catcher also takes a body-only signature
 - "Sent" means the receiver or relay accepted it; a later bounce is not seen.
 - Pulse cannot tell whether a receiver checks the signed time: one that does not
   accepts a captured request for ever.
+- A receiver that forgets ids after 7 days takes a later retry by hand as new, even if it
+  had handled the delivery and only its answer was lost.
 - A receiver whose clock is more than its window off refuses every webhook (401, retried
   until the window ends, then `receiver_auth_refused`).
 - The body's format is held by tests (`tests/monitors/test_alerts.py`), not by CI's
@@ -529,6 +557,10 @@ there, and only there, the catcher also takes a body-only signature
 
 - A receiver may not hold a secret that can sign (a customer's rule, or one endpoint
   shared by several parties): Ed25519 as a second signature scheme, `v2`.
+- `PULSE_DELIVERY_TIMEOUT_S` may go above 30, or an attempt gains a network step: the
+  window's floor (2T + 5 s) moves, and the guide's 300 s with it.
+- Receivers report genuine requests refused as stale: their clocks differ by more than
+  assumed; measure the difference before changing the window.
 - A field must change or go: the body's `version` 2, announced as ADR 0041 says.
 - The delivery log shows deliveries that failed at the end of the window and were
   sent by a manual retry within the next hour more than a few times a month: a

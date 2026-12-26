@@ -2523,7 +2523,9 @@ For whoever writes a webhook's receiver. Check each request before you act on it
    comma-separated list, one value today. Accept if any matches, and ignore values
    that do not start with `v1=`.
 4. Refuse a timestamp more than 5 minutes from your clock, in either direction.
-   Keep the clock synchronized (NTP).
+   Keep the clock synchronized (NTP). A genuine request can be 65 s old when it
+   leaves Pulse, so never use less than that plus your clock's error
+   ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Signed time and version_).
 5. Drop a repeat by the body's `delivery_id`, which is also the `webhook-id` header.
    Trust the body's: the header is not signed. Answer a repeat 200. Remember the id
    together with the alert, only once it is stored: if you remember it first and then
@@ -2558,8 +2560,10 @@ def received(headers, raw_body, secret):
 
 **The window and the ids do different jobs.** The window stops someone who captured
 a request from sending it again later. The ids stop Pulse's own repeats, which are
-signed afresh and can come days later (a retry by hand, _The delivery log_): keep
-them at least 7 days (`PULSE_DELIVERY_MAX_AGE_HOURS`'s upper bound is 168).
+signed afresh and can come days later: keep them at least 7 days, the longest Pulse
+goes on by itself (`PULSE_DELIVERY_MAX_AGE_HOURS`, 168 at most). A person can send a
+`failed` delivery again even later (_The delivery log_): if acting twice would do
+harm, keep the ids for good.
 
 **Which id names what:**
 
