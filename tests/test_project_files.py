@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from core import backup_status
-from core.system_checks import MAX_DELIVERY_TIMEOUT_S
+from core.system_checks import MAX_BACKUP_INTERVAL_HOURS, MAX_DELIVERY_TIMEOUT_S
 from monitors.tasks import CHECK_TIME_LIMIT_S, TICK_TIME_LIMIT_S
 from notifications.deliveries import attempt_time_limit_s
 from tests.test_supply_chain import ComposeLoader
@@ -624,6 +624,12 @@ def test_the_api_reads_the_backups_status_and_cannot_write_it():
         f"backup-status:{backup_side.parent}:ro"
     ]
     assert "backup-status" in load("compose.yaml")["volumes"]
+
+
+def test_the_api_and_the_backup_service_accept_the_same_intervals():
+    interval = runpy.run_path(str(ROOT / "backup" / "backup.py"))["INTERVAL_HOURS"]
+
+    assert (interval.low, interval.high) == (1, MAX_BACKUP_INTERVAL_HOURS)
 
 
 def test_only_the_backup_service_reads_the_off_site_secrets():

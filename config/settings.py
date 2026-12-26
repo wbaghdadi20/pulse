@@ -143,6 +143,9 @@ WSGI_APPLICATION = "config.wsgi.application"
 PULSE_DEPENDENCY_TIMEOUT_S = env_int("PULSE_DEPENDENCY_TIMEOUT_S", default=2)
 # Shows /ready/pipeline's signals to `Authorization: Bearer <it>`. Blank: to nobody.
 PULSE_METRICS_TOKEN = env_str("PULSE_METRICS_TOKEN", default="")
+# Read by the backup service (backup/backup.py); here, how old the last good dump may
+# get before /ready/pipeline's `backups` fails.
+PULSE_BACKUP_INTERVAL_HOURS = env_int("PULSE_BACKUP_INTERVAL_HOURS", default=24)
 
 DATABASES = {
     "default": {

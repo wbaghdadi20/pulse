@@ -744,6 +744,16 @@ def test_a_retry_window_as_long_as_the_age_limit_passes(settings):
     assert pulse_errors() == []
 
 
+@pytest.mark.parametrize("hours", [0, 169])
+def test_a_backup_interval_the_backup_service_would_refuse_is_an_error(settings, hours):
+    settings.PULSE_BACKUP_INTERVAL_HOURS = hours
+
+    (error,) = pulse_errors()
+
+    assert error.id == "pulse.E045"
+    assert "between 1 and 168" in error.msg
+
+
 # --- the metrics token (docs/adr/0058) -----------------------------------------
 
 

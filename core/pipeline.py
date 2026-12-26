@@ -1,8 +1,8 @@
 """Is Pulse doing its work? What /ready/pipeline asks (docs/adr/0058).
 
 /ready says this process can serve; these say whether due checks are claimed,
-their results arrive, alerts leave and Redis answers. Each signal is one function in SIGNALS;
-a new one (a queue, backups, the network) is its function and one line there.
+their results arrive, alerts leave, Redis answers and backups are made. Each signal is
+one function in SIGNALS; a new one (the network) is its function and one line there.
 """
 
 import hmac
@@ -10,14 +10,16 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from time import monotonic
+from datetime import UTC, datetime, timedelta
+from time import monotonic, time
 
 import redis
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 from django.db.models import Count
 
+from core import backup_status
+from core.backup_status import Copies
 from core.db import (
     database_clock,
     statements_timed_out,
@@ -35,6 +37,8 @@ DELIVERY_OVERDUE = timedelta(minutes=5)
 FAILURE_WINDOW = timedelta(minutes=15)
 FAILED_ATTEMPTS = 5
 FAILING_ORGANIZATIONS = 3
+# As the backup container's own health check (docs/adr/0052).
+BACKUP_LATE = timedelta(hours=2)
 KEPT_FOR_S = 10.0
 NAMED_AT_MOST = 5
 
@@ -256,11 +260,43 @@ def _deliveries_here(now: datetime) -> tuple[bool, list[tuple[str, int, int]]]:
     return rows[0][0], kinds
 
 
+def backups() -> Verdict:
+    """A dump and its off-site copy were made in time and the latest did not fail
+    (docs/adr/0066). In development, with none yet or no off-site copy, ok."""
+    status = backup_status.read()
+    if status is None:
+        return _missing_backup("no backup status could be read")
+    verdict = _copied(status.dumps, "dumps", "dump")
+    if not verdict.ok:
+        return verdict
+    if status.offsite is None:
+        return _missing_backup("the off-site copy is off")
+    return _copied(status.offsite, "off-site copies", "off-site copy")
+
+
+def _copied(copies: Copies, plural: str, singular: str) -> Verdict:
+    if copies.failing_since is not None:
+        since = datetime.fromtimestamp(copies.failing_since, UTC)
+        return Verdict(False, f"{plural} failing since {since.isoformat()}")
+    if copies.last_good_at is None:
+        return _missing_backup(f"no good {singular} yet")
+    age = timedelta(seconds=time() - copies.last_good_at)
+    if age > timedelta(hours=settings.PULSE_BACKUP_INTERVAL_HOURS) + BACKUP_LATE:
+        hours = int(age / timedelta(hours=1))
+        return Verdict(False, f"the last good {singular} is {hours} h old")
+    return OK
+
+
+def _missing_backup(why: str) -> Verdict:
+    return OK if settings.DEBUG else Verdict(False, why)
+
+
 SIGNALS: dict[str, Callable[[], Verdict]] = {
     "scheduler": scheduler,
     "checking": checking,
     "redis": redis_answers,
     "delivering": delivering,
+    "backups": backups,
 }
 
 

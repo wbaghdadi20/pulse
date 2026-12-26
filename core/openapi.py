@@ -457,7 +457,10 @@ ready_pipeline = extend_schema(
         "through them (`checking`: no check queued more than 120 s ago without one "
         "ending since), alerts leave (`delivering`: no deliveries overdue with "
         "none attempted for 5 minutes, and no relay, Slack or webhook "
-        "receivers in 3 organizations unreachable) and Redis answers (`redis`); 503 otherwise. Without the "
+        "receivers in 3 organizations unreachable), Redis answers (`redis`) and "
+        "backups are made (`backups`: neither the last dump nor its off-site copy "
+        "failed, is 2 hours late or, outside development, is missing or off); 503 "
+        "otherwise. Without the "
         "metrics token the answer is the status alone; a wrong or malformed token "
         "gets the same answer as none, never a 401. Computed at most every 10 s per "
         "server process, each signal given up on after 2 s unless the server is set "
@@ -487,6 +490,7 @@ ready_pipeline = extend_schema(
                     "checking": "ok",
                     "redis": "ok",
                     "delivering": "ok",
+                    "backups": "ok",
                 },
             },
         ),
@@ -507,6 +511,7 @@ ready_pipeline = extend_schema(
                     "checking": "failed",
                     "redis": "ok",
                     "delivering": "ok",
+                    "backups": "ok",
                 },
             },
         ),
