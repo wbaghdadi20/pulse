@@ -2683,6 +2683,35 @@ def test_ssh_and_google_keys_are_files_only_while_restic_runs(directory):
     assert not credentials.exists()
 
 
+def passing_on(line: str, folder: Path) -> Callable[..., Any]:
+    """run_restic, with an ssh that ends only once restic has passed on `line` of its
+    errors: restic may exit first and lose it, most often on a busy machine."""
+    said = folder / "restic-stderr"
+    ssh = folder / "bin" / "ssh"
+    ssh.parent.mkdir()
+    ssh.write_text(
+        f"""#!/bin/sh
+{shutil.which("ssh")} "$@"
+code=$?
+for _ in $(seq 300); do
+  grep -qF '{line}' '{said}' && break
+  sleep 0.1
+done
+exit $code
+"""
+    )
+    ssh.chmod(0o755)
+
+    def run(args: list[str], **kwargs: Any) -> Any:
+        kwargs["env"]["PATH"] = f"{ssh.parent}:{kwargs['env']['PATH']}"
+        with said.open("w") as stderr:
+            result = backup.run_restic(args, **kwargs | {"stderr": stderr})
+        result.stderr = said.read_text()
+        return result
+
+    return run
+
+
 def test_an_ssh_server_whose_host_key_is_not_the_known_one_is_refused(
     directory, sftp_repository, tmp_path, monkeypatch
 ):
@@ -2697,11 +2726,14 @@ def test_an_ssh_server_whose_host_key_is_not_the_known_one_is_refused(
     stranger = replace(sftp_repository, ssh_known_hosts=" ".join([host, *other]))
     fake_dump(directory, DAY)
 
-    assert not backup.offsite_sync(directory, stranger)
+    refusal = "Host key verification failed."
+    run = passing_on(refusal, tmp_path)
+
+    assert not backup.offsite_sync(directory, stranger, run=run)
 
     record = offsite_record(directory)
     assert record["failing_since"] is not None
-    assert record["reason"].endswith("(Host key verification failed.)")
+    assert record["reason"].endswith(f"({refusal})")
     assert record["last_good"] is None
     assert backup.offsite_sync(directory, sftp_repository)
 
