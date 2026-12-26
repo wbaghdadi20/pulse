@@ -1,18 +1,15 @@
 """Destinations and their deliveries are the owner's and the admins': the role's 403 comes before any lookup or
 body, and every answer is no-store."""
 
-from typing import Any
-
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from accounts import services as accounts
 from accounts.authentication import current_access
-from accounts.permissions import RecentPassword
 from core.pagination import AfterIdPagination, BeforeIdPagination
 from orgs.permissions import current_actor
-from orgs.policy import Action
+from orgs.policy import Action, Use
 from orgs.views import ActionsByMethod
 
 from . import log, openapi, ping, resend, services
@@ -39,12 +36,7 @@ class DestinationListView(ActionsByMethod):
     which needs a recent password before the body is read."""
 
     actions = {"GET": MANAGE, "HEAD": MANAGE, "POST": MANAGE}
-
-    def get_permissions(self) -> list[Any]:
-        permissions = super().get_permissions()
-        if self.request.method == "POST":
-            permissions.append(RecentPassword())
-        return permissions
+    uses = {"POST": Use.CREATE}
 
     @openapi.destinations_list
     def get(self, request: Request) -> Response:
@@ -95,12 +87,7 @@ class DestinationDetailView(ActionsByMethod):
     password, asked before the lookup as other sensitive deletes do."""
 
     actions = {"GET": MANAGE, "HEAD": MANAGE, "PATCH": MANAGE, "DELETE": MANAGE}
-
-    def get_permissions(self) -> list[Any]:
-        permissions = super().get_permissions()
-        if self.request.method == "DELETE":
-            permissions.append(RecentPassword())
-        return permissions
+    uses = {"DELETE": Use.DELETE}
 
     @openapi.destinations_retrieve
     def get(self, request: Request, pk: int) -> Response:
@@ -159,12 +146,7 @@ class DestinationRestoreView(ActionsByMethod):
     recent password, asked before the lookup."""
 
     actions = {"POST": MANAGE}
-
-    def get_permissions(self) -> list[Any]:
-        permissions = super().get_permissions()
-        if self.request.method == "POST":
-            permissions.append(RecentPassword())
-        return permissions
+    uses = {"POST": Use.RESTORE}
 
     @openapi.destinations_restore
     def post(self, request: Request, pk: int) -> Response:
