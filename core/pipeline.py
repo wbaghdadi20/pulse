@@ -16,15 +16,7 @@ from time import monotonic
 import redis
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
-from django.db.models import (
-    Count,
-    DateTimeField,
-    DurationField,
-    ExpressionWrapper,
-    Q,
-    Value,
-)
-from django.db.models.functions import Coalesce
+from django.db.models import Count
 
 from core.db import (
     database_clock,
@@ -62,7 +54,7 @@ OK = Verdict(True)
 
 def scheduler() -> Verdict:
     """Due monitors are claimed: none is due since more than 60 s."""
-    late = [slug for slug, is_late in _in_each_organization(_late_here) if is_late]
+    late = [slug for slug, is_late in in_each_organization(_late_here) if is_late]
     if late:
         return Verdict(False, f"a monitor due more than 60 s ago in {_named(late)}")
     return OK
@@ -98,7 +90,7 @@ def checking() -> Verdict:
 
 def _stale_monitors() -> str:
     try:
-        found = [counts for _, counts in _in_each_organization(_counted_and_stale_here)]
+        found = [counts for _, counts in in_each_organization(_counted_and_stale_here)]
     except Exception:
         log.warning("pipeline: could not count stale monitors", exc_info=True)
         return "stale monitors not counted"
@@ -108,30 +100,14 @@ def _stale_monitors() -> str:
 
 
 def _counted_and_stale_here(now: datetime) -> tuple[int, int]:
+    from monitors import state
     from monitors.models import Monitor
-    from monitors.state import freshness_limit_s
 
-    limit = ExpressionWrapper(
-        freshness_limit_s() * Value(timedelta(seconds=1)), output_field=DurationField()
-    )
-    fresh_since = ExpressionWrapper(
-        Value(now, output_field=DateTimeField()) - limit, output_field=DateTimeField()
-    )
     totals = (
-        Monitor.objects.filter(
-            Q(maintenance_until__isnull=True) | Q(maintenance_until__lte=now),
-            next_check_at__gte=now - SCHEDULER_LATE,
-        )
-        .alias(started=Coalesce("restored_at", "created_at"))
-        .filter(started__lte=fresh_since)
-        .aggregate(
-            counted=Count("pk"),
-            stale=Count(
-                "pk",
-                filter=Q(last_checked_at__isnull=True)
-                | Q(last_checked_at__lt=fresh_since),
-            ),
-        )
+        Monitor.objects.filter(next_check_at__gte=now - SCHEDULER_LATE)
+        .annotate(since=state.expected_since())
+        .filter(state.expected_fresh(now))
+        .aggregate(counted=Count("pk"), stale=Count("pk", filter=state.stale(now)))
     )
     return totals["counted"], totals["stale"]
 
@@ -174,7 +150,7 @@ def delivering() -> Verdict:
     attempted there, and no kind of destination fails for a cause no organization
     can produce (ADR 0058): an unreachable relay or Slack, or webhook receivers
     unreachable in 3 organizations, with none of that kind sent."""
-    found = _in_each_organization(_deliveries_here)
+    found = in_each_organization(_deliveries_here)
     unserved = [slug for slug, (stuck, _) in found if stuck]
     if unserved:
         return Verdict(
@@ -295,14 +271,14 @@ class OverBudget(Exception):
     pass
 
 
-def _in_each_organization[T](work: Callable[[datetime], T]) -> list[tuple[str, T]]:
+def in_each_organization[T](work: Callable[[datetime], T]) -> list[tuple[str, T]]:
     """(slug, work(now)) for each active organization, `now` the database clock when
     the signal starts. Each organization in a transaction of its own, so no lock
     outlives its visit. The signal has PULSE_DEPENDENCY_TIMEOUT_S in all: each
     statement may take what is left, and once nothing is left, or a statement is
     cancelled for it, the remaining organizations are not visited. Any other
     failure raises."""
-    from orgs.tenancy import current_organization, in_each_organization
+    from orgs import tenancy
 
     budget_s = settings.PULSE_DEPENDENCY_TIMEOUT_S
     ends = monotonic() + budget_s
@@ -314,7 +290,7 @@ def _in_each_organization[T](work: Callable[[datetime], T]) -> list[tuple[str, T
         if left_ms <= 0:
             skipped += 1
             return None
-        slug = current_organization().slug
+        slug = tenancy.current_organization().slug
         try:
             with transaction.atomic():
                 time_out_statements(connection, left_ms)
@@ -330,7 +306,7 @@ def _in_each_organization[T](work: Callable[[datetime], T]) -> list[tuple[str, T
     try:
         with statements_timed_out(connection, budget_s * 1000):
             now = database_clock()
-            found = in_each_organization("pipeline signal", each)
+            found = tenancy.in_each_organization("pipeline signal", each)
     except DatabaseError as exc:
         if not timed_out(exc):
             raise

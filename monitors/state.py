@@ -4,10 +4,24 @@ the status page and the monitor API (docs/adr/0047-truthful-status.md)."""
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 from django.db import models
-from django.db.models import F, IntegerField, Value
-from django.db.models.functions import Greatest
+from django.db.models import (
+    Case,
+    CharField,
+    DateTimeField,
+    DurationField,
+    Exists,
+    ExpressionWrapper,
+    F,
+    IntegerField,
+    OuterRef,
+    Q,
+    Value,
+    When,
+)
+from django.db.models.functions import Coalesce, Greatest
 
 from .models import Incident, Monitor
 
@@ -48,6 +62,47 @@ def freshness_limit_s() -> Greatest:
     )
 
 
+def _fresh_since(now: datetime) -> ExpressionWrapper[Any]:
+    """In SQL: a result from before this is stale at `now`."""
+    limit = ExpressionWrapper(
+        freshness_limit_s() * Value(timedelta(seconds=1)), output_field=DurationField()
+    )
+    return ExpressionWrapper(
+        Value(now, output_field=DateTimeField()) - limit, output_field=DateTimeField()
+    )
+
+
+def stale(now: datetime) -> Q:
+    """not is_fresh() in SQL."""
+    return Q(last_checked_at__isnull=True) | Q(last_checked_at__lt=_fresh_since(now))
+
+
+def expected_since() -> Coalesce:
+    """From when a monitor is checked: the annotation `since` that expected_fresh() and
+    result_due() read."""
+    return Coalesce("restored_at", "created_at")
+
+
+def expected_fresh(now: datetime) -> Q:
+    """Should have a fresh result by now: not in maintenance, and checked for longer
+    than its freshness limit. For a query with the annotation `since`."""
+    return Q(
+        Q(maintenance_until__isnull=True) | Q(maintenance_until__lte=now),
+        since__lte=_fresh_since(now),
+    )
+
+
+def result_due() -> ExpressionWrapper[Any]:
+    """When the next result was due: one interval after the last, or after the start.
+    For a query with the annotation `since`."""
+    interval = ExpressionWrapper(
+        F("interval_s") * Value(timedelta(seconds=1)), output_field=DurationField()
+    )
+    return ExpressionWrapper(
+        Greatest("last_checked_at", "since") + interval, output_field=DateTimeField()
+    )
+
+
 def is_fresh(monitor: Monitor, now: datetime) -> bool:
     checked = monitor.last_checked_at
     return checked is not None and now - checked <= freshness_limit(monitor)
@@ -70,3 +125,23 @@ def state_of(monitor: Monitor, open_kinds: Collection[str], now: datetime) -> St
     stale = state in (State.DOWN, State.DEGRADED) and not fresh
     shown = state == State.UNKNOWN or stale
     return Status(state, stale, monitor.last_checked_at if shown else None)
+
+
+def state_in_sql(now: datetime) -> Case:
+    """state_of()'s state, for a query over monitors; a test holds the two together."""
+
+    def has_open(kind: str) -> Exists:
+        return Exists(
+            Incident.objects.filter(
+                monitor_id=OuterRef("pk"), kind=kind, resolved_at__isnull=True
+            )
+        )
+
+    return Case(
+        When(has_open(Incident.Kind.AVAILABILITY), then=Value(State.DOWN)),
+        When(has_open(Incident.Kind.LATENCY), then=Value(State.DEGRADED)),
+        When(maintenance_until__gt=now, then=Value(State.MAINTENANCE)),
+        When(stale(now), then=Value(State.UNKNOWN)),
+        default=Value(State.UP),
+        output_field=CharField(),
+    )
