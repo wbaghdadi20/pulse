@@ -506,12 +506,12 @@ before that, without giving any role of Pulse power over other organizations.
 
 - **(a) An operator event for each confirmed run, `organization.restore_refused` with
   its outcome when nothing changed.** Chosen: "why was it not restored in time" is asked
-  after the container's log is gone. Written in a transaction of its own, after the
+  after the terminal that ran it is closed. Written in a transaction of its own, after the
   refused one rolled back. An error nobody expected (a deadlock, a missing table) is
   recorded too, as `failed` with its class, and still raised: the operator sees all of
-  it. Not recorded there: a run killed, or a database that cannot be reached; the
-  container's log has the second. A plan writes nothing.
-- (b) The container's log only, as the other commands' refusals.
+  it. Not recorded there: a run killed, or a database that cannot be reached: the
+  second is one line on the terminal that ran it, in no log. A plan writes nothing.
+- (b) The operator's terminal only, as the other commands' refusals.
 
 **Matching a run to who ran it.** Pulse cannot verify the name or the login it is given.
 A run id, the caller's own (`OPERATION_ID=`) or a new one, is kept as the request id of
@@ -575,7 +575,8 @@ organization's row and rows are locked, so no other organization waits.
 - **An owner who left the customer but can still log in gets every owner right back**:
   they can delete it again, or hand it to someone else. No command takes ownership from
   them. The runbook has the operator ask before restoring, and have them transfer it
-  right after when they agree.
+  right after when they agree; that leaves them an admin, whom the new owner makes a
+  member.
 - An operator cannot undo a restore: only its owner deletes it again.
 - An organization with no owner with an account is purged at its `purge_after`.
 

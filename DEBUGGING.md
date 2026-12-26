@@ -584,7 +584,7 @@ changes nothing either. After `CONFIRM=yes` it is also in
 | `... its schema <name> is missing` | `schema_missing` | something other than the purge dropped it: bring its schema back from a dump ([docs/RESTORE.md](docs/RESTORE.md), B), then run this again |
 | `... has no owner with an account` | `no_owner` | restored, nobody could run it: not built (ADR 0061, _Known limits_ of the amendment). It is purged at its `purge_after` |
 | `Organizations are busy: run it again.` | `busy` | the purge, `make migrate` or the owner's own restore held a lock longer than `PULSE_SIGNUP_LOCK_TIMEOUT_MS`: run it again |
-| a traceback | `failed`, with the error's class in `error` | run the plan again: it says whether the organization is still deleted. `DeadlockDetected`: another change held the same rows, run it again. `UndefinedTable`: its schema lacks a table: `make releases` says whether `make migrate` stopped on it. Lost connection: Postgres's log; if the event could not be written either, the container's log has `operator restore not recorded` |
+| a traceback | `failed`, with the error's class in `error` | run the plan again: it says whether the organization is still deleted. `DeadlockDetected`: another change held the same rows, run it again. `UndefinedTable`: its schema lacks a table: `make releases` says whether `make migrate` stopped on it. Lost connection: Postgres's log; if the event could not be written either, `operator restore not recorded` is on the terminal that ran it and nowhere else: copy it into the request |
 
 ## A deleted monitor is not purged
 
