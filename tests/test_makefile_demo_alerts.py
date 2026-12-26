@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="needs make")
 
-SIGNATURE = "0123456789abcdef" + "f" * 48
+SIGNATURE = "v1=0123456789abc" + "f" * 51
 
 INCIDENT: dict[str, Any] = {
     "inbox": "acme-ops",
@@ -73,8 +73,8 @@ def test_alerts_destination_tests_and_slack_lines_are_each_listed(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         "10:02:03  acme-ops  incident.opened  shop deep  incident_state=open  "
-        "signature=0123456789abcdef...",
-        "10:00:01  acme-ops  ping  destination=3  signature=0123456789abcdef...",
+        "signature=v1=0123456789abc...",
+        "10:00:01  acme-ops  ping  destination=3  signature=v1=0123456789abc...",
         "10:00:00  slack-T0001  Pulse test for destination ops channel",
     ]
 
@@ -95,5 +95,5 @@ def test_an_alert_sent_after_its_organization_went_has_no_state(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         "10:02:03  acme-ops  incident.opened  shop deep  incident_state=-  "
-        "signature=0123456789abcdef...",
+        "signature=v1=0123456789abc...",
     ]

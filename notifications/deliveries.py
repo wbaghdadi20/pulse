@@ -461,6 +461,7 @@ def _send(claimed: Claimed) -> Outcome | None:
                 event=claimed.notification.kind,
                 occurred_at=claimed.notification.occurred_at,
                 attempt=claimed.number,
+                now=claimed.now,
                 thread_of=claimed.thread_of,
                 organization=claimed.organization,
             ),

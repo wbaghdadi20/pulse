@@ -11,14 +11,32 @@ os.environ["CATCHER_DATA"] = "/tmp/catcher-test/catcher.json"
 
 import main  # noqa: E402  (needs CATCHER_DATA above)
 from fastapi.testclient import TestClient  # noqa: E402
-from main import SIGNATURE_HEADER, app, inboxes, received  # noqa: E402
+from main import (  # noqa: E402
+    SIGNATURE_HEADER,
+    TIMESTAMP_HEADER,
+    app,
+    inboxes,
+    received,
+)
 
 client = TestClient(app)
 BODY = json.dumps({"event": "incident.opened", "monitor": "flaky"}).encode()
+NOW = 1_800_000_000
 
 
-def sign(body: bytes, secret: bytes) -> str:
-    return hmac.new(secret, body, hashlib.sha256).hexdigest()
+def digest(secret: str, signed: bytes) -> str:
+    return hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+
+
+def signature(body: bytes, secret: str, timestamp: object = NOW) -> str:
+    return "v1=" + digest(secret, f"{timestamp}.".encode() + body)
+
+
+def signed_headers(body: bytes, secret: str, timestamp: object = NOW) -> dict[str, str]:
+    return {
+        TIMESTAMP_HEADER: str(timestamp),
+        SIGNATURE_HEADER: signature(body, secret, timestamp),
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +46,14 @@ def empty_inbox():
     main.DATA.unlink(missing_ok=True)
 
 
+@pytest.fixture(autouse=True)
+def clock(monkeypatch) -> list[float]:
+    """The catcher's clock: [seconds]; move it by assigning."""
+    now = [float(NOW)]
+    monkeypatch.setattr(main.time, "time", lambda: now[0])
+    return now
+
+
 # --- inboxes: one per webhook destination ---------------------------------------------
 
 HOOK_SECRET = "whsec_first"
@@ -35,7 +61,7 @@ NEXT_SECRET = "whsec_second"
 
 
 def hook(name: str, body: bytes = BODY, secret: str = HOOK_SECRET, **headers: str):
-    signed = {SIGNATURE_HEADER: sign(body, secret.encode()), **headers}
+    signed = signed_headers(body, secret) | headers
     return client.post(f"/hooks/{name}", content=body, headers=signed)
 
 
@@ -138,13 +164,122 @@ def test_a_missing_signature_is_rejected():
 
 def test_a_body_changed_after_signing_is_rejected():
     inbox()
-    signed = {SIGNATURE_HEADER: sign(BODY, HOOK_SECRET.encode())}
+    signed = signed_headers(BODY, HOOK_SECRET)
 
     tampered = BODY.replace(b"flaky", b"shop")
     answer = client.post("/hooks/acme-general", content=tampered, headers=signed)
 
     assert answer.status_code == 401
     assert client.get("/").json() == []
+
+
+def refusal(answer) -> tuple[int, str]:
+    return answer.status_code, answer.json()["detail"]
+
+
+@pytest.mark.parametrize("seconds", [-300, -299, 299, 300])
+def test_a_timestamp_within_the_window_is_taken(clock, seconds):
+    inbox()
+    clock[0] += seconds
+
+    assert hook("acme-general").json()["stored"] is True
+
+
+@pytest.mark.parametrize("seconds", [-301, 301])
+def test_a_captured_request_sent_outside_the_window_is_stale(clock, seconds):
+    inbox()
+    clock[0] += seconds
+
+    assert refusal(hook("acme-general")) == (401, "stale timestamp")
+    assert client.get("/").json() == []
+    assert inboxes["acme-general"]["seen"] == []
+
+
+def test_a_captured_request_with_a_new_timestamp_and_its_old_signature_is_refused(
+    clock,
+):
+    inbox()
+    clock[0] += 3600
+
+    answer = hook("acme-general", **{TIMESTAMP_HEADER: str(NOW + 3600)})
+
+    assert refusal(answer) == (401, "bad signature")
+
+
+def test_a_retry_an_hour_later_signed_again_is_taken(clock):
+    inbox()
+    clock[0] += 3600
+
+    answer = client.post(
+        "/hooks/acme-general",
+        content=BODY,
+        headers=signed_headers(BODY, HOOK_SECRET, NOW + 3600),
+    )
+
+    assert answer.json()["stored"] is True
+
+
+@pytest.mark.parametrize("timestamp", ["", "soon", "1.8e9", "-1", "9" * 5000])
+def test_a_signed_timestamp_that_is_no_time_is_stale(timestamp):
+    inbox()
+
+    answer = client.post(
+        "/hooks/acme-general",
+        content=BODY,
+        headers=signed_headers(BODY, HOOK_SECRET, timestamp),
+    )
+
+    assert refusal(answer) == (401, "stale timestamp")
+
+
+def test_any_v1_value_of_the_list_may_match():
+    inbox()
+    given = f"v2=abc, v1={'0' * 64}, {signature(BODY, HOOK_SECRET)}"
+
+    assert hook("acme-general", **{SIGNATURE_HEADER: given}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        digest(HOOK_SECRET, BODY),  # the body alone, as releases up to 0.3 signed
+        signature(BODY, HOOK_SECRET).removeprefix("v1="),
+        signature(BODY, HOOK_SECRET).replace("v1=", "v2="),
+        "v1=",
+        "v1=\u00e9".encode("latin-1"),
+    ],
+)
+def test_only_a_v1_signature_over_the_time_and_the_body_counts(given):
+    inbox()
+
+    answer = hook("acme-general", **{SIGNATURE_HEADER: given})
+
+    assert refusal(answer) == (401, "bad signature")
+
+
+def test_a_repeat_is_known_by_the_signed_bodys_id_whatever_the_header_says():
+    inbox()
+    body = json.dumps({"event": "incident.opened", "delivery_id": "d-1"}).encode()
+    hook("acme-general", body, **{"webhook-id": "d-1"})
+
+    replayed = hook("acme-general", body, **{"webhook-id": "d-2"})
+
+    assert replayed.json() == {"stored": False, "duplicate": True}
+
+
+def test_the_release_drills_catcher_also_takes_the_previous_releases_signature(
+    monkeypatch,
+):
+    monkeypatch.setattr(main, "BODY_SIGNATURES", True)
+    inbox()
+
+    def bare(secret: str):
+        headers = {SIGNATURE_HEADER: digest(secret, BODY)}
+        return client.post("/hooks/acme-general", content=BODY, headers=headers)
+
+    assert bare(HOOK_SECRET).status_code == 200
+    assert bare("whsec_other").status_code == 401
+    assert hook("acme-general").status_code == 200
 
 
 def test_newest_delivery_comes_first():

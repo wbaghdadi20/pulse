@@ -3,9 +3,10 @@
     PUT  /inboxes/<name>         register an inbox: {"secrets": ["whsec_..."]}, one
                                  or two (a secret being replaced, and its successor)
     POST /hooks/<name>           a webhook destination's delivery: 404 for an unknown
-                                 inbox, 401 unless signed with one of its secrets; a
-                                 webhook-id already stored is answered 200
-                                 {"duplicate": true} and not stored again
+                                 inbox, 401 unless signed with one of its secrets
+                                 and within the replay window; a delivery already
+                                 stored is answered 200 {"duplicate": true} and not
+                                 stored again
     POST /inboxes/<name>/answer  {"status": 200|500|503}: what the inbox answers
                                  after verifying, to make a receiver fail on purpose
     POST /slack/services/<team>/<channel>/<token>
@@ -15,19 +16,27 @@
     GET  /                       everything received, newest first; ?inbox=<name>
                                  for one inbox
 
-Inboxes and the webhook-ids each has seen are kept in a JSON file
+Inboxes and the delivery ids each has seen are kept in a JSON file
 (CATCHER_DATA, on the catcher-data volume), so a restart keeps them.
 
-Pulse signs the exact bytes it sends with HMAC-SHA256 over the destination's secret
-and puts the hex digest in X-Pulse-Signature. The catcher recomputes it over the
-raw body it received with each secret of the inbox, so any change in transit, or a
-sender without the secret, is rejected before anything is stored.
+Pulse signs `<X-Pulse-Timestamp>.<body>`, the exact bytes it sends, with HMAC-SHA256
+and the destination's secret, and puts `v1=<hex>` in X-Pulse-Signature. The catcher
+recomputes it over what it received with each secret of the inbox, then refuses a
+timestamp more than CATCHER_REPLAY_WINDOW_S (300) from its clock, so a change in
+transit, a sender without the secret or a request replayed later is rejected before
+anything is stored.
+
+CATCHER_BODY_SIGNATURES=1 also takes the signature of releases up to 0.3, the bare
+hex digest of the body: the release drill runs the previous release against this
+catcher (.github/compat_drill.sh).
 """
 
 import hashlib
 import hmac
 import json
 import os
+import re
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,13 +45,16 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
+TIMESTAMP_HEADER = "X-Pulse-Timestamp"
 SIGNATURE_HEADER = "X-Pulse-Signature"
 ID_HEADER = "webhook-id"
+REPLAY_WINDOW_S = int(os.environ.get("CATCHER_REPLAY_WINDOW_S", "300"))
+BODY_SIGNATURES = os.environ.get("CATCHER_BODY_SIGNATURES") == "1"
 DATA = Path(os.environ.get("CATCHER_DATA", "/data/catcher.json"))
 
 app = FastAPI(title="catcher")
 received: list[dict[str, Any]] = []
-# name -> {"secrets": [...], "status": 200, "seen": [webhook-id, ...]}
+# name -> {"secrets": [...], "status": 200, "seen": [delivery id, ...]}
 inboxes: dict[str, dict[str, Any]] = {}
 
 
@@ -110,31 +122,63 @@ def answer_with(name: str, given: AnswerIn) -> dict[str, int]:
     return {"status": given.status}
 
 
+def signed_by(secrets: list[str], signed: bytes, given: list[str]) -> bool:
+    """Whether any of the hex digests given is one secret's over the bytes signed."""
+    return any(
+        hmac.compare_digest(
+            hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest().encode(),
+            digest.encode(),
+        )
+        for secret in secrets
+        for digest in given
+    )
+
+
+def verify(secrets: list[str], request: Request, body: bytes) -> None:
+    timestamp = request.headers.get(TIMESTAMP_HEADER, "")
+    given = request.headers.get(SIGNATURE_HEADER, "")
+    if BODY_SIGNATURES and "=" not in given and signed_by(secrets, body, [given]):
+        return
+    v1 = [
+        value.strip().removeprefix("v1=")
+        for value in given.split(",")
+        if value.strip().startswith("v1=")
+    ]
+    if not signed_by(secrets, timestamp.encode() + b"." + body, v1):
+        raise HTTPException(status_code=401, detail="bad signature")
+    if (
+        not re.fullmatch(r"[0-9]{1,12}", timestamp)
+        or abs(time.time() - int(timestamp)) > REPLAY_WINDOW_S
+    ):
+        raise HTTPException(status_code=401, detail="stale timestamp")
+
+
+def delivery_id_of(request: Request, payload: Any) -> str | None:
+    """The signed body's own id; the header, which nothing signs, only for a body
+    without one."""
+    if isinstance(payload, dict) and "delivery_id" in payload:
+        return str(payload["delivery_id"])
+    return request.headers.get(ID_HEADER)
+
+
 @app.post("/hooks/{name}")
 async def hook(name: str, request: Request, response: Response) -> dict[str, Any]:
     inbox = inbox_named(name)
     body = await request.body()
-    given = request.headers.get(SIGNATURE_HEADER, "")
-    if not any(
-        hmac.compare_digest(
-            hmac.new(secret.encode(), body, hashlib.sha256).hexdigest(), given
-        )
-        for secret in inbox["secrets"]
-    ):
-        raise HTTPException(status_code=401, detail="bad signature")
+    verify(inbox["secrets"], request, body)
     if inbox["status"] != 200:
         response.status_code = inbox["status"]
         return {"stored": False}
-    delivery_id = request.headers.get(ID_HEADER)
+    try:
+        payload: Any = json.loads(body)
+    except ValueError:
+        payload = body.decode(errors="replace")
+    delivery_id = delivery_id_of(request, payload)
     if delivery_id is not None:
         if delivery_id in inbox["seen"]:
             return {"stored": False, "duplicate": True}
         inbox["seen"].append(delivery_id)
         save()
-    try:
-        payload: Any = json.loads(body)
-    except ValueError:
-        payload = body.decode(errors="replace")
     received.insert(
         0,
         {
