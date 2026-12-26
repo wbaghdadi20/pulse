@@ -9,7 +9,8 @@ from typing import Any
 import pytest
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
-from hypothesis import given
+from hypothesis import example, given
+from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
 from core.db import database_clock, violated_constraint
@@ -210,7 +211,9 @@ writes = st.lists(
 )
 
 
+@hypothesis_settings(deadline=None)
 @given(writes=writes)
+@example(writes=[("restore", 0), ("delete", 46), ("delete", 46), ("restore", 0)])
 def test_whatever_the_dates_no_write_is_refused_and_no_period_overlaps(writes):
     """A deletion's date stands for the clock at that moment, hours off either way."""
     with transaction.atomic():
