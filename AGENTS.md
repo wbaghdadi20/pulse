@@ -62,9 +62,10 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
 ## Git and pull requests
 
 - Linear history: rebase, never merge commits. PRs merge with "Rebase and merge".
-- A PR is merged only when `ci` and `compat` are green at its head and its required reviews passed for that head.
-  GitHub does not enforce either (docs/DEVELOPMENT.md, "Continuous integration"). From the third review round on, low-severity
-  findings only: `pulse-workflow` step 6 says how the reviews stand for the new head.
+- `main` changes only through a PR, merged only when `ci`, `compat`, `compose`, `backup` and `catcher` are green at its
+  head and its required reviews passed for that head. A GitHub ruleset enforces the PR and the checks, not the reviews
+  (docs/DEVELOPMENT.md, "Continuous integration"). From the third review round on, low-severity findings only:
+  `pulse-workflow` step 6 says how the reviews stand for the new head.
 - Small Conventional Commits, each one working on its own; stage files by name, never `git add -A` or `git add .`.
 - Mark a change that breaks a client or needs an operator's action with `!` (`feat!:`) and a `BREAKING CHANGE:` footer
   saying what to do: CI's `compat` job reads the mark to let a breaking API change through (ADR 0041).

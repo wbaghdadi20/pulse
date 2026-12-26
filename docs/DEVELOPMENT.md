@@ -483,7 +483,8 @@ never offers Python 3.15 or a new Postgres or Redis major (each a deliberate mov
 CI and the type checker, the data directory, Redis 8's licence), nor a new
 `python-dateutil` major, nor `ruff`, whose
 pin must equal the pre-commit hook's rev: bump both by hand. Its PRs carry its own
-description, not the template, and are merged like any other once `ci` and `compat` are green.
+description, not the template, and are merged like any other once the required
+checks are green.
 
 To reproduce a CI failure, read the failing step's log in the pull request's
 _Checks_ tab. When it passes locally and fails there, the difference is nearly
