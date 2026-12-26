@@ -11,7 +11,6 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, OperationalError, connection, transaction
 
-from accounts.errors import ReauthRequired
 from accounts.models import User
 from audit import recording as audit
 from audit.actions import Action as Audited
@@ -229,8 +228,11 @@ def restore_organization(
         assert org.deleted_at is not None  # restorable() leaves out the others
         actor = policy.Actor.of(caller, factor)
         policy.require(actor, policy.Action.DELETE_ORGANIZATION)
-        if not recent_password:
-            raise ReauthRequired
+        policy.require_recent_password(
+            policy.Action.DELETE_ORGANIZATION,
+            policy.Use.RESTORE,
+            recent=recent_password,
+        )
         deletion = _deletion_of(org)
         before = {
             "deleted_at": org.deleted_at,

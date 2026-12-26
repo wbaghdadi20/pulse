@@ -9,7 +9,7 @@ from rest_framework.views import APIView
 
 from accounts import services as accounts
 from accounts.authentication import current_access, current_user
-from accounts.permissions import sensitive
+from accounts.permissions import RecentPassword
 from core.pagination import DefaultPagination
 from teams import services as team_services
 
@@ -21,7 +21,7 @@ from .permissions import (
     current_key,
     current_membership,
 )
-from .policy import Action
+from .policy import Action, Use, needs_recent_password
 from .serializers import (
     AsSeen,
     DeletedOrganizationSerializer,
@@ -35,6 +35,30 @@ from .serializers import (
     OwnershipTransferSerializer,
     RoleChangeSerializer,
 )
+
+
+class ActionsByMethod(APIView):
+    """The organization action each method needs, checked after the defaults, and what
+    `uses` it for, where the policy may ask for a recent password: that check comes
+    last, so a role that may not act gets its own 403. For a method in `narrowed`, the
+    role alone: its service narrows the action from the body or the object and
+    requires that one with the second factor."""
+
+    actions: ClassVar[dict[str, Action]] = {}
+    uses: ClassVar[dict[str, Use]] = {}
+    narrowed: ClassVar[frozenset[str]] = frozenset()
+
+    def get_permissions(self) -> list[Any]:
+        permissions = list(super().get_permissions())
+        method = self.request.method or ""
+        action = self.actions.get(method)
+        if action is not None:
+            allows = RoleAllows if method in self.narrowed else Allows
+            permissions.append(allows(action)())
+            use = self.uses.get(method)
+            if use is not None and needs_recent_password(action, use):
+                permissions.append(RecentPassword())
+        return permissions
 
 
 class MyOrganizationsView(APIView):
@@ -76,17 +100,12 @@ class AcceptInviteView(APIView):
         )
 
 
-class OrganizationView(APIView):
+class OrganizationView(ActionsByMethod):
     """/t/<slug>/ : the organization, as the calling member or key sees it; its
     owner deletes it."""
 
-    def get_permissions(self) -> list[Any]:
-        if self.request.method == "DELETE":
-            return [
-                permission()
-                for permission in sensitive(Allows(Action.DELETE_ORGANIZATION))
-            ]
-        return list(super().get_permissions())
+    actions = {"DELETE": Action.DELETE_ORGANIZATION}
+    uses = {"DELETE": Use.DELETE}
 
     @openapi.organization_retrieve
     def get(self, request: Request) -> Response:
@@ -106,23 +125,6 @@ class OrganizationView(APIView):
         return Response(
             DeletedOrganizationSerializer(org).data, status=status.HTTP_202_ACCEPTED
         )
-
-
-class ActionsByMethod(APIView):
-    """The organization action each method needs, checked after the defaults. For a
-    method in `narrowed`, the role alone: its service narrows the action from the
-    body or the object and requires that one with the second factor."""
-
-    actions: ClassVar[dict[str, Action]] = {}
-    narrowed: ClassVar[frozenset[str]] = frozenset()
-
-    def get_permissions(self) -> list[Any]:
-        permissions = list(super().get_permissions())
-        action = self.actions.get(self.request.method or "")
-        if action is not None:
-            allows = RoleAllows if self.request.method in self.narrowed else Allows
-            permissions.append(allows(action)())
-        return permissions
 
 
 class InviteListView(ActionsByMethod):
@@ -217,13 +219,11 @@ class MemberListView(ActionsByMethod):
         return response
 
 
-class MemberDetailView(APIView):
+class MemberDetailView(ActionsByMethod):
     """/t/<slug>/members/<pk>/ : promoting a member or demoting an admin."""
 
-    def get_permissions(self) -> list[Any]:
-        if self.request.method == "PATCH":
-            return [permission() for permission in sensitive(Allows(Action.SET_ADMIN))]
-        return list(super().get_permissions())
+    actions = {"PATCH": Action.SET_ADMIN}
+    uses = {"PATCH": Use.CHANGE}
 
     @openapi.members_partial_update
     def patch(self, request: Request, pk: int) -> Response:
@@ -238,16 +238,11 @@ class MemberDetailView(APIView):
         return Response(OrganizationMemberSerializer(member).data)
 
 
-class OwnershipView(APIView):
+class OwnershipView(ActionsByMethod):
     """/t/<slug>/ownership/ : the owner hands the organization to an admin."""
 
-    def get_permissions(self) -> list[Any]:
-        if self.request.method == "POST":
-            return [
-                permission()
-                for permission in sensitive(Allows(Action.TRANSFER_OWNERSHIP))
-            ]
-        return list(super().get_permissions())
+    actions = {"POST": Action.TRANSFER_OWNERSHIP}
+    uses = {"POST": Use.CHANGE}
 
     @openapi.ownership_create
     def post(self, request: Request) -> Response:

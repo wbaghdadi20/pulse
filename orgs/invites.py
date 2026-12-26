@@ -14,7 +14,6 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import F, QuerySet
 from django.utils import timezone
 
-from accounts.errors import ReauthRequired
 from accounts.models import User
 from audit import recording as audit
 from audit.actions import Action as Audited
@@ -35,7 +34,7 @@ from .errors import (
 )
 from .limits import limits_of
 from .models import INVITE_ROLES, Invite, InviteMailStatus, Membership, Organization
-from .policy import Action
+from .policy import Action, Use
 from .tenancy import in_schema, on_commit
 
 INVITE_TTL = timedelta(days=7)
@@ -86,8 +85,9 @@ def create_invite(
     with transaction.atomic():
         org = members.lock_organization(caller.organization_id)
         actor = members.require_again(caller, INVITE_ACTION[role], factor)
-        if role == Membership.Role.ADMIN and not recent_password:
-            raise ReauthRequired
+        policy.require_recent_password(
+            INVITE_ACTION[role], Use.CREATE, recent=recent_password
+        )
         if members.members_of(org).filter(user__email=email).exists():
             raise AlreadyAMember
         invite = Invite.objects.create(
@@ -246,10 +246,9 @@ def _resendable(
     ).first()
     if invite is None:
         raise InviteNotFound(pk)
-    role = Membership.Role(invite.role)
-    policy.require(policy.Actor.of(actor, factor), INVITE_ACTION[role])
-    if role == Membership.Role.ADMIN and not recent_password:
-        raise ReauthRequired
+    action = INVITE_ACTION[Membership.Role(invite.role)]
+    policy.require(policy.Actor.of(actor, factor), action)
+    policy.require_recent_password(action, Use.RESEND, recent=recent_password)
     if not mail_on():
         raise InvitesNotMailed
     return actor, invite
