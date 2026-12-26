@@ -7,14 +7,21 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
-from django.db.models import Model
+from django.db.models import Model, Q
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
 from apikeys.models import ApiKey
 from core.db import database_clock
-from monitors.models import Check, Incident, Monitor, MonitorIntervalPeriod
+from monitors import folding, retention, uptime
+from monitors.models import (
+    Check,
+    FoldedHour,
+    Incident,
+    Monitor,
+    MonitorIntervalPeriod,
+)
 from monitors.services import claim_due_monitors
 from notifications.models import (
     AttemptOutcome,
@@ -35,6 +42,7 @@ from tests.conftest import (
     membership_of,
     token_for,
 )
+from tests.monitors.test_daily_figures import alive_from, interval_changed_at
 from tests.notifications.conftest import notify, webhook
 from tests.orgs.conftest import logged_in
 
@@ -384,3 +392,32 @@ def test_a_refused_restore_leaves_the_interval_history_as_it_was(acme, alice, bo
     assert restore(alice, minutes_since_login=6).status_code == 403
 
     assert interval_periods(monitor) == kept
+
+
+def test_the_time_of_folded_hours_survives_a_deletion_and_its_restore(acme, alice):
+    """docs/adr/0065, part 2: an hour whose interval changes became one row."""
+    hour = database_clock().replace(minute=0, second=0, microsecond=0) - timedelta(
+        hours=5
+    )
+    monitor = alive_from(
+        create_monitor(alice, name="Shop", interval_s=60), hour - timedelta(days=1)
+    )
+    for minutes, interval_s in ((10, 30), (20, 60)):
+        interval_changed_at(monitor, interval_s, hour + timedelta(minutes=minutes))
+    now = hour + timedelta(hours=3)
+    for minutes in range(-60, 180):
+        monitor.checks.create(
+            checked_at=hour + timedelta(minutes=minutes), outcome="up", latency_ms=10
+        )
+    retention.roll_up(now)
+    assert folding.fold() == 1
+    before = uptime.time_per_day(Q(), 7, now)
+    org = deleted_by(alice)
+    Organization.objects.filter(pk=org.pk).update(deleted_at=now)
+
+    assert restore(alice).status_code == 200
+
+    assert FoldedHour.objects.get().hour == hour
+    assert uptime.time_per_day(Q(), 7, now) == before
+    folding.fold()
+    assert uptime.time_per_day(Q(), 7, now) == before
