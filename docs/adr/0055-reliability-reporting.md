@@ -344,9 +344,11 @@ never counts: monitoring stopped, the outage did not end). Each goes to the team
 its monitor was in when it opened, to the second, from part 1's periods. One
 query reads them all. Each looks up one period by the index `(monitor_id, since)`,
 and so does the team shown for a monitor: neither the report's time nor its memory
-follows how often a monitor changed teams (since 2026-12-26). A team the monitor has left keeps the incidents opened in
-it, and is listed for them even with no monitor-hour in the period (`monitors`
-0, availability null).
+follows how often a monitor changed teams (since 2026-12-26). With statistics from before
+a sudden growth, Postgres can read all of a monitor's periods for each lookup instead
+(over 15 s with 12,000 on each of 500 monitors), until autoanalyze has run. A team the
+monitor has left keeps the incidents opened in it, and is listed for them even with no
+monitor-hour in the period (`monitors` 0, availability null).
 
 "To the second" needs one clock. A period's `since` is the database's
 `clock_timestamp()` (part 1's trigger), so incidents open on it too: the incident
@@ -365,7 +367,8 @@ The team of its rows that it was in last. Hours go to the team at the hour's
 start (part 2), so a monitor moved at 23:30 on the month's last day has all of
 the month in the team it left; the answer shows that team, not the new one, which
 holds none of its figures. Taken from the monitor's periods, newest first, among
-the teams of its rows, in the query that reads its name.
+the teams of its rows, in a query of its own, sent only when a monitor has rows in more
+than one team.
 
 #### Days not stored yet
 
@@ -406,6 +409,12 @@ Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a development laptop
   opened before the horizon and still overlapping a period goes to the monitor's
   oldest remaining period's team. Only an incident open for more than
   `PULSE_DAILY_ROLLUP_DAYS` can meet this.
+- `monitor_team_periods` is bounded by age, `PULSE_DAILY_ROLLUP_DAYS`, and not by
+  number: each move adds a row. An organization's API keys can make 600 requests a
+  minute, so 864,000 moves a day: about 100 MB a day with the index, and some 40 GB in
+  400 days (from 6 million rows measured at 120 bytes each). The hourly job looks through
+  the table for old rows, 0.8 s at 6 million. Interval periods had the same growth and
+  are folded ([ADR 0065](0065-reports-by-time.md), part 2); these are not.
 - A team deleted since keeps its rows: it is listed with `name` null and counts
   in the organization, but `team=<its id>` answers 400.
 - A purged monitor keeps its days, its team periods and a summary of each
@@ -421,5 +430,8 @@ Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a development laptop
   availability by time, from incidents, beside this one.
 - The report passes 2 s for an organization: sum the stored days per month in the
   roll-up.
+- `monitor_team_periods` of one organization passes 6 million rows or 1 GB: keep only
+  the periods in force at the top of an hour or when an incident opened, or bound the
+  changes themselves.
 - 503s for days not stored yet seen outside an upgrade: the hourly job is falling
   behind (ARCHITECTURE.md, the roll-up's time), or store the newest days first.

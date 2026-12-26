@@ -1043,7 +1043,7 @@ some_team = st.sampled_from([None, 1, 2, 3])
 
 @hypothesis_settings(max_examples=60, deadline=None)
 @given(
-    history=st.lists(st.tuples(some_team, st.integers(1, 5)), min_size=1, max_size=8),
+    history=st.lists(st.tuples(some_team, st.integers(0, 5)), min_size=1, max_size=8),
     had=st.sets(some_team, min_size=1),
     deleted=st.none() | st.integers(1, 45),
     opened=st.integers(0, 45),
@@ -1051,7 +1051,8 @@ some_team = st.sampled_from([None, 1, 2, 3])
 def test_the_last_team_and_an_incidents_team_whatever_the_moves(
     history, had, deleted, opened
 ):
-    """The same as looking through every period, newest first."""
+    """The same as looking through every period, newest first. Two moves at one moment
+    count in the order they were made."""
     MonitorTeamPeriod.objects.all().delete()
     Incident.objects.all().delete()
     Monitor.objects.all().delete()
