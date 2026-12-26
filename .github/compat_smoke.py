@@ -17,9 +17,9 @@ earlier phases wrote (in the rolled-back phase, what the newer code wrote: a
 monitor and an organization with its own monitor), writes and deletes some more,
 signs up another organization, and waits for the next scheduled check of the first
 monitor. Where the release has destinations (docs/adr/0054), it then makes sure the
-organization has a webhook destination into the catcher, opens an incident with
-"check now" on a monitor of a page that answers 404, and waits for its "opened" to
-reach the catcher, signed with the destination's secret.
+organization has a webhook destination into the catcher, makes a monitor of a page
+that answers 404, and waits for the incident its scheduled checks open to reach the
+catcher as an "opened", signed with the destination's secret.
 
 It uses only operations of the floor release (COMPAT_FLOOR in compat_baseline.py),
 because both the release and the one before it must answer it: it grows only when
@@ -54,11 +54,11 @@ OWNER = "owner@example.com"
 SEED = "compat-seed"
 INTERVAL_S = 10
 SCHEDULED_CHECK_WAIT_S = 90
+# PULSE_FAIL_THRESHOLD failed checks (3 by default), one every INTERVAL_S, then the
+# delivery.
 ALERT_WAIT_S = 90
 MAX_RETRY_AFTER_S = 60
 INBOX = "drill"
-# "check now" this many times: the default PULSE_FAIL_THRESHOLD.
-FAILED_CHECKS = 3
 TOTP_STEP_S = 30
 
 
@@ -268,13 +268,11 @@ def alert_reaches_the_catcher(
         {
             "name": f"{pulse.phase} down",
             "url": f"{pulse.checked}/no-such-page",
-            "interval_s": 300,
+            "interval_s": INTERVAL_S,
             "timeout_s": 5,
             "team_id": state["team"],
         },
     )["id"]
-    for _ in range(FAILED_CHECKS):
-        pulse.call("POST", f"/t/{SEED}/monitors/{monitor}/check/")
     deadline = time.monotonic() + ALERT_WAIT_S
     while time.monotonic() < deadline:
         bodies = [item["body"] for item in _get(f"{catcher}/?inbox={INBOX}")]
@@ -334,8 +332,9 @@ def seed(pulse: Pulse, state: dict[str, Any]) -> None:
     pulse.log_in(OWNER)
     team = pulse.call("POST", f"/t/{SEED}/teams/", {"name": "ops"})
     monitor = pulse.create_monitor(SEED, "seed", int(team["id"]))
-    pulse.call("POST", f"/t/{SEED}/monitors/{monitor}/check/")
     pulse.wait_for_a_scheduled_check(SEED, monitor, started)
+    # After the wait: a release up to v0.2.0 records it, so it would end the wait.
+    pulse.call("POST", f"/t/{SEED}/monitors/{monitor}/check/")
     state.update(team=int(team["id"]), seed=monitor, extra=None, phases=[pulse.phase])
 
 
