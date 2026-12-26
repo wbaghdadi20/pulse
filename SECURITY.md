@@ -708,6 +708,14 @@ the places of slow requests after half a second, and counts against the organiza
 time (`core/lookups.py`, `tests/core/test_lookups.py`;
 [ADR 0015](docs/adr/0015-ssrf-guard.md), amended 2026-12-26).
 
+**What an alert tells its receiver.** A webhook's body names the organization, the
+monitor and the monitor's team, by id and name, with the incident's times and cause.
+Every member reads all of it in Pulse; whoever runs the receiver may not be a member,
+and an owner or admin chose to send it there. The team is its `id` and `name` only,
+none of its people; Slack lines and mails do not name it. A team's name stays in the
+bodies already made after the team is renamed or deleted, until the purge of their
+monitor empties them ([ADR 0059](docs/adr/0059-purge.md)).
+
 **Testing a destination** ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
 is the one outbound request an owner or admin can ask for at will. It is sent by the
 `deliveries` worker, never in the request, through the same strategy as a delivery,

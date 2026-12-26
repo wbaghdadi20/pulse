@@ -2667,7 +2667,8 @@ Webhook body, for example:
 ```json
 {"organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "acme",
  "alert_id": 52, "event": "incident.resolved", "monitor": "flaky",
- "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
+ "monitor_id": 15, "team": {"id": 3, "name": "ERP"}, "incident_id": 37,
+ "incident_kind": "availability",
  "severity": "critical", "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
  "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39,
  "closed_reason": "recovered", "incident_state": "resolved", "fallback": false}
@@ -2675,7 +2676,9 @@ Webhook body, for example:
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
 is what Pulse wrote when it opened the incident. `severity` is `info`, `warning` or
-`critical`: its monitor's when the incident opened, kept until it ends. `downtime_seconds`, `null` in
+`critical`: its monitor's when the incident opened, kept until it ends. `team` is the
+monitor's when the alert was made, `null` in no team: a monitor moved while its incident was
+open has another one in its `resolved` than in its `opened`. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow; for an intermittent fault, how
 long until it was steady again, not how long it was down. Its name stays until the
@@ -4018,9 +4021,9 @@ keeps them all, and can add or restore none until it has fewer.
 Rolling back the release that brought alert routes (`notifications` 0010, `monitors`
 0046 to 0049, [ADR 0070](docs/adr/0070-alert-routes.md)): the previous version reads no route,
 so every alert goes to every active destination of the organization again, whatever its
-routes say, and its webhook body has no `severity`. Its purge works: database triggers
-delete or disable the routes that what it removes would leave broken, and record it in
-the audit log. A
+routes say, and its webhook body has no `severity` and no `team`. Its purge works:
+database triggers delete or disable the routes that what it removes would leave broken,
+and record it in the audit log. A
 destination made there gets a route that takes everything. Deleting a team that a route
 names answers 500 there and deletes nothing. Unapplying these migrations is not part of
 a rollback: their way back drops every route, tag and severity.

@@ -1874,6 +1874,7 @@ sequenceDiagram
     S->>A: queue_alert(incident, kind)
     A->>DB: INSERT alert
     Note over A,DB: a duplicate hits uq_alert_incident_kind: nothing more is made
+    A->>DB: read the monitor's team, for the body
     A->>DB: opened: read the routes and the monitor's tags, match (monitors.routing)
     A->>N: notify (opened: the matched destinations, none is logged) or notify_ending (those told the opening)
     N->>DB: INSERT notification, a pending delivery per destination

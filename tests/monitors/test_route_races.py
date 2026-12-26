@@ -10,9 +10,9 @@ import pytest
 from rest_framework.test import APIClient
 
 from core.db import database_clock
-from monitors import incident_rules, routes
+from monitors import incident_rules, routes, tasks
 from monitors import purge as monitor_purge
-from monitors.models import AlertRoute, Monitor, Severity
+from monitors.models import AlertRoute, Incident, Monitor, Severity
 from notifications import purge as destination_purge
 from notifications import services as notifications
 from notifications.models import Delivery, Destination
@@ -27,6 +27,7 @@ from tests.conftest import (
     create_team,
 )
 from tests.core.test_mail_limits import mail_rows  # noqa: F401
+from tests.monitors.test_alerts import old_alert
 from tests.monitors.test_purge import days_stored, deleted
 from tests.monitors.test_soft_delete_races import Scene, scene  # noqa: F401
 from tests.notifications.test_purge_destinations import past_purge_after
@@ -215,6 +216,73 @@ def test_a_team_deleted_while_a_route_is_made_for_it_stays(scene: Scene, change)
         {"detail": "1 route filters on this team. Change or delete it first."},
     )
     assert AlertRoute.objects.filter(team=team).count() == 1
+
+
+def test_a_team_left_and_deleted_while_an_incident_opens(scene: Scene):  # noqa: F811
+    """The opening holds the monitor, so its move out of the team waits: the alert
+    names the team and goes where the team's route says, though both are gone next."""
+    _, client = owner_of(scene)
+    team = create_team("ERP")
+    Monitor.objects.filter(pk=scene.monitor.pk).update(team=team)
+    route = AlertRoute.objects.get()
+    AlertRoute.objects.filter(pk=route.pk).update(team=team)
+
+    def leave_and_delete() -> list[int]:
+        out = client.put(
+            f"/monitors/{scene.monitor.pk}/team/", {"team_id": None}, format="json"
+        )
+        unrouted = client.delete(f"/routes/{route.pk}/")
+        gone = client.delete(f"/teams/{team.pk}/")
+        return [out.status_code, unrouted.status_code, gone.status_code]
+
+    answers = while_the_first_holds(
+        lambda: incident_rules.open_incident_for(scene.monitor), leave_and_delete
+    )
+
+    assert answers == [200, 204, 204]
+    delivery = Delivery.objects.get()
+    assert delivery.destination_id == route.destination_id
+    team_told = delivery.notification.payload["body"]["team"]
+    assert team_told == {"id": team.pk, "name": "ERP"}
+
+
+def test_an_earlier_releases_alert_waits_for_a_move_and_names_the_team_it_goes_to(
+    scene: Scene,  # noqa: F811
+):
+    old, new = create_team("ERP"), create_team("Payroll")
+    AlertRoute.objects.all().delete()
+    for team in (old, new):
+        create_route(create_destination(team.name, routed=False), team=team)
+    Monitor.objects.filter(pk=scene.monitor.pk).update(team=old)
+    alert = old_alert(Incident.objects.create(monitor=scene.monitor))
+
+    def move() -> None:
+        Monitor.objects.filter(pk=scene.monitor.pk).update(team=new)
+
+    while_the_first_holds(move, scene.in_org(lambda: tasks.send_alert(alert.pk)))
+
+    delivery = Delivery.objects.get()
+    assert delivery.destination.name == "Payroll"
+    assert delivery.notification.payload["body"]["team"]["name"] == "Payroll"
+
+
+def test_an_incident_that_ends_during_a_move_names_the_team_before_it(scene: Scene):  # noqa: F811
+    """The ending does not wait for the monitor's row."""
+    old, new = create_team("ERP"), create_team("Payroll")
+    Monitor.objects.filter(pk=scene.monitor.pk).update(team=old)
+    incident = incident_rules.open_incident_for(scene.monitor)
+
+    def move() -> None:
+        Monitor.objects.filter(pk=scene.monitor.pk).update(team=new)
+
+    while_the_first_holds(
+        move,
+        scene.in_org(lambda: incident_rules.resolve_incident(incident)),
+        second_waits=False,
+    )
+
+    ending = Delivery.objects.get(sequence=2)
+    assert ending.notification.payload["body"]["team"]["name"] == "ERP"
 
 
 # --- a route and what a purge removes ------------------------------------------------------

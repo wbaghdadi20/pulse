@@ -25,6 +25,7 @@ from notifications.router import Backups
 from orgs import schemas, tenancy
 from orgs.models import Membership, Organization
 from orgs.policy import Actor
+from teams.models import Team
 
 from . import routing
 from .models import (
@@ -217,6 +218,7 @@ def payload_for(alert: Alert) -> dict[str, Any]:
         "event": f"incident.{alert.kind}",
         "monitor": incident.monitor.name,
         "monitor_id": incident.monitor_id,
+        "team": _team_now(incident),
         "incident_id": incident.pk,
         "incident_kind": incident.kind,
         "severity": Severity(incident.severity).name.lower(),
@@ -226,6 +228,13 @@ def payload_for(alert: Alert) -> dict[str, Any]:
         "downtime_seconds": downtime,
         "closed_reason": incident.ending,
     }
+
+
+def _team_now(incident: Incident) -> dict[str, Any] | None:
+    """Read again: `incident.monitor` may have moved since the caller read it. At an
+    opening the monitor is locked, so it is the team its routes matched."""
+    team = Team.objects.filter(monitors=incident.monitor_id).first()
+    return None if team is None else {"id": team.pk, "name": team.name}
 
 
 # --- what each attempt says -------------------------------------------------------------
