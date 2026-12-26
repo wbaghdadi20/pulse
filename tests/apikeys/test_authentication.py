@@ -188,9 +188,11 @@ def test_the_next_minute_the_address_is_let_in_again(acme, monkeypatch):
         client_with_key(well_formed_unknown()).get("/monitors/")
     assert client_with_key(secret).get("/monitors/").status_code == 429
 
-    later = ratelimit.peek.func  # type: ignore[attr-defined]
+    later = ratelimit.peek_or_in_process.func  # type: ignore[attr-defined]
     monkeypatch.setattr(
-        ratelimit, "peek", lambda key, limit: later(key, limit, 1_800_000_090)
+        ratelimit,
+        "peek_or_in_process",
+        lambda key, limit: later(key, limit, 1_800_000_090),
     )
 
     assert client_with_key(secret).get("/monitors/").status_code == 200

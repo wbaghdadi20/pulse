@@ -12,12 +12,10 @@ from typing import Any
 import httpx
 import pytest
 from django.core import mail as django_mail
-from redis.exceptions import ConnectionError as RedisConnectionError
 
 from accounts.models import User
 from config.celery import app
 from core import mail as core_mail
-from core import ratelimit
 from core.models import OutgoingMail
 from notifications import deliveries, ping, tasks
 from notifications.models import Delivery, Destination, DestinationStatus
@@ -330,11 +328,8 @@ def test_counts_are_per_destination_and_per_organization(
     assert response.status_code == 202
 
 
-def test_without_redis_a_ping_is_refused_with_503(api, hook, monkeypatch, published):
-    def down(*args: Any, **kwargs: Any) -> Any:
-        raise RedisConnectionError("down")
-
-    monkeypatch.setattr(ratelimit, "fixed_window", down)
+def test_without_redis_a_ping_is_refused_with_503(api, hook, redis_fails, published):
+    redis_fails()
 
     response = api.post(f"/destinations/{hook.pk}/ping/")
 

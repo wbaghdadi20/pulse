@@ -59,7 +59,7 @@ from apikeys import keys
 from apikeys.models import ApiKey
 from core import encryption, own_services, ratelimit, redis_guard, ssrf
 from core.middleware import forget_request_id
-from monitors import clients, progress
+from monitors import clients, progress, status_page
 from monitors.models import Check, Monitor
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
@@ -1081,7 +1081,7 @@ REDIS_CLIENT = clients.redis_client.__wrapped__
 
 
 @pytest.fixture
-def guard_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+def guard_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[float], None]]:
     """No breaker remembers another test's outage; guard_clock(s) lets s seconds of a
     pause pass."""
     passed = [0.0]
@@ -1091,7 +1091,9 @@ def guard_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
     def wait(seconds: float) -> None:
         passed[0] += seconds
 
-    return wait
+    yield wait
+    for fallback in (ratelimit.counted_here, ratelimit.refused, status_page.built_here):
+        fallback.over()
 
 
 @pytest.fixture
@@ -1150,6 +1152,14 @@ def spend_the_half_second(
         redis_valve.slow(0)
 
     return spend
+
+
+@pytest.fixture(params=["refuse", "refuse_writes"])
+def redis_fails(request, redis_valve) -> Callable[[], None]:
+    """Called by the test, once its rows are there: from then on Redis is gone, or
+    answers reads and takes no write."""
+    fail: Callable[[], None] = getattr(redis_valve, request.param)
+    return fail
 
 
 class FakeCheck:

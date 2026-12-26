@@ -10,10 +10,10 @@ NOW = 1_800_000_030
 @pytest.fixture
 def one_key_minute(monkeypatch: pytest.MonkeyPatch, one_clock_minute) -> float:
     """The failed-key counter, and every other, in one rate-limit window."""
-    monkeypatch.setattr(ratelimit, "peek", partial(ratelimit.peek, now=NOW))
-    monkeypatch.setattr(
-        ratelimit, "fixed_window", partial(ratelimit.fixed_window, now=NOW)
-    )
+    for count in ("peek_or_in_process", "or_in_process"):
+        monkeypatch.setattr(
+            ratelimit, count, partial(getattr(ratelimit, count), now=NOW)
+        )
     return NOW
 
 

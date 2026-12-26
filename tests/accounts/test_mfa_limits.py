@@ -171,21 +171,11 @@ def test_the_confirm_route_is_limited_per_address(settings, one_clock_minute):
     assert "Retry-After" in answers[2]
 
 
-@pytest.fixture
-def redis_down(settings):
-    settings.CACHES = {
-        **settings.CACHES,
-        "ratelimit": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": "redis://127.0.0.1:1/0",
-        },
-    }
-
-
 UNAVAILABLE = {"detail": "Rate limits cannot be counted right now; try again shortly."}
 
 
-def test_with_redis_down_a_confirm_answers_503(redis_down):
+def test_with_redis_down_a_confirm_answers_503(redis_fails):
+    redis_fails()
     bob = User.objects.create_user("bob@example.com", PASSWORD)
 
     response = client_with(token_for(bob, factor="none")).post(
@@ -196,7 +186,8 @@ def test_with_redis_down_a_confirm_answers_503(redis_down):
     assert response["Retry-After"] == "5"
 
 
-def test_with_redis_down_a_login_code_answers_503(redis_down):
+def test_with_redis_down_a_login_code_answers_503(redis_fails):
+    redis_fails()
     response = TenantClient(REMOTE_ADDR="203.0.113.7").post(
         "/login/mfa", {"challenge": "not-a-challenge", "code": "123456"}, format="json"
     )
@@ -204,6 +195,7 @@ def test_with_redis_down_a_login_code_answers_503(redis_down):
     assert (response.status_code, response.json()) == (503, UNAVAILABLE)
 
 
-def test_with_redis_down_no_code_is_checked_uncounted(carol, redis_down):
+def test_with_redis_down_no_code_is_checked_uncounted(carol, redis_fails):
+    redis_fails()
     with pytest.raises(UnavailableError):
         mfa.count_attempt(carol.pk)

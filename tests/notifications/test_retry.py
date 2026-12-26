@@ -12,11 +12,9 @@ import httpx
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from redis.exceptions import ConnectionError as RedisConnectionError
 
 from accounts.models import User
 from audit.models import AuditEvent
-from core import ratelimit
 from core.db import database_clock
 from monitors import alerting, incident_rules
 from monitors.models import Alert, Incident, Monitor
@@ -627,14 +625,10 @@ def test_counts_are_per_organization(
 
 
 def test_without_redis_a_retry_is_refused_with_503(
-    api, hook, receiver, clock, send, monkeypatch
+    api, hook, receiver, clock, send, redis_fails
 ):
     delivery = failed(hook, send, receiver)
-
-    def down(*args: Any, **kwargs: Any) -> Any:
-        raise RedisConnectionError("down")
-
-    monkeypatch.setattr(ratelimit, "fixed_window", down)
+    redis_fails()
 
     response = retry(api, delivery)
 
