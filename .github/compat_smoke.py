@@ -110,7 +110,10 @@ class Pulse:
                 content = answer.read()
                 retry_after = answer.headers.get("Retry-After", "")
                 if answer.code == 429 and retry_after.isdigit():
-                    time.sleep(min(int(retry_after), MAX_RETRY_AFTER_S) + 1)
+                    self.pause(
+                        min(int(retry_after), MAX_RETRY_AFTER_S) + 1,
+                        f"{method} {path} answered 429",
+                    )
                     continue
                 raise Refused(
                     f"{self.phase}: {method} {path} answered {answer.code}: "
@@ -154,9 +157,13 @@ class Pulse:
         step = max(int(time.time()) // TOTP_STEP_S, factor["step"] + 1)
         early = step * TOTP_STEP_S - TOTP_STEP_S - time.time()
         if early > 0:
-            time.sleep(early + 1)
+            self.pause(early + 1, f"{email} used the current code")
         factor["step"] = step
         return _totp(factor["secret"], step)
+
+    def pause(self, seconds: float, reason: str) -> None:
+        print(f"{self.phase}: {reason}, waiting {seconds:.0f} s", flush=True)
+        time.sleep(seconds)
 
     def sign_up(self, email: str, slug: str) -> None:
         self.token = None
