@@ -402,7 +402,9 @@ out are listed in _Moved sections_, at the end.
     (three failed checks) the status page says `"state": "down"` and Mailpit has
     the alert `[Pulse] my-team: shop is down`. Start it again, and after two
     passing checks the incident resolves and a second alert,
-    `[Pulse] my-team: shop is up again`, carries the downtime:
+    `[Pulse] my-team: shop is up again`, says how long it lasted. Stopped again
+    soon after, `shop` needs ten passing checks to be up again (_Incidents and
+    flap protection_):
 
     ```bash
     docker compose -f shop/compose.yaml stop shop
@@ -1530,7 +1532,7 @@ curl -X PATCH localhost:8100/t/my-team/monitors/<id>/ -H "Authorization: Bearer 
 
 A correct answer can still be too slow. A check whose answer was expected but
 came slower than the monitor's slow-response threshold is `degraded` instead of
-`up`, and a run of them opens an incident of its own, of kind `latency`
+`up`, and enough of them open an incident of its own, of kind `latency`
 ([ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md)).
 
 - **The threshold is the monitor's, else its team's.** Anyone who may change a
@@ -1550,20 +1552,24 @@ came slower than the monitor's slow-response threshold is `degraded` instead of
   `latency_threshold` and never crossed.
 - **`degraded` counts as up**: uptime does not move. The breakdown's
   `slow_percent` is its share of the correct answers.
-- **N `degraded` checks in a row open a `latency` incident, and M `up` ones
-  resolve it**, with the same `PULSE_FAIL_THRESHOLD` (3) and `PULSE_OK_THRESHOLD`
-  (2) as availability. Its cause names the threshold: "3 checks in a row slower
-  than 800 ms (team default)", or "(monitor)". Its alerts go where availability
-  alerts go, with `"incident_kind": "latency"`. The two kinds open and resolve
-  on their own, and both can be open at once.
-- **`down` checks are left out**: the latency rule judges the answers among the
-  same last max(N, M) checks and never reads further back. Slow, slow, timeout,
-  slow, slow opens nothing; the next slow answer opens it, once the timeout has
-  left the last three checks. A `down` check between fast answers does not stop
-  them resolving it.
+- **`degraded` checks open and end a `latency` incident by the rule failed checks
+  follow** (_Incidents and flap protection_): 3 in a row, or 9 of the last 30,
+  open one, and 2 `up` ones in a row, or 10, end it. Its cause names the
+  threshold: "3 checks in a row slower than 800 ms (team default)", or "9 of the
+  last 17 answers slower than 800 ms (monitor)". Its alerts go where availability
+  alerts go, with `"incident_kind": "latency"`.
+- **The two kinds never mix.** Each opens and ends on its own checks, and only its
+  own previous incident makes a `repeat`; both can be open at once. A slow answer
+  is a correct one, so it counts towards the end of an availability incident. A
+  monitor that is only slow is `degraded`, never `down`.
+- **`down` checks are left out**: they say nothing about speed. Slow, slow,
+  timeout, slow, slow opens nothing; the next slow answer opens it, once the
+  timeout has left the last three checks. A `down` check between fast answers does
+  not stop them resolving it.
 - **A new threshold applies from the next check on**; checks already made keep
-  their outcome. An open latency incident whose threshold is removed resolves
-  after M checks.
+  their outcome. After it is raised, older slow answers count towards an incident
+  only if they are over the new one too. An open latency incident whose threshold is removed ends after
+  the passes it opened with, since no check is slow any more.
 - **Maintenance acts on it as on availability** (_Maintenance windows_).
 
 Try it on `flaky` ([docs/DEVELOPMENT.md, _flaky: a target you control_](docs/DEVELOPMENT.md#flaky-a-target-you-control)), made slower than one second:
@@ -1588,7 +1594,8 @@ curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode"
 ```
 
 The second line makes `flaky` fast again: two `up` checks later the latency
-incident resolves, a second alert goes out, and the page shows `up`.
+incident resolves (ten, if the monitor had another within its last 30 checks), a
+second alert goes out, and the page shows `up`.
 
 ### A monitor's breakdown
 
@@ -1859,10 +1866,29 @@ if the last result is older than the new interval, the next check is due at once
 
 Every scheduled check's result feeds a small state machine (`monitors/incidents.py`):
 
-- No open incident and the last **N** checks all failed → open an incident.
-- Open incident and the last **M** checks all passed → resolve it.
+| Pattern | Opens when | Ends after |
+| --- | --- | --- |
+| `outage` | the last **N** checks failed (3) | **M** passes in a row (2) |
+| `repeat` | the same, and the previous incident ended within the last 30 checks | 10 passes in a row |
+| `intermittent` | the newest check failed, and 9 of the last 30 did | 10 passes in a row |
+
 - Anything else (a single failed check between successes, not enough checks yet)
-  → nothing. Networks blip; alerting on every blip trains people to ignore alerts.
+  does nothing. Networks blip; alerting on every blip trains people to ignore alerts.
+- **A fault that comes and goes is one incident.** A target that fails every other
+  check opens one `intermittent` incident, not none; one that fails 3 checks and
+  passes 2, over and over, opens two, not one every five checks.
+- **An incident keeps the rule it opened with.** Its pattern and the passes that
+  end it are stored when it opens. Changing N, M, the interval or
+  `PULSE_RAW_CHECK_DAYS` changes the next incident, never an open one.
+- **A slow monitor uses smaller numbers**, because it has fewer checks in a week: a
+  daily one opens at 3 failed of 7, and ends after 3 passes. The table is in
+  [docs/CONFIGURATION.md, _Slow monitors_](docs/CONFIGURATION.md#slow-monitors).
+- **A lost check counts neither way.** It never counts towards the passes that end an
+  incident, and the passes already seen still do. A gap in checking longer than the
+  freshness limit (3 intervals, at least 3 minutes) starts the 9 of 30 again.
+- An `intermittent` incident shows the monitor `down` although some requests
+  succeed, and it lasts until the service is steady: its length is not downtime.
+  Uptime comes from the checks.
 - A monitor never has two open incidents of the same kind: the state machine won't
   ask for one, and the database forbids it anyway (see _Rules the database enforces_).
   Incidents carry a `kind`: `availability`, opened by failed checks, or `latency`,
@@ -1871,10 +1897,16 @@ Every scheduled check's result feeds a small state machine (`monitors/incidents.
   one, and `down` checks are left out.
 
 N and M are settings: `PULSE_FAIL_THRESHOLD` (default 3) and `PULSE_OK_THRESHOLD`
-(default 2). The decision function is pure (no Django, no database) and takes the
-recent results plus the current state; `incident_rules.evaluate_incidents()` loads those
-from Postgres, calls it, and applies the answer. How to choose them:
+(default 2). The decisions are pure functions (no Django, no database) over the
+recent results; `incident_rules.evaluate_incidents()` loads those from Postgres, calls
+them, and applies the answer. How to choose N and M:
 [docs/CONFIGURATION.md, _Choosing N and M_](docs/CONFIGURATION.md#choosing-n-and-m).
+What each case does, and why these numbers:
+[ADR 0004](docs/adr/0004-incident-detection.md), amended 2026-12-25.
+
+Each incident also keeps what it opened on: its first failed check, the last one's
+error and status code, how many failures it took and the interval. Raw checks are
+gone after a week; these stay with the incident.
 
 ### Deleting a monitor
 
@@ -1919,7 +1951,8 @@ ignored.
   deletion closed stays closed with `closed_reason: monitor_deleted`. Only checks
   made since the restore count toward a new incident: if the target is still
   down, it takes `PULSE_FAIL_THRESHOLD` failed checks (3 by default) to open one,
-  as for a new monitor. Uptime still includes the checks from before.
+  as for a new monitor, and that one is never a `repeat`. Uptime still includes
+  the checks from before.
 - Raw checks are kept `PULSE_RAW_CHECK_DAYS` days (7 by default), deleted or not. A
   monitor restored later than that has their hourly sums, which uptime reads, and
   `latest_check` null until its next check
@@ -2452,7 +2485,8 @@ Webhook body, for example:
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
 is what Pulse wrote when it opened the incident. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
-latency incident, how long the monitor was slow. Its name stays until the
+latency incident, how long the monitor was slow; for an intermittent fault, how
+long until it was steady again, not how long it was down. Its name stays until the
 payload gets a version. `closed_reason` says how the incident ended: `null` while it was
 open when the alert was made, `recovered` once it recovered. `incident_state` is
 the incident as it is at this attempt (`open`, `resolved` or `closed`). Values may
@@ -2495,16 +2529,16 @@ maintenance until then; `null` ends it now. While it lasts:
 - No incident of either kind opens, and no alert is sent for one.
 - An outage that began before the window is still an outage: while an
   availability incident opened before the window is open, its checks are not
-  marked, so they count in uptime, and it resolves as usual once M checks pass,
-  during the window too. A latency incident opened before the window resolves
-  the same way, after M fast checks; it does not change which checks are marked.
+  marked, so they count in uptime, and it resolves as usual once enough checks
+  pass, during the window too. A latency incident opened before the window resolves
+  the same way, after enough fast checks; it does not change which checks are marked.
 - An incident opened by hand during the window, to announce the deploy, stays open
   until the window has ended and checks pass, and the window's checks stay marked.
   Open the window first, then the incident: one opened before the window counts as
   an outage. One still open after its window counts as an outage in the next.
-- After the window, an incident opens after N failing checks in a row made after
-  it, or a latency incident after N slow ones: those at the end of the window do
-  not count. A deploy that ends broken is found N checks after its window, like
+- After the window, an incident opens on failing checks made after it, N in a row
+  or 9 of 30, or a latency incident on slow ones: those in the window or before it
+  do not count. A deploy that ends broken is found N checks after its window, like
   any outage. One exception: after an outage that began before the window and
   lasted into it, the window's checks were not marked, so slow answers at its end
   count, and a latency incident can open sooner (ADR 0038, amended 2026-12-03).

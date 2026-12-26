@@ -393,7 +393,10 @@ What a reader of the API sees:
 
 `PULSE_RAW_CHECK_DAYS` (default 7) is how long raw checks are kept; a window up
 to that long is always computed from them. It must be at least both thresholds,
-which count raw checks ([CONFIGURATION.md, _Choosing N and M_](CONFIGURATION.md#choosing-n-and-m)). Options, measurements and what it
+which count raw checks ([CONFIGURATION.md, _Choosing N and M_](CONFIGURATION.md#choosing-n-and-m)).
+One exception: while a monitor has an open incident, its newest checks that can end
+it (10 at most by default) are kept, however old. They go at the first run after it
+ends. Options, measurements and what it
 costs: [ADR 0024](adr/0024-check-retention.md).
 
 ### Ended sessions, old account events and recovery proofs

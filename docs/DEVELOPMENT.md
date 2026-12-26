@@ -226,6 +226,10 @@ curl -X POST localhost:8400/inboxes/acme-general/answer -H 'Content-Type: applic
 # its next attempt is sent; undo the demo with {"mode": "ok"} to flaky
 ```
 
+The second outage starts soon after the first one ended, so it is a `repeat`: it takes
+ten passing checks to end, about 5 minutes at `flaky`'s interval, not two
+([README, _Incidents and flap protection_](../README.md#incidents-and-flap-protection)).
+
 Useful when something doesn't move:
 
 ```bash

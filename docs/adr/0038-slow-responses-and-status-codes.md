@@ -13,7 +13,8 @@
   maintenance as `maintenance` (question Q10). The reviewer's review the same
   day changed no decision; it corrected the storage estimate and settled how
   maintenance acts on latency incidents and which incidents the page lists.
-  Amended 2026-12-25 (the breakdown's p95s are the nearest rank).
+  Amended 2026-12-25 (the breakdown's p95s are the nearest rank); amended
+  2026-12-25 (slow answers follow the new rule of failed ones, ADR 0004).
 - Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
   sections 5.4 and 5.6 to 5.11, 6.3. The outcome of a check and what uptime
   means: [ADR 0037](0037-check-outcomes-and-expected-status.md).
@@ -225,7 +226,8 @@ Why, in plain words:
   `degraded` at once and pages every team; visible in the breakdown as many
   monitors slowing together.
 - A threshold changed today applies from now on; stored outcomes are not judged
-  again. An open latency incident whose threshold is removed resolves after M
+  again (amended 2026-12-25: to open an incident, a slow answer must also be over
+  the threshold in force). An open latency incident whose threshold is removed resolves after M
   new checks, all `up`.
 - A monitor cannot switch its team's default off, only set a higher value of its
   own.
@@ -481,7 +483,7 @@ uptime query reads 111 index pages. From disk each page is one more read.
   blue (`#0969da`).
 - A latency incident's cause names the threshold in force at the check that
   opens it; slow checks judged under an earlier threshold keep their outcome and
-  count in the run.
+  count in the run (since 2026-12-25 only if they are over the new one too).
 - `GET /t/<slug>/monitors/?in_maintenance=true|false`; `POST
   .../incidents/` takes `kind: latency`; the help texts of `state`, the
   incident, `time_to_detect_s` and `time_to_resolve_s` say what the ticket asks.
@@ -555,3 +557,42 @@ means. The number of checks matters: the p99 of an hourly monitor's 168 checks
 a week is its second slowest one.
 
 When to revisit: a customer asks for another percentile than the p95.
+
+## Amended 2026-12-25: slow answers follow the same rule as failures
+
+"K of N", the first signal under "When to revisit", is built for both kinds
+([ADR 0004](0004-incident-detection.md), amended the same day): 9 slow answers of the
+last 30 checks open a `latency` incident, and one that opened that way, or soon after the
+previous latency incident, ends after 10 fast answers in a row.
+
+| Option | Incidents in 30 days, 45% slow in office hours | Costs |
+| --- | --- | --- |
+| Keep N and M in a row | 617 | an alert storm every working day |
+| The longer recovery only | 85 | slow, fast, slow, fast still opens nothing |
+| **The whole rule** (chosen) | 67 | at 20% slow answers, 901 per 100,000 checks instead of 625, and the monitor `degraded` 26% of the time instead of 2% |
+
+- **The kinds stay apart.** Each has its own window, previous incident, evidence, cause
+  and alerts. A slow answer is a pass for availability, so a slow monitor is `degraded`,
+  never `down`, and its uptime does not move.
+- **`down` checks say nothing about speed.** The slow rule leaves them out: they are
+  neither slow nor fast, do not break a run of fast answers, and are no gap in checking. A
+  `down` check run during maintenance still separates what came before the window from
+  what came after.
+- **To open an incident, an answer must have been judged slow, and be over the threshold in
+  force now**, in the run of N and in the 9 of 30. Before, answers judged under an earlier
+  threshold counted. That reached 2 checks back; with 30, raising a threshold from 800 to
+  2,000 ms to stop the noise could open an incident at the next answer over 2,000 ms, with
+  a cause that said nine were.
+
+  | Option | Gives | Costs |
+  | --- | --- | --- |
+  | Count every stored slow answer | nothing to build | a false cause, sent in alerts and shown on the public page |
+  | Judge stored latencies again | one rule | a lowered threshold opens incidents on answers that were good when made |
+  | **Both conditions** (chosen) | the cause is true of every answer it counts | after a threshold is lowered, the count starts from then |
+
+- **An open incident still ends on the outcomes as stored**, so changing a threshold never
+  ends one by itself: it takes new fast answers.
+
+When to revisit: a team dismisses `intermittent` latency incidents (count `incidents` by
+`kind` and `pattern` over 30 days). First raise its threshold; then a share of its own for
+this kind.

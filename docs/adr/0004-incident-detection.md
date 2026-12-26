@@ -2,7 +2,9 @@
 
 - Status: accepted, amended 2026-11-25 (thresholds that fit the kept checks, and
   each monitor's time to detect); the refusal's trade-off edited 2026-11-25
-  (ADR 0032); amended 2026-12-02 (incidents around maintenance, ADR 0037); a change accepted 2026-12-02 and built 2026-12-03 (a second kind, `latency`, ADR 0038)
+  (ADR 0032); amended 2026-12-02 (incidents around maintenance, ADR 0037); a change accepted 2026-12-02 and built 2026-12-03 (a second kind, `latency`, ADR 0038);
+  amended 2026-12-14 (the newest observation, ADR 0047); amended 2026-12-25
+  (intermittent failures, and a recovery decided at the opening)
 - Date: 2026-11-05 (D4), recorded 2026-11-10
 
 ## Context
@@ -310,3 +312,156 @@ only a saved check runs the rules, so an incident left unchecked stays open and
 shows `stale`; nothing opens, resolves or alerts while nobody checks.
 
 When to revisit: ADR 0047's signals.
+
+## Amended 2026-12-25: intermittent failures, and a recovery decided at the opening
+
+### Context
+
+Counting failures in a row misses every fault that is never N in a row. A target that fails every other check, or two
+checks in three, never opened an incident. And M = 2 passes closed an incident in the middle of a fault: a target that
+fails three checks and passes two, over and over, opened 2,000 incidents in 10,000 checks.
+
+### Decision
+
+For both kinds, each on its own, on the checks that judged something (`invalid` ones left
+out; for `latency`, `down` ones too, [ADR 0038](0038-slow-responses-and-status-codes.md)):
+
+| Pattern | Opens when | Ends after |
+|---|---|---|
+| `outage` | the last N checks failed | M passes in a row |
+| `repeat` | the same, and the previous incident of this kind ended within the window | P passes in a row |
+| `intermittent` | the newest check failed, and K of the window's did | P passes in a row |
+
+```mermaid
+flowchart TD
+    C[A check is saved] --> O{Incident of this kind open?}
+    O -->|yes| E{Its newest recovery_passes<br/>checks all passed?}
+    E -->|yes| R[Ends: recovered]
+    E -->|no| N[Nothing]
+    O -->|no| I{Last N failed?}
+    I -->|yes| P{Previous one ended among<br/>the newest W checks?}
+    P -->|yes| RE[Opens: repeat, ends after P]
+    P -->|no| OU[Opens: outage, ends after M]
+    I -->|no| K{Newest failed, and<br/>K of the last W?}
+    K -->|yes| IN[Opens: intermittent, ends after P]
+    K -->|no| N
+```
+
+Window, K and P come from the monitor's interval T, `PULSE_RAW_CHECK_DAYS` (D), N and M (`incidents.rule_for`):
+
+- window W = max(N, min(30, ⌊min(D, 7) × 86,400 / T⌋))
+- K = max(N, ⌈W × 9 / 30⌉)
+- P = max(M, ⌈W × 10 / 30⌉)
+
+| Interval | W | K | P |
+|---|---|---|---|
+| 10 s to 5.6 h | 30 | 9 | 10 |
+| 6 h | 28 | 9 | 10 |
+| 8 h | 21 | 7 | 7 |
+| 12 h | 14 | 5 | 5 |
+| 16 h | 10 | 3 | 4 |
+| 24 h | 7 | 3 | 3 |
+
+(N = 3, M = 2, D = 7 or more.)
+
+- **The pattern and the passes are stored when the incident opens** (`incidents.pattern`, `incidents.recovery_passes`)
+  and never change, whatever the settings, the interval or the retention do. The prune keeps the newest
+  `recovery_passes` checks of an open incident's monitor, however old (ADR 0024).
+- **An outage that turns intermittent stays an outage.** If it closes in the middle of the fault, the next one is a
+  `repeat`.
+- **Everything is counted in checks, not time.** A lost check counts neither way: the passes seen before it still
+  count, and it is never one of them. A gap in checking longer than the freshness limit (ADR 0047) cuts the
+  intermittent rule's window only.
+- **The evidence is stored too**: the first failed check, the opening check's error and status code, the failures needed,
+  the interval. Raw checks are gone after a week.
+
+Two settled in the build:
+
+- **The rules never count a check the prune may have deleted.** One older than D days counts only towards the end of an
+  incident, and only if it was made since that incident opened: those the prune keeps. So when the hourly prune last ran
+  changes no answer.
+- **An incident opened by hand** stores M and no pattern: a person's statement, ended as before. Once ended, it counts
+  as a previous incident.
+
+### Counts, exactly
+
+| Case | "Within the window" and the share | The passes that end it |
+|---|---|---|
+| Lost check | Not counted: the window reaches further back in time | Not counted, does not break the run |
+| Gap longer than the freshness limit | Cuts the share. Not the repeat, nor N in a row | Does not break the run |
+| `invalid` check | Not counted; if several make a gap, the gap cuts the share | Not counted, does not break the run |
+| `down` check, for `latency` | Not counted, and no gap in checking; it still takes a place in the window and among the last N | Not counted, does not break the run, however many |
+| Maintenance | Marked checks count for "recent" only; failures count from after the newest marked one | As ADR 0037: an incident from before the window is judged in it, one opened by hand in it waits for its end |
+| Restore | Only checks since the restore: the first incident after it is never a `repeat` | None is open: the deletion closed them |
+| 60 s → daily | The window becomes 7 checks, whatever their age up to D days | Stays 10: ten daily passes. Shortening the interval again confirms it in minutes |
+| Daily → 60 s | A daily incident that ended 1 check ago makes a `repeat`. The old checks are a gap away: the share starts again | Stays 3 (or 2): minutes |
+| Older than D days | Not counted, even if still stored | Counted, if made since it opened: the prune keeps them |
+
+"Within the window" means that the closing and the opening check are both among the newest W, so at most W − 1 apart.
+
+### Options
+
+| Choice | Options | Why this one |
+|---|---|---|
+| Share | 50% of 20; 6 of 20; **9 of 30**; 12 of 40 | 50% misses one server of three. 6 of 20 doubles the noise at 90% good. 12 of 40 finds it 6 checks later |
+| Recovery | 2 passes always; at most 2 changes in 10; at most 3 failures in 10; 10 passes always; **2, or 10 after an intermittent fault or a recent incident** | The change and share rules still miss FFFPPPP (1,429 incidents in 10,000). 10 always delays every ordinary recovery by 8 checks |
+| An outage that turns intermittent | **keep**; move to P once K of W failed in separate runs | Moving saves at most 0.2 incidents per fault, holds a real outage with one lucky pass open 8 checks longer, and needs a second write that races |
+| "Recent" | time since the last incident; **checks since** | Time is wrong after an interval change (a daily monitor set to 60 s), and after a stop of the workers |
+| A gap in checking | cuts every rule; **cuts the share only** | Cutting every rule, with 80% of the slots lost, only 7% of intermittent incidents close within 400 slots after the fault ends |
+| Window on slow monitors | what D keeps; **the same, at most 7 days** | Without the cap, raising D to 30 days makes a daily monitor find an every-other-check fault after 17 days instead of 5, and close after 10 instead of 3 |
+| Slow answers | N and M in a row, as before; **the same rule** | A page slow 45% of the time in office hours opened 617 incidents in 30 days, and opens 67 (ADR 0038) |
+| Requirement longer than the raw checks kept | lower it to what is kept; count hourly sums; **keep those few checks** | Lowering breaks the promise above. Hourly sums need a second reader. Keeping costs at most 10 rows per open incident |
+
+### Trade-offs
+
+- A clean outage opens and closes at the same check as before (1 to 59 failures, six intervals).
+- Incidents opened in 10,000 checks, by a pattern repeated without end:
+
+  | Pattern | Before | Now |
+  |---|---|---|
+  | 1 failed, 1 passed; 2 and 1; 1 and 2; 2 and 4 | 0 | 1 |
+  | 3 failed, 2 passed | 2,000 | 2 |
+  | 3 failed, 4 passed | 1,429 | 2 |
+  | 3 failed, 5 passed | 1,250 | 2 |
+  | 8 failed, 2 passed | 1,000 | 2 |
+  | 10 failed, 40 passed: separate outages | 200 | 200 |
+
+- **The first checks after the upgrade alert.** Every monitor already failing 3 checks in 10 opens an incident within
+  minutes.
+- An intermittent fault shows `down`, although some requests succeed. Its incident's length is not downtime: down minutes
+  come from checks (ADR 0060).
+- At 10% random failures, 112 incidents per 100,000 checks instead of 91 at 60 s. At 1% and 5%, the same. A daily
+  monitor's window of 7 is noisier: 776 instead of 97, which is about three a year instead of one in three years.
+- **An incident that waits for its 10 passes is still open.** A maintenance window that starts then does not mark its
+  checks (ADR 0037: an outage from before the window counts), so a deploy's failures lower uptime though the fault was
+  over. Before, the wait was 2 passes.
+- **A changed URL or expected status does not clear the window.** Failures from before the change count, as before, but
+  among 30 checks instead of 3. A slow answer counts only if it is also over the threshold in force (ADR 0038).
+- **The evidence of an incident Pulse opened is in the database only.** No route lists incidents: the API shows these
+  fields in the answer for one opened by hand, where all but `recovery_passes` are null.
+- While v0.2.0 and new workers run together, a v0.2.0 worker ends any incident after M passes, so a flapping target can
+  still open many until the roll is over.
+- A fault that fails fewer than 30% of the checks can still go unseen.
+- A cycle with 10 or more passes still opens an incident each time. On a daily monitor, 3 or more passes are enough.
+- No new start check: every pair of thresholds `pulse.E014` accepts gives K ≤ W, and W and P always fit in the checks kept.
+
+### Deferred
+
+| Deferred | Why not now | When to revisit |
+|---|---|---|
+| N and M per monitor | no customer has asked; one pair is easier to explain. `rule_for` takes N and M, so two nullable columns are enough, and an open incident keeps its own | a customer asks for their own thresholds, or `intermittent` incidents are dismissed on some monitors and acted on on others |
+| "Time-based confirmation with quick re-checks" | a second scheduling path. When built, re-checks may confirm N in a row faster; they never enter the window or the passes | the signals of the amendment of 2026-11-25: fast alerts asked for on long intervals |
+| Burn-rate alerts on an availability target | targets are reported, not alerted on. An incident now outlasts its fault, so a budget must read checks, never incident time (ADR 0060) | a team misses its target in a month with no incident open |
+| Closing an incident by hand | it ends by itself once steady (ADR 0002). It will work with this rule: its end counts as a previous end | people ask how to close one, or shorten an interval only to do so |
+| An intermittent fault shown as `degraded` | "down" is what the failed requests saw. The pattern is stored, so no migration is needed | a client objects to an intermittent fault shown as down |
+
+### When to revisit
+
+- **Real traffic disagrees**: `intermittent` incidents that people dismiss, or monitors under 95% uptime with no incident.
+  Count by `pattern` over 30 days.
+- **Repeats close too early**: more than a fifth of a monitor's incidents have `pattern = 'repeat'`. This replaces the
+  flapping query of the amendment of 2026-11-25.
+- **A deploy's failures in a window are contested**, or an incident opens just after someone changed its monitor: then
+  mark a window's checks once M passed, and start the window again at the change.
+- **People ask what an incident opened on**: a route that lists incidents, with these fields.
+- **A deferred item's signal**, above.

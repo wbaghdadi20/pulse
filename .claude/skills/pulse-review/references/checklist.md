@@ -33,7 +33,7 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
 - Serializers never write and have no `create()` or `update()` that would bypass the service.
 - Services import nothing from `rest_framework` or `django.http` and know no status codes.
 - Tasks call the **same** service as the view; a second copy of a rule in a task is a defect waiting to happen.
-- `monitors/incidents.decide` and `monitors/verdict.judge` stay pure: no I/O, ORM or clock.
+- `monitors/incidents.py` (`decide`, `opening`, `rule_for`) and `monitors/verdict.judge` stay pure: no I/O, ORM or clock.
 - New code reuses what exists: `orgs.members` for people, `teams.services.given_team` for a team named in a body or
   query, `monitors.services._monitors(caller)` for every monitor read, `core.pagination` for lists.
 

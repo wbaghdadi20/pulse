@@ -25,8 +25,8 @@ name>` lists them.
 | `POSTGRES_PASSWORD`    | Database password. Required.                                          |
 | `POSTGRES_HOST`        | Database host. Required: `postgres` (the compose service name) inside Docker. A Postgres of your own logs refused statements with their values until its parameters are set as in [OPERATIONS.md, _Postgres's own log_](OPERATIONS.md#postgress-own-log). |
 | `POSTGRES_PORT`        | Database port inside the Docker network. Defaults to `5432`.          |
-| `PULSE_FAIL_THRESHOLD` | Failed checks in a row before an incident opens. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `3`. |
-| `PULSE_OK_THRESHOLD`   | Successful checks in a row before it resolves. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
+| `PULSE_FAIL_THRESHOLD` | Failed checks in a row that open an incident; 9 failed of the last 30 do too (_Choosing N and M_). 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `3`. |
+| `PULSE_OK_THRESHOLD`   | Successful checks in a row before an ordinary outage resolves; an intermittent fault or a repeat takes 10. 1–10 and at most `PULSE_RAW_CHECK_DAYS`, default `2`. |
 | `PULSE_RAW_CHECK_DAYS` | Days a check is kept as its own row before only its hour's sums remain. 1–365 and at least both thresholds, default `7`. |
 | `PULSE_DAILY_ROLLUP_DAYS` | Days each monitor's daily figures (`check_days`) are kept: the reliability report reads no older period. 92–3660 (below 92, a day could go before the hourly rows it is summed from), default `400`, the current month and the 12 before it. Lowering it deletes the older days at the next hourly run; raising it keeps more from then on, never brings back what was deleted. Each day costs one row per monitor (200,000 rows for 500 monitors at 400 days). |
 | `PULSE_LOW_COVERAGE_PERCENT` | The reliability report flags a monitor, a team or the organization whose coverage is below this percent (`low_coverage`, and a note). 50–100 (`pulse.E040`), default `90`. |
@@ -197,7 +197,10 @@ from that release on: set it in `.env` before the new release starts, or `api`,
 
 N is `PULSE_FAIL_THRESHOLD`, the failed checks in a row that open an incident, and
 M is `PULSE_OK_THRESHOLD`, the passed checks in a row that resolve it ([README,
-_Incidents and flap protection_](../README.md#incidents-and-flap-protection)).
+_Incidents and flap protection_](../README.md#incidents-and-flap-protection)). A fault
+that is never N in a row opens an incident at 9 failed of the last 30 checks, and it
+takes 10 passes to end, as an outage does soon after another: those three numbers are
+constants, not settings ([ADR 0004](adr/0004-incident-detection.md), amended 2026-12-25).
 
 The number that matters is not N itself but **time to detect = N × `interval_s`**:
 with the defaults and a 30 s interval, Pulse needs 90 s to open an incident and
@@ -211,8 +214,8 @@ UptimeRobot. One failed check is noise (Azure reports that about 80% of single
 failures disappear on retry), so two is the minimum debounce and three adds a margin.
 
 Both settings must be between 1 and 10, the cap Route 53 and ALB use. A larger N
-does not make detection safer: `decide()` needs N *consecutive* failures, so a
-target that flaps would never open an incident at all. The bound is enforced by a
+does not make detection safer: it needs N *consecutive* failures, so a target that
+flaps is found by the 9 of 30 only, after more checks. The bound is enforced by a
 Django system check (`core/system_checks.py`, error id `pulse.E001`) that runs on
 `manage.py check`, `migrate_all` and `runserver`, and every time `api`, `worker`,
 `deliveries`, `scheduler` or `beat` starts: each exits with the check's message instead of silently muting a
@@ -221,12 +224,12 @@ the containers and runs no `migrate_all`
 ([ADR 0032](adr/0032-settings-checks-at-start.md)). To detect slower, raise
 `interval_s` instead, up to 86,400 s.
 
-Both must also fit in the raw checks kept. `decide()` reads raw checks only, and
+Both must also fit in the raw checks kept. The rules read raw checks only, and
 those are kept `PULSE_RAW_CHECK_DAYS` days (7), so a monitor checked once a day
 never has more than seven or eight of them. With `PULSE_FAIL_THRESHOLD=10` such a
 monitor would never open an incident, and its status page would show `up` through
-the whole outage; with `PULSE_OK_THRESHOLD=10` its incident would never resolve.
-So the same startup check refuses a threshold when it × 86,400 s (the longest
+the whole outage; with `PULSE_OK_THRESHOLD=10` its incident would take ten days to
+resolve. So the same startup check refuses a threshold when it × 86,400 s (the longest
 `interval_s`) is more than `PULSE_RAW_CHECK_DAYS` days (`pulse.E014`): with the
 default 7 days, each threshold is at most 7. The message names the setting and both ways out:
 
@@ -249,7 +252,37 @@ answers 30: Acme hears within about half a minute. Globex's daily monitor answer
 259,200: an outage can go three days unnoticed. Pulse accepts that on purpose, the
 customer chose the interval, and the number makes the choice visible. To shorten
 it, lower `interval_s`. `time_to_resolve_s` reads the same way for the time an
-incident stays open after the URL is back.
+incident stays open after the URL is back: for an ordinary outage. An incident of the
+pattern `repeat` or `intermittent` takes its own `recovery_passes`.
+
+### Slow monitors
+
+The 9 of 30 and the 10 passes hold for a monitor checked at least every 5.6 hours. A
+slower one has fewer checks in a week, so it keeps the proportions, never below N and M.
+With N = 3 and M = 2, by days of raw checks kept (`PULSE_RAW_CHECK_DAYS`):
+
+| Interval | 7 days or more: opens at, ends after | 3 days: opens at, ends after |
+| --- | --- | --- |
+| 10 s to 2.4 h | 9 failed of 30, 10 passes | 9 of 30, 10 |
+| 5 h | 9 of 30, 10 | 5 of 14, 5 |
+| 5.6 h | 9 of 30, 10 | 4 of 12, 4 |
+| 6 h | 9 of 28, 10 | 4 of 12, 4 |
+| 8 h | 7 of 21, 7 | 3 of 9, 3 |
+| 12 h | 5 of 14, 5 | 3 of 6, 2 |
+| 16 h | 3 of 10, 4 | 3 of 4, 2 |
+| 24 h | 3 of 7, 3 | 3 of 3, 2 |
+
+The formula, with T the interval in seconds and D the days kept: the window is
+W = min(30, min(D, 7) × 86,400 ÷ T, rounded down), at least N; it opens at
+W × 9 ÷ 30, rounded up, at least N, and ends after W × 10 ÷ 30, rounded up, at least M.
+
+- **Raising D above 7 changes nothing** while N is at most 7: the window never reaches
+  further back than a week.
+- **Lowering D below 7** makes new incidents easier to open and to end on monitors slower
+  than D × 48 minutes. Incidents already open keep the passes they opened with, and the
+  hourly delete leaves the checks they need.
+
+### Tuning them
 
 The values are a starting point, to be tuned from real incidents. `opened_at`,
 `resolved_at` and the check history give the signals; each one points at one knob:
@@ -257,9 +290,10 @@ The values are a starting point, to be tuned from real incidents. `opened_at`,
 | Symptom in the data                                          | Diagnosis                            | Knob                                   |
 | ------------------------------------------------------------ | ------------------------------------ | -------------------------------------- |
 | Many incidents resolve almost as soon as they open           | N too low, or `timeout_s` too tight  | raise N, or lengthen `timeout_s` first |
+| `intermittent` incidents that nobody acts on                 | `timeout_s` or the slow threshold too tight | lengthen it: the 9 of 30 is not a setting |
 | Long gap between the first failed check and the incident     | N too high for the interval          | lower N, or shorten `interval_s`       |
-| Incidents reopen within minutes of resolving                 | M too low                            | raise M                                |
-| Incident stays open while checks have been green for a while | M too high                           | lower M                                |
+| Many incidents of the pattern `repeat`                       | M too low                            | raise M                                |
+| Incident stays open while checks have been green for a while | M too high, or a `repeat` or `intermittent` one waiting for its 10 passes | lower M; for the others, a shorter `interval_s` |
 | Some monitors too noisy, others too quiet                    | global knobs don't fit every target  | per-monitor overrides (not built yet)  |
 
 Nobody auto-tunes these counts: adaptive products (Datadog anomaly monitors,
