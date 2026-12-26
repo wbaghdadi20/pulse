@@ -2,7 +2,8 @@
 
 - Status: accepted, amended 2026-11-27 (Logout and session list), 2026-11-27
   (Password check, guessing limits, activity), 2026-12-01 (Review follow-ups),
-  2026-12-15 (A recent code) and 2026-12-26 (Unused sessions)
+  2026-12-15 (A recent code), 2026-12-26 (Unused sessions) and 2026-12-26 (Wrong
+  passwords in a row)
 - Date: 2026-11-27 (Rotating sessions)
 
 ## Context
@@ -704,3 +705,96 @@ When to revisit:
   trust; or `refresh_reused` events that show stolen tokens being used within the
   week, which asks for a shorter limit.
 - **A limit per organization.** Signal: a client that asks for its own.
+
+## Amended 2026-12-26 (Wrong passwords in a row)
+
+The 10th wrong password in a row at `/reauth` ends the session it was typed in.
+Until now a stolen session could guess its owner's password there 10 times a
+minute (ADR 0016) for as long as it lived: 432,000 guesses in 30 days, from enough
+addresses.
+
+- `sessions.failed_reauths` counts the wrong passwords since the last right one
+  (`MAX_WRONG_REAUTHS_IN_A_ROW`, 10). The 10th answers 403 `invalid_password` like
+  the others; in the same transaction the session is revoked and
+  `reauth_session_ended` written after `reauth_failed`, and one WARNING names the
+  user id and session id. As for a reused refresh token, the ending commits although
+  the answer is an error.
+- Only the holder of a session can reach its `/reauth`, so nobody else can end it
+  this way. The person's other sessions go on.
+- **A right password sets the count to 0 as soon as it is checked**, in an update of
+  its own: for an account with a second factor the answer may still be a missing
+  code's 400 or a wrong code's 403. Wrong codes have a count of their own (ADR
+  0056). A refresh leaves the count as it is.
+- **Once the session has ended, every guess answers 401.** Guesses sent at once are
+  all checked, some after another one ended the session. A right password was
+  already refused then; a wrong one answered 403, and with a second factor a right
+  one answered for its code, so the answers told a right guess from a wrong one.
+- The minute's limit stays. It counts before the password is checked, so it bounds
+  what a burst can add: at most 9 guesses counted, then one minute's limit at once
+  (10 by default, at most 60; twice that across a minute's boundary).
+
+**Why 10.** Each side of the number was looked up:
+
+| Wrong passwords in a row | A guesser's chance | An owner who mistypes |
+| --- | --- | --- |
+| 1 | about 1.1% | |
+| **10** | **about 1.8%** | 99% of login sessions at two universities took at most 10 attempts, wrong and right together |
+| 1,000 | 4% to 15%, by the owner's language, with a dictionary made for it | |
+| 432,000, before | more than a quarter of accounts | never ended |
+
+- The chances are of the best guesser against a random account of 69 million Yahoo
+  users (Bonneau, _The science of guessing_, IEEE S&P 2012: 6.5 bits for one guess,
+  9.1 for ten, table V for a thousand, 17.6, about 200,000 guesses, for a quarter of
+  the accounts). Pulse refuses the 20,000 most
+  common passwords and those under 8 characters, so the same guesses should do worse
+  here. Someone who knows the owner's passwords elsewhere does better, at any limit.
+- The owner's side is measured in _Gossamer_ (Bohuk et al., USENIX Security 2022),
+  which finds in it "empirical support for a standard choice for lockout
+  threshold". A lower number gains little: from 10 guesses to 1 the chance falls by
+  less than one point in a hundred.
+- NIST SP 800-63B-4 allows at most 100 failures in a row for one password, permits
+  less, and has a success clear them.
+
+**Assumed**: people confirm a password at `/reauth` as they do at a login. Nothing
+measures it before Pulse has users. The check, in `make psql`, over the 90 days
+events are kept: the sessions ended this way, and those of them followed within an
+hour by a login from the same address, which are probably owners:
+
+```sql
+SELECT count(*) AS ended, count(*) FILTER (WHERE EXISTS (SELECT 1 FROM account_events l WHERE l.user_id = e.user_id AND l.action = 'login' AND l.address = e.address AND l.at BETWEEN e.at AND e.at + interval '1 hour')) AS probably_owners, (SELECT count(*) FROM account_events WHERE action = 'reauth') AS confirmations FROM account_events e WHERE e.action = 'reauth_session_ended';
+```
+
+| Where the count is kept | Gives | Costs |
+| --- | --- | --- |
+| **On the session's row** | it lives and ends with the session; survives a refresh and a restart of Redis; the ending and the count are one transaction | two updates of one row for a wrong password, beside an argon2 hash of tens of milliseconds |
+| In Redis, beside the minute's count | no column | an expiry to choose, and a restart gives a thief 10 more guesses |
+| Counted from the `reauth_failed` events | no column | events do not name their session |
+
+| What too many wrong passwords end | Gives | Costs |
+| --- | --- | --- |
+| **The session they were typed in** | the thief loses what they stole; nobody else is touched | an owner who fails 10 times in a row logs in again |
+| The account, until someone unlocks it | no more guesses anywhere | anyone holding one session locks the owner out |
+| Nothing, but a daily limit per session | the owner's session goes on | the thief's too, with 300 guesses a month at 10 a day |
+
+`failed_reauths` is added with a database default of 0: the previous release opens
+sessions without it, and does not count. After a rollback nothing ends a session
+this way, and the counts stay where they were.
+
+Known limits:
+
+- `/login` still allows 10 guesses a minute on an email someone knows, 14,400 a day,
+  with no session at all (ADR 0016). This change takes away the guesses a stolen
+  session added, and the session; it does not bound the guesses on an account.
+- A person has at most 20 open sessions, so someone who stole them all has 200
+  guesses. A new session needs the password.
+- If the owner goes on using a session that was copied, each right password of
+  theirs gives the thief 10 more, until one of the two refreshes with a used token.
+- The owner is told by their activity, not by a mail.
+
+When to revisit:
+
+- **The 10.** Signal: in the query above, `probably_owners` above 1% of
+  `confirmations`: people lock themselves out more often than the logins measured in
+  Gossamer.
+- **A bound per account.** Signal: ADR 0016's, `login_failed` on one email from many
+  addresses for hours.

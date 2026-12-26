@@ -13,7 +13,7 @@ for API keys [0039](docs/adr/0039-limits-as-data-and-api-keys.md) and, for invit
 | 1 | [Using the API without logging in](#1-using-the-api-without-logging-in) | a token on every endpoint; a script's API key, under `/t/<slug>/` only |
 | 2 | [Reading and changing someone else's monitor (IDOR)](#2-reading-and-changing-someone-elses-monitor-idor) | every lookup filtered by owner |
 | 3 | [Making Pulse call internal addresses (SSRF)](#3-making-pulse-call-internal-addresses-ssrf) | resolve, judge the address, connect to it |
-| 4 | [Guessing passwords](#4-guessing-passwords) | 5 attempts a minute per address; 10 wrong passwords a minute per email, and per session on `/reauth`; 10 wrong API keys a minute per address |
+| 4 | [Guessing passwords](#4-guessing-passwords) | 5 attempts a minute per address; 10 wrong passwords a minute per email, and per session on `/reauth`, where 10 in a row end the session; 10 wrong API keys a minute per address |
 | 5 | [Setting the owner from the body (mass assignment)](#5-setting-the-owner-from-the-body-mass-assignment) | nothing to fix; pinned by a test |
 | 6 | [SQL injection](#6-sql-injection) | bound parameters |
 | 7 | [Reading Pulse from another site (CORS)](#7-reading-pulse-from-another-site-cors) | nothing to fix; CORS on the public status API only, never credentials |
@@ -840,7 +840,8 @@ right password, 12th address: 200
 
 **The fix.** Wrong passwords on `/login` also count per email, from every address
 together: `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`, default 10. Wrong passwords on
-`/reauth`, which needs a token, count per session under the same number.
+`/reauth`, which needs a token, count per session under the same number, and the
+10th in a row ends the session.
 
 - Over it, every attempt on that email is a 429 with `Retry-After` until the
   minute ends, the right password too: a guess that happens to be right gets
@@ -861,11 +862,22 @@ together: `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE`, default 10. Wrong passwords o
   session, so a flood at `/login` from other addresses cannot keep them from
   ending a thief's session (from the owner's own address, the limit of 5 per
   address applies to both).
+- **A stolen session cannot go on guessing at `/reauth`.** The 10th wrong password
+  in a row ends it, whatever the minutes and addresses they are spread over; it
+  used to allow 10 a minute for as long as the session lived, 432,000 in 30 days.
+  The count is on the session's row, so a refresh does not start it again; only a
+  right password does. Guesses sent at once are checked before any is counted, so a
+  burst can pass 10 by at most one minute's limit; once the session has ended, a
+  right one and a wrong one both answer 401. Only someone holding the session can
+  end it this way, and the person's other sessions go on
+  ([ADR 0030](docs/adr/0030-sessions.md), "Wrong passwords in a row").
 - A wrong password on `/login` for an existing account is a `login_failed`
   account event, and on `/reauth` a `reauth_failed` one, with the address it came
-  from, which the owner sees in `GET /me/activity`.
+  from, which the owner sees in `GET /me/activity`; the ending is a
+  `reauth_session_ended` one.
 
-After:
+After (before a session ended at its 10th wrong password in a row: the eleventh
+`/reauth` below is now a 401):
 
 ```
 401 401 401 401 401 401 401 401 401 401 429      <- eleven addresses, one each
@@ -892,10 +904,12 @@ the next minute: ['access_token', 'expires_in', 'refresh_expires_in', 'refresh_t
 eleven addresses, the eleventh a 429, and the next minute the login works; the
 right password over the limit is a 429; another case of the email is the same
 count; an unknown email is limited the same and records nothing; 30 attempts at
-once let exactly 10 through; the eleventh wrong `/reauth` on a session is a 429,
+once let exactly 10 through; a wrong `/reauth` over a session's limit is a 429,
 and neither a login flood on the email nor a thief's wrong `/reauth`s stop the
 owner confirming on their own session; the key in the cache holds no email; no
-log line holds an email or a password.
+log line holds an email or a password. `test_wrong_reauths.py`: the 10th in a row
+ends the session and no other; two at once after nine end it once, on two
+connections; a right password starts the count again, a refresh does not.
 
 **Since API keys (2026-12-10): guessing a key.** A key's 32 random characters are
 about 190 bits: guessing one is not a real attack, but each guess must not cost
@@ -1902,7 +1916,7 @@ A restore must not hand an organization's data or access to someone else
 | Someone holding a password can spend its account's wrong-code count | ten wrong codes an hour through `/reauth` keep the account's owner from proving a factor for the rest of the hour, and they can do it again each hour (ADR 0056, D5) |
 | Wrong codes are counted in a fixed hour | up to twice the count, 20 by default, across an hour's edge |
 | Any valid token can read its owner's activity | someone holding a stolen session, refreshed or not, sees the addresses the owner logged in from until that session ends |
-| Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause on a known email, up to 10 a minute (14,400 a day), and `reauth_failed`, up to 10 a minute per session a thief holds, pile up in the owner's activity until the daily deletion takes them at 90 days |
+| Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause on a known email, up to 10 a minute (14,400 a day), and `reauth_failed`, 10 in a row per session a thief holds before it ends, pile up in the owner's activity until the daily deletion takes them at 90 days |
 | An event's `request_id` is the client's if it sent one | it helps find the request in the logs; it proves nothing about who sent it |
 | A wrong password on an existing account takes a little longer | the `login_failed` insert, about 2 ms next to argon2 (measured: 43.8 against 41.6 ms); `/signup`'s 409 already tells who has an account |
 | A session's label is what its client sent | the User-Agent is the client's word, so a thief can name a session after the owner's own device; a session's `created_at` and `last_used_at` are Pulse's |
@@ -1946,7 +1960,7 @@ A restore must not hand an organization's data or access to someone else
 | Changes made with SQL or outside the services write no audit entry | a change made in the database shell, or the people and team `seed_demo` writes directly, leave no trace in the log ([ADR 0044](docs/adr/0044-audit-log.md), _When to revisit_) |
 | A caller chooses its own request id | two requests can share one, and a caller can make its lines, and its audit entries, look like part of another request's. Only ids of 1 to 64 characters from `[A-Za-z0-9._-]` are accepted |
 | The fixed window resets on the minute | 5 attempts at :59 and 5 at :00 are all allowed: twice the limit across a boundary |
-| Limits are per address, and wrong passwords per email and per session | users behind one NAT share a count; an attacker with many addresses gets many counts on the API, but 10 wrong passwords a minute at `/login` on any one email, plus 10 a minute at `/reauth` on each session they hold |
+| Limits are per address, and wrong passwords per email and per session | users behind one NAT share a count; an attacker with many addresses gets many counts on the API, but 10 wrong passwords a minute at `/login` on any one email (14,400 a day), plus 10 in a row at `/reauth` on each session they hold, which then ends |
 | No lockout per account | see below |
 | An API key is not bound to an address and need not expire | a leaked key works from anywhere until it is revoked; `expires_in_days: null` makes one that never ends. Binding keys to addresses, and requiring an expiry, are later ([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)) |
 | No rotation endpoint, and no scoped keys | rotating a key is four steps a person follows (README); a key holds a whole role, not a list of actions. Both are in ADR 0039's "When to revisit" |
