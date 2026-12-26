@@ -4531,11 +4531,41 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                     limit: organization_requests_per_minute
                   summary: organization over its limit
-          description: Over a rate limit. `Retry-After` says in how many seconds to
-            try again. A person is counted per address. An API key is counted per
+                SlowLookupWhileBusy:
+                  value:
+                    detail: Request was throttled. Expected available in 5 seconds.
+                    limit: slow_lookups_at_once
+                  summary: slow lookup while busy
+                LookupsOutOfTime:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: lookup_seconds_per_minute
+                  summary: lookups out of time
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
-            `limit` for any key.
+            `limit` for any key. Or looking up the host of `url` had to stop: Pulse
+            is busy with slow ones (`slow_lookups_at_once`), or your lookups, or your
+            organization''s together, took all their time this minute (`lookup_seconds_per_minute`).
+            Nothing is saved.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: 'The time of lookups cannot be counted right now. Nothing is
+            saved: try again after `Retry-After` seconds.'
   /t/{slug}/monitors/deleted/:
     get:
       operationId: monitors_deleted_list
@@ -5150,11 +5180,41 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                     limit: organization_requests_per_minute
                   summary: organization over its limit
-          description: Over a rate limit. `Retry-After` says in how many seconds to
-            try again. A person is counted per address. An API key is counted per
+                SlowLookupWhileBusy:
+                  value:
+                    detail: Request was throttled. Expected available in 5 seconds.
+                    limit: slow_lookups_at_once
+                  summary: slow lookup while busy
+                LookupsOutOfTime:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: lookup_seconds_per_minute
+                  summary: lookups out of time
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
-            `limit` for any key.
+            `limit` for any key. Or looking up the host of `url` had to stop: Pulse
+            is busy with slow ones (`slow_lookups_at_once`), or your lookups, or your
+            organization''s together, took all their time this minute (`lookup_seconds_per_minute`).
+            Nothing is saved.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: 'The time of lookups cannot be counted right now. Nothing is
+            saved: try again after `Retry-After` seconds.'
     delete:
       operationId: monitors_destroy
       description: 'Hidden from every answer and no longer checked from the commit
@@ -10039,11 +10099,41 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                     limit: organization_requests_per_minute
                   summary: organization over its limit
-          description: Over a rate limit. `Retry-After` says in how many seconds to
-            try again. A person is counted per address. An API key is counted per
+                SlowLookupWhileBusy:
+                  value:
+                    detail: Request was throttled. Expected available in 5 seconds.
+                    limit: slow_lookups_at_once
+                  summary: slow lookup while busy
+                LookupsOutOfTime:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: lookup_seconds_per_minute
+                  summary: lookups out of time
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
-            `limit` for any key.
+            `limit` for any key. Or looking up the host of `url` had to stop: Pulse
+            is busy with slow ones (`slow_lookups_at_once`), or your lookups, or your
+            organization''s together, took all their time this minute (`lookup_seconds_per_minute`).
+            Nothing is saved.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: 'The time of lookups cannot be counted right now. Nothing is
+            saved: try again after `Retry-After` seconds.'
   /t/{slug}/destinations/deleted/:
     get:
       operationId: destinations_deleted_list
@@ -10683,11 +10773,41 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                     limit: organization_requests_per_minute
                   summary: organization over its limit
-          description: Over a rate limit. `Retry-After` says in how many seconds to
-            try again. A person is counted per address. An API key is counted per
+                SlowLookupWhileBusy:
+                  value:
+                    detail: Request was throttled. Expected available in 5 seconds.
+                    limit: slow_lookups_at_once
+                  summary: slow lookup while busy
+                LookupsOutOfTime:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: lookup_seconds_per_minute
+                  summary: lookups out of time
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
-            `limit` for any key.
+            `limit` for any key. Or looking up the host of `url` had to stop: Pulse
+            is busy with slow ones (`slow_lookups_at_once`), or your lookups, or your
+            organization''s together, took all their time this minute (`lookup_seconds_per_minute`).
+            Nothing is saved.'
+        '503':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unavailable:
+                  value:
+                    detail: Rate limits cannot be counted right now; try again shortly.
+                  summary: unavailable
+          description: 'The time of lookups cannot be counted right now. Nothing is
+            saved: try again after `Retry-After` seconds.'
     delete:
       operationId: destinations_destroy
       description: 'It stops receiving anything and can be restored until `purge_after`,
@@ -14236,7 +14356,9 @@ components:
             every key of the organization''s together; `invite_resends_per_hour`:
             the resends of one invite; `destination_pings_per_minute`, `destination_pings_per_hour`:
             the tests of one destination; `manual_retries_per_hour`: the deliveries
-            sent again by hand; `checks_now_at_once`: another check now is still running.'
+            sent again by hand; `checks_now_at_once`: another check now is still running;
+            `slow_lookups_at_once`: a host that answers slowly, while Pulse is busy;
+            `lookup_seconds_per_minute`: the time spent looking up hosts.'
       required:
       - detail
       - limit

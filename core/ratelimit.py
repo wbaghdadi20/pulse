@@ -32,10 +32,14 @@ Limiter = Callable[[str, int], Decision]
 
 
 def fixed_window(
-    key: str, limit: int, now: float | None = None, window_s: int = WINDOW_S
+    key: str,
+    limit: int,
+    now: float | None = None,
+    window_s: int = WINDOW_S,
+    amount: int = 1,
 ) -> Decision:
     """One counter per client per clock window (a minute unless `window_s` says);
-    over `limit`, wait for the next window.
+    over `limit`, wait for the next window. `amount` is what this one counts for.
 
     add() creates the counter with its expiry the first time and does nothing after;
     incr() ends in one INCRBY in Redis, so two requests arriving together cannot both
@@ -45,12 +49,12 @@ def fixed_window(
     counter = f"rl:{key}:{window}"
     counters.add(counter, 0, timeout=window_s)
     try:
-        count: int = counters.incr(counter)
+        count: int = counters.incr(counter, amount)
     except ValueError:
         # Expired since add(): Django's incr checks EXISTS before its INCRBY.
         counters.add(counter, 0, timeout=window_s)
-        count = counters.incr(counter)
-    if count == 1:
+        count = counters.incr(counter, amount)
+    if count == amount:
         # It may have expired between that EXISTS and the INCRBY, which made it
         # again with no expiry.
         counters.touch(counter, window_s)

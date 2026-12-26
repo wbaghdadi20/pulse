@@ -3484,7 +3484,11 @@ period; why, and what would repair the lost alert better:
   reused` warning in the api's log). Log in again.
 - **429 Too Many Requests**: the rate limit. `Retry-After` says how many seconds
   are left in the minute. With `"limit": "checks_now_at_once"`: another "check now"
-  is still running. A 429 on `/login` with the right password, from an
+  is still running. `slow_lookups_at_once` and `lookup_seconds_per_minute`: the host of
+  a new monitor or destination is looked up while you wait, and its name servers are
+  slow, or the lookups took their time of this minute (10 seconds for you or your API
+  key, 15 for your organization). Nothing was
+  saved; send it again after `Retry-After`. A 429 on `/login` with the right password, from an
   address that has not tried 5 times: someone has made 10 wrong guesses at that
   email this minute. `GET /me/activity`, once logged in, shows them as
   `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts

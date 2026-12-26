@@ -12,6 +12,7 @@ import pytest
 from django.db import connection
 
 from accounts.models import User
+from core import places
 from core.errors import TooManyAttemptsError
 from monitors import at_once, services
 from monitors.models import Monitor
@@ -51,7 +52,7 @@ def hold_as(other: psycopg.Connection, org: Organization, process: int = 0) -> N
     """What a "check now" of this organization holds while it waits."""
     other.execute(
         "SELECT pg_advisory_lock(%s, %s), pg_advisory_lock(%s, %s)",
-        [at_once.ORGANIZATION_LOCK, org.pk, at_once.PROCESS_LOCK, process],
+        [at_once.ORGANIZATION_LOCK, org.pk, places.PROCESS_LOCK, process],
     )
 
 
@@ -85,12 +86,12 @@ def test_a_refusal_leaves_one_log_line_naming_the_limit(
     settings.WEB_CONCURRENCY = 2
     with (
         another_session() as other,
-        caplog.at_level(logging.INFO, logger="monitors.at_once"),
+        caplog.at_level(logging.INFO, logger="core.places"),
     ):
         hold_as(other, organization(held_by))
         api.post(f"/monitors/{monitor.pk}/check/")
 
-    (line,) = [r for r in caplog.records if r.name == "monitors.at_once"]
+    (line,) = [r for r in caplog.records if r.name == "core.places"]
     assert line.getMessage() == "check_now_refused"
     assert (line.limit, line.place) == ("checks_now_at_once", place)
 

@@ -84,11 +84,12 @@ class MonitorListView(APIView):
 
     @openapi.monitors_create
     def post(self, request: Request) -> Response:
-        serializer = MonitorCreateSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        monitor = services.create_monitor(
-            current_actor(request), serializer.validated_data
+        actor = current_actor(request)
+        serializer = MonitorCreateSerializer(
+            data=request.data, context={"actor": actor}
         )
+        serializer.is_valid(raise_exception=True)
+        monitor = services.create_monitor(actor, serializer.validated_data)
         return Response(
             MonitorSerializer(monitor, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -107,7 +108,9 @@ class MonitorDetailView(APIView):
     def patch(self, request: Request, pk: int) -> Response:
         actor = current_actor(request)
         monitor = services.get_monitor(pk, actor)  # 404 before validating the body
-        serializer = MonitorSerializer(data=request.data, partial=True)
+        serializer = MonitorSerializer(
+            data=request.data, partial=True, context={"actor": actor}
+        )
         serializer.is_valid(raise_exception=True)  # 400 before the role's 403
         monitor = services.update_monitor(actor, monitor, serializer.validated_data)
         return Response(MonitorSerializer(monitor, context={"request": request}).data)

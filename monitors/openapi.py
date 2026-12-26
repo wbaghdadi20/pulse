@@ -331,6 +331,7 @@ monitors_create = extend_schema(
         ),
         409: NAME_TAKEN,
         **TENANT_ERRORS,
+        **openapi.LOOKUP_ERRORS,
     },
     examples=[
         OpenApiExample("shop, in no team", request_only=True, value=NEW_SHOP),
@@ -498,6 +499,7 @@ monitors_partial_update = extend_schema(
         ),
         409: NAME_TAKEN,
         **MONITOR_ERRORS,
+        **openapi.LOOKUP_ERRORS,
     },
     examples=[
         OpenApiExample(

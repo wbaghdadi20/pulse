@@ -11,11 +11,11 @@ from rest_framework import serializers
 from rest_framework.fields import empty
 from rest_framework.renderers import JSONRenderer
 
-from core import ssrf
+from core import lookups, ssrf
 from notifications import log as delivery_log
 from notifications.models import Delivery, Destination, Reason
 from notifications.strategies import ConfirmedBy
-from orgs.policy import MAX_MAINTENANCE
+from orgs.policy import MAX_MAINTENANCE, Actor
 from orgs.serializers import MemberSerializer
 from teams.serializers import TeamSummarySerializer
 
@@ -381,13 +381,15 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
     def validate_url(self, value: str) -> str:
         """Refuse a URL whose host is on an address checks may not call.
 
-        A host that does not resolve is accepted: there is nothing to reach, and
-        each check resolves it again before connecting.
+        A host that does not resolve, or not in time, is accepted: there is nothing
+        to reach, and each check resolves it again before connecting.
         """
+        actor: Actor = self.context["actor"]
         try:
-            ssrf.safe_address(
+            lookups.judge(
                 value,
                 allowed_private_hosts=frozenset(settings.PULSE_ALLOWED_PRIVATE_HOSTS),
+                caller=f"member:{actor.membership_id}:key:{actor.key_id}",
             )
         except ssrf.BlockedAddress:
             raise serializers.ValidationError(

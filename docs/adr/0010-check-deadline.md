@@ -154,7 +154,7 @@ One at a time is room for hundreds an hour when targets answer, and one a minute
 
 | Where the places are kept | Gives | Costs |
 | --- | --- | --- |
-| **Locks of the request's database session** (`pg_try_advisory_lock`, `monitors/at_once.py`; chosen) | a killed process frees its place with its connection (measured: 0.4 s after a container's kill); no expiry to choose; works with Redis down | needs a connection per request, which Pulse has: a pooler that shares one between transactions would break it, as it would `migrate_all`; a host that vanishes keeps its place until Postgres' TCP keepalive gives up, which matters only with api containers on several hosts |
+| **Locks of the request's database session** (`pg_try_advisory_lock`, `core/places.py`; chosen) | a killed process frees its place with its connection (measured: 0.4 s after a container's kill); no expiry to choose; works with Redis down | needs a connection per request, which Pulse has: a pooler that shares one between transactions would break it, as it would `migrate_all`; a host that vanishes keeps its place until Postgres' TCP keepalive gives up, which matters only with api containers on several hosts |
 | The Redis lock of [ADR 0008](0008-one-check-per-interval.md) | already written | a killed request keeps its place until an expiry above 60 s; a rule for when Redis is down |
 | A count in each process | nothing to share | processes do not see each other's |
 
@@ -185,13 +185,13 @@ Known limits:
   "check now" then answers 429. Scheduled checks go on.
 - The process left free is not kept for anything: with two, another slow request at the same moment makes the rest of the
   API wait until one of them ends (measured: `/health` waited as long as the check). With three it answered in 0.02 s.
-- Making or changing a monitor or a destination waits for DNS ([ADR 0015](0015-ssrf-guard.md)). This limit does not fit
-  there: it would refuse ordinary creations that happen together. Destination tests, alerts and mail are sent by
-  `deliveries`, never by the API.
+- The places are shared with slow lookups of a new monitor's or destination's host
+  ([ADR 0015](0015-ssrf-guard.md), amended the same day), which keep one for 1.5 s at most: a "check now" at that moment
+  gets the 429. Destination tests, alerts and mail are sent by `deliveries`, never by the API.
 
 When to revisit:
 
-- `check_now_refused` with `place` `process` on most days: other organizations are in the way. Raise `WEB_CONCURRENCY`,
+- `check_now_refused` with `place` `process` on most days: other organizations, or slow lookups, are in the way. Raise `WEB_CONCURRENCY`,
   with 200 MiB of `PULSE_API_MEMORY` for each process. Lines with `organization` are one organization's own, and more
   processes do not change them.
 - `/health` takes seconds while a "check now" runs: three processes, with the memory above.
