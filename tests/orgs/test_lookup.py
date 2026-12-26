@@ -1,4 +1,4 @@
-"""The three lookups of an organization by slug or public id, and that nothing else
+"""The lookups of an organization by slug or public id, and that nothing else
 looks one up that way (orgs/lookup.py, docs/adr/0033)."""
 
 import re
@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from orgs import lookup, services, slugs
+from orgs.models import Organization
 from tests.conftest import mark_deleted, mark_restored
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -19,9 +20,18 @@ BY_SLUG_OR_PUBLIC_ID = re.compile(
 )
 
 
-def test_a_url_leads_to_an_organization_by_its_slug(acme, globex):
+def test_a_url_leads_to_an_organization_by_its_slug_or_its_public_id(acme, globex):
     assert lookup.routable("acme") == acme
     assert lookup.routable("globex") == globex
+    assert lookup.routable_by_public_id(acme.public_id) == acme
+    assert lookup.routable_by_public_id(globex.public_id) == globex
+
+
+def test_no_public_id_leads_to_the_public_row_or_an_unknown_one(db):
+    public_row = Organization.objects.get(slug="public")
+
+    assert lookup.routable_by_public_id(public_row.public_id) is None
+    assert lookup.routable_by_public_id(uuid.uuid4()) is None
 
 
 @pytest.mark.parametrize("slug", ["public", "nosuch"])
@@ -33,6 +43,7 @@ def test_a_deleted_organization_is_neither_routed_nor_served(acme, globex):
     mark_deleted(acme)
 
     assert lookup.routable("acme") is None
+    assert lookup.routable_by_public_id(acme.public_id) is None
     assert lookup.serving(acme.schema_name) is None
     assert services.active_tenants() == [globex]
     assert lookup.routable("globex") == globex
@@ -50,6 +61,7 @@ def test_a_restored_organization_is_routed_and_served_again(acme):
     mark_restored(mark_deleted(acme))
 
     assert lookup.routable("acme") == acme
+    assert lookup.routable_by_public_id(acme.public_id) == acme
     assert lookup.serving(acme.schema_name) == acme
 
 

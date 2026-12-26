@@ -10,7 +10,10 @@ info:
     ## Organizations and URLs
 
     Each organization has a slug, its short name in every URL: Acme's is `acme`. What
-    belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
+    belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. Its status API
+    is also at `/s/<organization_id>/status`, the address to embed: it never changes and
+    never shows another organization's page, while a slug can be taken by another
+    organization some time after its own is deleted. What is about
     you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
     `/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`,
     `/invites/accept`, `/health`, `/ready`, `/ready/pipeline`.
@@ -185,8 +188,10 @@ info:
 
     ## Not described here
 
-    - `/t/<slug>/status/live`: the status page as HTML, for a browser.
-    - `OPTIONS /t/<slug>/status`: a browser's CORS preflight; it answers `204`.
+    - `/s/<organization_id>/status/live` and `/t/<slug>/status/live`: the status page as
+      HTML, for a browser.
+    - `OPTIONS` on `/s/<organization_id>/status` and `/t/<slug>/status`: a browser's CORS
+      preflight; it answers `204`.
     - `HEAD` on every `GET` endpoint, and `OPTIONS` elsewhere: as HTTP defines them.
     - These docs: `/schema` (this schema, YAML; `?format=json` for JSON) and `/docs`
       (Swagger UI). They need no token and count against the rate limit.
@@ -2213,6 +2218,171 @@ paths:
                   summary: throttled
           description: Over the rate limit. `Retry-After` says in how many seconds
             to try again.
+  /s/{organization_id}/status:
+    get:
+      operationId: status_by_id_retrieve
+      description: |-
+        The address to embed and to share: it is this organization's for ever, and never leads to another's page. The same answer as `/t/{slug}/status`.
+
+        Each public monitor's state, uptime, share of checks run during maintenance and p95 latency over 90 days, and its latest incidents opened since it was last made public, with their causes: a `latency` incident's names the threshold crossed.
+
+        `state` is `down` while an availability incident is open, else `degraded` (answering, but slowly) while a latency incident is, else `maintenance` during a maintenance window, else `up`. More values may come: show one you do not know as unknown.
+
+        Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
+
+        Send the `ETag` of your copy back in `If-None-Match`: while nothing has changed the answer is a `304` with no body.
+
+        A page on any website may read it from a browser: every answer carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`, whatever the `Origin`. Never with credentials.
+      summary: The public status page, at the address that never changes
+      parameters:
+      - in: path
+        name: organization_id
+        schema:
+          type: string
+          format: uuid
+        description: 'The organization''s public id, `organization_id` in `GET /me/organizations`
+          and `GET /t/{slug}/`: lowercase, with its hyphens. Any other form, and an
+          id no organization has, answer 404.'
+        required: true
+        examples:
+          Acme:
+            value: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
+            summary: acme
+      - in: header
+        name: If-None-Match
+        schema:
+          type: string
+        description: The `ETag` of the copy you have.
+      tags:
+      - status
+      responses:
+        '200':
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: 'Weak: changes when what the page says changes.'
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-cache`: a copy is checked with Pulse first.'
+            Access-Control-Allow-Origin:
+              schema:
+                type: string
+              description: '`*`: any website may read it.'
+            Access-Control-Expose-Headers:
+              schema:
+                type: string
+              description: '`ETag`: a script may read it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusPage'
+              examples:
+                Acme:
+                  value:
+                    generated_at: '2026-11-25T09:41:07Z'
+                    window_days: 90
+                    monitors:
+                    - id: 41
+                      name: erp-login
+                      state: degraded
+                      stale: false
+                      not_checked_since: null
+                      uptime_percent: 99.99
+                      maintenance_percent: 0.0
+                      p95_latency_ms: 1180
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
+                      incidents:
+                      - id: 31
+                        kind: latency
+                        cause: 3 checks in a row slower than 800 ms (team default)
+                        opened_at: '2026-11-25T09:38:00Z'
+                        resolved_at: null
+                        closed_reason: null
+                    - id: 5
+                      name: shop
+                      state: up
+                      stale: false
+                      not_checked_since: null
+                      uptime_percent: 99.95
+                      maintenance_percent: 0.42
+                      p95_latency_ms: 212
+                      coverage_percent: 99.86
+                      hours_without_checks: 3
+                      incidents:
+                      - id: 12
+                        kind: availability
+                        cause: database upgrade
+                        opened_at: '2026-11-20T22:00:00Z'
+                        resolved_at: '2026-11-20T22:14:00Z'
+                        closed_reason: recovered
+                Acme,WhilePulseIsNotChecking:
+                  value:
+                    generated_at: '2026-11-25T09:51:07Z'
+                    window_days: 90
+                    monitors:
+                    - id: 41
+                      name: erp-login
+                      state: degraded
+                      stale: true
+                      not_checked_since: '2026-11-25T09:41:00Z'
+                      uptime_percent: 99.99
+                      maintenance_percent: 0.0
+                      p95_latency_ms: 1180
+                      coverage_percent: 100.0
+                      hours_without_checks: 0
+                      incidents:
+                      - id: 31
+                        kind: latency
+                        cause: 3 checks in a row slower than 800 ms (team default)
+                        opened_at: '2026-11-25T09:38:00Z'
+                        resolved_at: null
+                        closed_reason: null
+                    - id: 5
+                      name: shop
+                      state: unknown
+                      stale: false
+                      not_checked_since: '2026-11-25T09:41:00Z'
+                      uptime_percent: 99.95
+                      maintenance_percent: 0.42
+                      p95_latency_ms: 212
+                      coverage_percent: 99.86
+                      hours_without_checks: 3
+                      incidents: []
+                  summary: Acme, while Pulse is not checking
+          description: ''
+        '304':
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: 'Weak: changes when what the page says changes.'
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-cache`: a copy is checked with Pulse first.'
+            Access-Control-Allow-Origin:
+              schema:
+                type: string
+              description: '`*`: any website may read it.'
+            Access-Control-Expose-Headers:
+              schema:
+                type: string
+              description: '`ETag`: a script may read it.'
+          description: Your copy is current. No body.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: No such organization.
   /t/{slug}/:
     get:
       operationId: organization_retrieve
@@ -3752,6 +3922,8 @@ paths:
     get:
       operationId: status_retrieve
       description: |-
+        This address follows the slug: once the organization is deleted for good and its slug released, another organization may take the slug, and this address then shows that one's page. To embed a status page, or to keep its address, use `/s/{organization_id}/status`, which gives the same answer and never changes.
+
         Each public monitor's state, uptime, share of checks run during maintenance and p95 latency over 90 days, and its latest incidents opened since it was last made public, with their causes: a `latency` incident's names the threshold crossed.
 
         `state` is `down` while an availability incident is open, else `degraded` (answering, but slowly) while a latency incident is, else `maintenance` during a maintenance window, else `up`. More values may come: show one you do not know as unknown.
@@ -3761,7 +3933,7 @@ paths:
         Send the `ETag` of your copy back in `If-None-Match`: while nothing has changed the answer is a `304` with no body.
 
         A page on any website may read it from a browser: every answer carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`, whatever the `Origin`. Never with credentials.
-      summary: The public status page
+      summary: The public status page, by slug
       parameters:
       - in: path
         name: slug

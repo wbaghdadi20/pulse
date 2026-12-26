@@ -30,7 +30,8 @@ from .serializers import (
 
 class PulseSchemaGenerator(SchemaGenerator):
     """SERVE_URLCONF for `manage.py spectacular` too, so the command and /schema
-    describe the same routes: the public ones, and the tenant ones under /t/{slug}/."""
+    describe the same routes: the public ones, the tenant ones under /t/{slug}/ and
+    the status ones under /s/{organization_id}/."""
 
     def __init__(self, *args: Any, urlconf: Any = None, **kwargs: Any) -> None:
         super().__init__(  # type: ignore[no-untyped-call]  # through super(), not excluded

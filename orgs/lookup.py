@@ -1,7 +1,7 @@
-"""Every lookup of an organization by slug, public id or schema, as four that are
-never mixed (docs/adr/0033): where a URL leads, whether sign-up may give a slug, an
-organization in any state for operators, and the active organization a schema
-serves, read fresh for an API key's request.
+"""Every lookup of an organization by slug, public id or schema, as five that are
+never mixed (docs/adr/0033): where a URL leads, by slug or by public id, whether
+sign-up may give a slug, an organization in any state for operators, and the active
+organization a schema serves, read fresh for an API key's request.
 
 Two more are outside Python, in raw SQL by slug: `make explain` (Makefile) and
 loadtest/compare.py.
@@ -31,6 +31,17 @@ def routable(slug: str) -> Organization | None:
     return org
 
 
+def routable_by_public_id(public_id: uuid.UUID) -> Organization | None:
+    """The organization /s/<public id>/ leads to: active ones only, as `routable`."""
+    org: Organization | None = (
+        Organization.objects.active()
+        .filter(public_id=public_id)
+        .only("id", "public_id", "schema_name", "slug")
+        .first()
+    )
+    return org
+
+
 def serving(schema_name: str) -> Organization | None:
     """The active organization of this schema, read now: not the URL's cached row,
     which may be up to five minutes old, nor one deleted since."""
@@ -44,8 +55,8 @@ def serving(schema_name: str) -> Organization | None:
 
 
 def no_longer_served(request: HttpRequest) -> bool:
-    """Whether the organization of this /t/<slug>/ request is deleted since its slug
-    was cached, read now: for an answer given before the membership is read."""
+    """Whether the organization this request is for is deleted since its address was
+    cached, read now: for an answer given before the membership is read."""
     schema = request_schema(request)
     return schema is not None and serving(schema) is None
 

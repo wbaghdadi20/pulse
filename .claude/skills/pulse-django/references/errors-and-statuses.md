@@ -32,7 +32,8 @@ Published in `config/api_description.py`; held by `tests/orgs/test_response_cont
    A new answer given before the membership is read joins that set. Outside `/t/<slug>/`, restoring a deleted
    organization (`POST /me/organizations/<slug>/restore`) answers this same 404 to everyone the action refuses, for
    any slug that is not theirs to restore; then the owner's factor's 403, then `reauth_required`, all from the service.
-2. `GET /t/<slug>/status`: 200 without a token.
+2. `GET /t/<slug>/status`: 200 without a token. `/s/<organization_id>/status` is the same view; anything else
+   under `/s/` is answer 1 (`config/urls_status.py`, ADR 0033).
 3. No, invalid or expired token, or an API key that is another organization's, revoked, expired or mistyped: 401,
    identical to a bad token's.
 4. Valid token, not a member: 404, identical to 1 (status, body, headers).

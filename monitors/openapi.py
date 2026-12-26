@@ -1,5 +1,6 @@
 """The OpenAPI description of /t/<slug>/monitors/... and the status API."""
 
+from collections.abc import Callable
 from typing import Any
 
 from drf_spectacular.utils import (
@@ -11,7 +12,7 @@ from drf_spectacular.utils import (
 )
 
 from core import openapi
-from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
+from orgs.openapi import ACME_ID, SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .breakdown import STATUS_CLASSES
 from .errors import DaysNotStoredYet
@@ -1047,170 +1048,210 @@ monitors_incidents_create = extend_schema(
 )
 
 
-status_retrieve = extend_schema(
-    operation_id="status_retrieve",
-    summary="The public status page",
-    description=(
-        "Each public monitor's state, uptime, share of checks run during "
-        "maintenance and p95 latency over 90 days, and its latest incidents "
-        "opened since it was last made public, with their causes: a `latency` "
-        "incident's names the threshold crossed.\n\n"
-        "`state` is `down` while an availability incident is open, else "
-        "`degraded` (answering, but slowly) while a latency incident is, else "
-        "`maintenance` during a maintenance window, else `up`. More values may "
-        "come: show one you do not know as unknown.\n\n"
-        "Needs no token, and anyone may "
-        "read it: a token sent along is not read. Not rate limited. Kept for up "
-        "to 15 s, unless the server is set otherwise; an incident opened or "
-        "resolved shows at once.\n\n"
-        "Send the `ETag` of your copy back in `If-None-Match`: while nothing has "
-        "changed the answer is a `304` with no body.\n\n"
-        "A page on any website may read it from a browser: every answer carries "
-        "`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`, "
-        "whatever the `Origin`. Never with credentials."
-    ),
-    tags=["status"],
-    auth=[],
-    parameters=[
-        OpenApiParameter(
-            "slug",
-            SLUG.type,
-            OpenApiParameter.PATH,
-            description=(
-                "The organization's slug. Anyone may read an existing "
-                "organization's status; one that does not exist answers 404."
+def _status_page[F: Callable[..., Any]](
+    operation_id: str, summary: str, address: str, organization: OpenApiParameter
+) -> Callable[[F], F]:
+    """The status page at one of its two addresses: the same answers at both."""
+    return extend_schema(
+        operation_id=operation_id,
+        summary=summary,
+        description=(
+            f"{address}\n\n"
+            "Each public monitor's state, uptime, share of checks run during "
+            "maintenance and p95 latency over 90 days, and its latest incidents "
+            "opened since it was last made public, with their causes: a `latency` "
+            "incident's names the threshold crossed.\n\n"
+            "`state` is `down` while an availability incident is open, else "
+            "`degraded` (answering, but slowly) while a latency incident is, else "
+            "`maintenance` during a maintenance window, else `up`. More values may "
+            "come: show one you do not know as unknown.\n\n"
+            "Needs no token, and anyone may "
+            "read it: a token sent along is not read. Not rate limited. Kept for up "
+            "to 15 s, unless the server is set otherwise; an incident opened or "
+            "resolved shows at once.\n\n"
+            "Send the `ETag` of your copy back in `If-None-Match`: while nothing has "
+            "changed the answer is a `304` with no body.\n\n"
+            "A page on any website may read it from a browser: every answer carries "
+            "`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`, "
+            "whatever the `Origin`. Never with credentials."
+        ),
+        tags=["status"],
+        auth=[],
+        parameters=[
+            organization,
+            OpenApiParameter(
+                "If-None-Match",
+                str,
+                OpenApiParameter.HEADER,
+                description="The `ETag` of the copy you have.",
             ),
-            examples=SLUG.examples,
+            openapi.response_header(
+                "ETag", "Weak: changes when what the page says changes.", 200, 304
+            ),
+            openapi.response_header(
+                "Cache-Control",
+                "`no-cache`: a copy is checked with Pulse first.",
+                200,
+                304,
+            ),
+            openapi.response_header(
+                "Access-Control-Allow-Origin", "`*`: any website may read it.", 200, 304
+            ),
+            openapi.response_header(
+                "Access-Control-Expose-Headers",
+                "`ETag`: a script may read it.",
+                200,
+                304,
+            ),
+        ],
+        responses={
+            200: StatusPageSerializer,
+            304: OpenApiResponse(description="Your copy is current. No body."),
+            404: openapi.error("No such organization.", not_found="Not found."),
+        },
+        examples=[
+            OpenApiExample(
+                "Acme",
+                response_only=True,
+                status_codes=[200],
+                value={
+                    "generated_at": "2026-11-25T09:41:07Z",
+                    "window_days": 90,
+                    "monitors": [
+                        {
+                            "id": 41,
+                            "name": "erp-login",
+                            "state": "degraded",
+                            "stale": False,
+                            "not_checked_since": None,
+                            "uptime_percent": 99.99,
+                            "maintenance_percent": 0.0,
+                            "p95_latency_ms": 1180,
+                            "coverage_percent": 100.0,
+                            "hours_without_checks": 0,
+                            "incidents": [
+                                {
+                                    "id": 31,
+                                    "kind": "latency",
+                                    "cause": "3 checks in a row slower than 800 ms "
+                                    "(team default)",
+                                    "opened_at": "2026-11-25T09:38:00Z",
+                                    "resolved_at": None,
+                                    "closed_reason": None,
+                                }
+                            ],
+                        },
+                        {
+                            "id": 5,
+                            "name": "shop",
+                            "state": "up",
+                            "stale": False,
+                            "not_checked_since": None,
+                            "uptime_percent": 99.95,
+                            "maintenance_percent": 0.42,
+                            "p95_latency_ms": 212,
+                            "coverage_percent": 99.86,
+                            "hours_without_checks": 3,
+                            "incidents": [
+                                {
+                                    "id": 12,
+                                    "kind": "availability",
+                                    "cause": "database upgrade",
+                                    "opened_at": "2026-11-20T22:00:00Z",
+                                    "resolved_at": "2026-11-20T22:14:00Z",
+                                    "closed_reason": "recovered",
+                                }
+                            ],
+                        },
+                    ],
+                },
+            ),
+            OpenApiExample(
+                "Acme, while Pulse is not checking",
+                response_only=True,
+                status_codes=[200],
+                value={
+                    "generated_at": "2026-11-25T09:51:07Z",
+                    "window_days": 90,
+                    "monitors": [
+                        {
+                            "id": 41,
+                            "name": "erp-login",
+                            "state": "degraded",
+                            "stale": True,
+                            "not_checked_since": "2026-11-25T09:41:00Z",
+                            "uptime_percent": 99.99,
+                            "maintenance_percent": 0.0,
+                            "p95_latency_ms": 1180,
+                            "coverage_percent": 100.0,
+                            "hours_without_checks": 0,
+                            "incidents": [
+                                {
+                                    "id": 31,
+                                    "kind": "latency",
+                                    "cause": "3 checks in a row slower than 800 ms "
+                                    "(team default)",
+                                    "opened_at": "2026-11-25T09:38:00Z",
+                                    "resolved_at": None,
+                                    "closed_reason": None,
+                                }
+                            ],
+                        },
+                        {
+                            "id": 5,
+                            "name": "shop",
+                            "state": "unknown",
+                            "stale": False,
+                            "not_checked_since": "2026-11-25T09:41:00Z",
+                            "uptime_percent": 99.95,
+                            "maintenance_percent": 0.42,
+                            "p95_latency_ms": 212,
+                            "coverage_percent": 99.86,
+                            "hours_without_checks": 3,
+                            "incidents": [],
+                        },
+                    ],
+                },
+            ),
+        ],
+    )
+
+
+status_retrieve = _status_page(
+    "status_retrieve",
+    "The public status page, by slug",
+    "This address follows the slug: once the organization is deleted for good and "
+    "its slug released, another organization may take the slug, and this address then "
+    "shows that one's page. To embed a status page, or to keep its address, use "
+    "`/s/{organization_id}/status`, which gives the same answer and never changes.",
+    OpenApiParameter(
+        "slug",
+        SLUG.type,
+        OpenApiParameter.PATH,
+        description=(
+            "The organization's slug. Anyone may read an existing "
+            "organization's status; one that does not exist answers 404."
         ),
-        OpenApiParameter(
-            "If-None-Match",
-            str,
-            OpenApiParameter.HEADER,
-            description="The `ETag` of the copy you have.",
+        examples=SLUG.examples,
+    ),
+)
+
+status_by_id_retrieve = _status_page(
+    "status_by_id_retrieve",
+    "The public status page, at the address that never changes",
+    "The address to embed and to share: it is this organization's for ever, and "
+    "never leads to another's page. The same answer as `/t/{slug}/status`.",
+    OpenApiParameter(
+        "organization_id",
+        {"type": "string", "format": "uuid"},
+        OpenApiParameter.PATH,
+        description=(
+            "The organization's public id, `organization_id` in "
+            "`GET /me/organizations` and `GET /t/{slug}/`: lowercase, with its "
+            "hyphens. Any other form, and an id no organization has, answer 404."
         ),
-        openapi.response_header(
-            "ETag", "Weak: changes when what the page says changes.", 200, 304
-        ),
-        openapi.response_header(
-            "Cache-Control", "`no-cache`: a copy is checked with Pulse first.", 200, 304
-        ),
-        openapi.response_header(
-            "Access-Control-Allow-Origin", "`*`: any website may read it.", 200, 304
-        ),
-        openapi.response_header(
-            "Access-Control-Expose-Headers", "`ETag`: a script may read it.", 200, 304
-        ),
-    ],
-    responses={
-        200: StatusPageSerializer,
-        304: OpenApiResponse(description="Your copy is current. No body."),
-        404: openapi.error("No such organization.", not_found="Not found."),
-    },
-    examples=[
-        OpenApiExample(
-            "Acme",
-            response_only=True,
-            status_codes=[200],
-            value={
-                "generated_at": "2026-11-25T09:41:07Z",
-                "window_days": 90,
-                "monitors": [
-                    {
-                        "id": 41,
-                        "name": "erp-login",
-                        "state": "degraded",
-                        "stale": False,
-                        "not_checked_since": None,
-                        "uptime_percent": 99.99,
-                        "maintenance_percent": 0.0,
-                        "p95_latency_ms": 1180,
-                        "coverage_percent": 100.0,
-                        "hours_without_checks": 0,
-                        "incidents": [
-                            {
-                                "id": 31,
-                                "kind": "latency",
-                                "cause": "3 checks in a row slower than 800 ms "
-                                "(team default)",
-                                "opened_at": "2026-11-25T09:38:00Z",
-                                "resolved_at": None,
-                                "closed_reason": None,
-                            }
-                        ],
-                    },
-                    {
-                        "id": 5,
-                        "name": "shop",
-                        "state": "up",
-                        "stale": False,
-                        "not_checked_since": None,
-                        "uptime_percent": 99.95,
-                        "maintenance_percent": 0.42,
-                        "p95_latency_ms": 212,
-                        "coverage_percent": 99.86,
-                        "hours_without_checks": 3,
-                        "incidents": [
-                            {
-                                "id": 12,
-                                "kind": "availability",
-                                "cause": "database upgrade",
-                                "opened_at": "2026-11-20T22:00:00Z",
-                                "resolved_at": "2026-11-20T22:14:00Z",
-                                "closed_reason": "recovered",
-                            }
-                        ],
-                    },
-                ],
-            },
-        ),
-        OpenApiExample(
-            "Acme, while Pulse is not checking",
-            response_only=True,
-            status_codes=[200],
-            value={
-                "generated_at": "2026-11-25T09:51:07Z",
-                "window_days": 90,
-                "monitors": [
-                    {
-                        "id": 41,
-                        "name": "erp-login",
-                        "state": "degraded",
-                        "stale": True,
-                        "not_checked_since": "2026-11-25T09:41:00Z",
-                        "uptime_percent": 99.99,
-                        "maintenance_percent": 0.0,
-                        "p95_latency_ms": 1180,
-                        "coverage_percent": 100.0,
-                        "hours_without_checks": 0,
-                        "incidents": [
-                            {
-                                "id": 31,
-                                "kind": "latency",
-                                "cause": "3 checks in a row slower than 800 ms "
-                                "(team default)",
-                                "opened_at": "2026-11-25T09:38:00Z",
-                                "resolved_at": None,
-                                "closed_reason": None,
-                            }
-                        ],
-                    },
-                    {
-                        "id": 5,
-                        "name": "shop",
-                        "state": "unknown",
-                        "stale": False,
-                        "not_checked_since": "2026-11-25T09:41:00Z",
-                        "uptime_percent": 99.95,
-                        "maintenance_percent": 0.42,
-                        "p95_latency_ms": 212,
-                        "coverage_percent": 99.86,
-                        "hours_without_checks": 3,
-                        "incidents": [],
-                    },
-                ],
-            },
-        ),
-    ],
+        examples=[OpenApiExample("acme", value=ACME_ID)],
+    ),
 )
 
 

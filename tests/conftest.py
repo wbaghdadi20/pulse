@@ -508,7 +508,7 @@ def as_the_worker(
 class TenantClient(APIClient):
     """DRF's test client for one organization. What it adds: a path the public
     URLconf does not know, /monitors/ say, is sent as /t/<slug>/monitors/. Paths
-    under /t/ and public ones (/signup, /health) go as they are."""
+    under /t/ or /s/ and public ones (/signup, /health) go as they are."""
 
     def __init__(self, slug: str = "acme", **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -516,7 +516,7 @@ class TenantClient(APIClient):
 
     def request(self, **request: Any) -> Any:
         path = request["PATH_INFO"]
-        if not path.startswith("/t/") and not is_public(path):
+        if not path.startswith(("/t/", "/s/")) and not is_public(path):
             request["PATH_INFO"] = self.prefix + path
         return super().request(**request)
 

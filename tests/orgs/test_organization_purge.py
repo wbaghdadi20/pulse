@@ -482,7 +482,9 @@ def test_a_process_that_served_it_answers_404_after_the_purge(
     owner = User.objects.get(email=OWNER)
     token = token_for(owner)
     mark_restored(initech)
+    by_id = f"/s/{initech.public_id}/status"
     assert TenantClient("initech").get("/status").status_code == 200  # routed now
+    assert TenantClient("initech").get(by_id).status_code == 200
     mark_past_grace(initech)
 
     with django_capture_on_commit_callbacks(execute=True):
@@ -492,6 +494,8 @@ def test_a_process_that_served_it_answers_404_after_the_purge(
     with_token.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
     for client, path in (
         (TenantClient("initech"), "/status"),
+        (TenantClient("initech"), by_id),
+        (TenantClient("initech"), f"{by_id}/live"),
         (TenantClient("initech"), "/monitors/"),
         (with_token, "/monitors/"),
     ):
@@ -515,3 +519,32 @@ def test_after_the_release_it_serves_the_new_holder_from_the_first_request(
 
     assert response.status_code == 200, response.content
     assert response.json()["organization_id"] == str(membership.organization.public_id)
+
+
+def test_after_the_release_the_slugs_status_is_the_new_holders_and_the_ids_is_a_404(
+    initech, open_signup, monkeypatch, django_capture_on_commit_callbacks
+):
+    """An embedded page never shows a stranger's status (docs/adr/0033)."""
+    mark_restored(initech)
+    by_id, anyone = f"/s/{initech.public_id}/status", TenantClient("initech")
+    assert anyone.get(by_id).status_code == 200  # routed now
+    with django_capture_on_commit_callbacks(execute=True):
+        with initech:
+            status_page.forget_for_deletion()  # as the deletion's commit does
+        past_its_hold(mark_past_grace(initech))
+        run()
+    membership = signup("new@example.com", PASSWORD, "New Initech", "initech")
+    with membership.organization:
+        create_monitor(membership, name="strangers", is_public=True)
+
+    for later in (0, middleware.SLUG_CACHE_SECONDS):
+        now = middleware.clock() + later
+        monkeypatch.setattr(middleware, "clock", lambda now=now: now)
+        gone = anyone.get(by_id)
+        assert (gone.status_code, gone.json()) == (404, NOT_FOUND)
+        assert anyone.get(f"{by_id}/live").status_code == 404
+    new = f"/s/{membership.organization.public_id}/status"
+    for address in ("/t/initech/status", new):
+        assert [m["name"] for m in anyone.get(address).json()["monitors"]] == [
+            "strangers"
+        ]

@@ -307,8 +307,9 @@ def purge_meanwhile(org: Organization) -> None:
     assert answers and not isinstance(answers[0], Exception), answers
 
 
+@pytest.mark.parametrize("address", ["/t/initech/status", "/s/{public_id}/status"])
 def test_a_request_whose_schema_is_dropped_between_two_statements_gets_404(
-    doomed, monkeypatch, caplog
+    doomed, monkeypatch, caplog, address
 ):
     mark_restored(doomed)
     real_build = status_page.build_status_page
@@ -321,7 +322,7 @@ def test_a_request_whose_schema_is_dropped_between_two_statements_gets_404(
     monkeypatch.setattr(status_page, "build_status_page", build_while_purged)
     caplog.set_level(logging.WARNING)
 
-    response = TenantClient("initech").get("/status")
+    response = TenantClient().get(address.format(public_id=doomed.public_id))
 
     assert (response.status_code, response.json()) == (404, NOT_FOUND)
     assert purged(doomed)
@@ -330,6 +331,7 @@ def test_a_request_whose_schema_is_dropped_between_two_statements_gets_404(
         "purged while the request ran"
     ) in caplog.text
     assert "initech" not in middleware._known
+    assert str(doomed.public_id) not in middleware._known_by_id
 
 
 def test_a_table_missing_from_a_live_schema_is_still_a_500(committed, monkeypatch):

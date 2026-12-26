@@ -82,6 +82,7 @@ OPERATIONS = {
     ("get", "/t/{slug}/monitors/{id}/alerts/"): "monitors_alerts_list",
     ("get", "/t/{slug}/reliability/"): "reliability_report",
     ("get", "/t/{slug}/status"): "status_retrieve",
+    ("get", "/s/{organization_id}/status"): "status_by_id_retrieve",
     ("get", "/t/{slug}/teams/"): "teams_list",
     ("post", "/t/{slug}/teams/"): "teams_create",
     ("get", "/t/{slug}/teams/{id}/"): "teams_retrieve",
@@ -159,6 +160,7 @@ ERRORS = {
     "monitors_alerts_list": {"400", "401", "404", "429"},
     "reliability_report": {"400", "401", "404", "429", "503"},
     "status_retrieve": {"404"},
+    "status_by_id_retrieve": {"404"},
     "teams_list": {"401", "404", "429"},
     "teams_create": {"400", "401", "403", "404", "409", "429"},
     "teams_retrieve": {"401", "404", "429"},
@@ -213,7 +215,7 @@ REFUSED_TO_KEYS = {
 # Refused to keys only for one way of calling them: naming a contact by id.
 PARTLY_REFUSED_TO_KEYS = {"monitors_create", "monitors_contact_update"}
 PUBLIC = {"health", "ready", "signup", "login", "token_refresh", "status_retrieve"}
-PUBLIC |= {"ready_pipeline"}
+PUBLIC |= {"ready_pipeline", "status_by_id_retrieve"}
 PUBLIC |= {"password_reset", "password_reset_confirm", "login_mfa"}
 TAGS = {
     "accounts",
@@ -307,7 +309,7 @@ def test_the_schema_urlconf_is_every_public_and_every_tenant_route():
     """config/urls_schema.py is only used to build the schema: it must not drift."""
     names = {
         entry.name
-        for urlconf in ("config.urls_public", "config.urls")
+        for urlconf in ("config.urls_public", "config.urls", "config.urls_status")
         for entry in _patterns(urlconf)
     }
 

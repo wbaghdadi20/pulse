@@ -110,7 +110,7 @@ def _name_of(work: Callable[[], object]) -> str:
 
 def request_schema(request: HttpRequest) -> str | None:
     """The organization's schema the middleware entered for this request; None
-    outside /t/<slug>/."""
+    outside /t/<slug>/ and /s/<public id>/."""
     schema: str | None = getattr(request, "tenant_schema", None)
     return schema
 

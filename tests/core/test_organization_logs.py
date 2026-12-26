@@ -62,6 +62,12 @@ def test_every_line_of_a_request_to_an_organization_carries_it(api, logged):
     assert all("request_id" in line for line in lines[:2])
 
 
+def test_a_request_by_public_id_carries_the_same_organization(acme, anon, logged):
+    assert anon.get(f"/s/{acme.public_id}/status").status_code == 200
+
+    assert organizations(logged()) == [("request finished", "acme")]
+
+
 def test_a_request_outside_any_organization_has_none(anon, logged):
     anon.get("/health")
 

@@ -1,15 +1,17 @@
-"""/t/<slug>/... runs in that organization's schema, everything else in public: why
-Pulse's own and not django-tenants' middleware, docs/adr/0026-schema-per-tenant.md."""
+"""/t/<slug>/... and /s/<public id>/status run in that organization's schema,
+everything else in public: why Pulse's own and not django-tenants' middleware,
+docs/adr/0026-schema-per-tenant.md."""
 
 import logging
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from types import ModuleType, SimpleNamespace
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
-from django.urls import is_valid_path
+from django.urls import Resolver404, is_valid_path, resolve
 from django_tenants.urlresolvers import get_subfolder_urlconf
 from django_tenants.utils import schema_context  # noqa: TID251
 
@@ -22,7 +24,10 @@ from .tenancy import PUBLIC_SCHEMA, identity_of, in_public, request_schema
 log = logging.getLogger(__name__)
 
 PREFIX = f"/{settings.TENANT_SUBFOLDER_PREFIX}/"
-# How long a process routes a slug without reading it again (docs/adr/0033).
+# The status pages at the address that never changes (config/urls_status.py).
+STATUS_PREFIX = "/s/"
+# How long a process routes a slug or a public id without reading it again
+# (docs/adr/0033).
 SLUG_CACHE_SECONDS = 300
 
 clock: Callable[[], float] = time.monotonic
@@ -32,22 +37,29 @@ clock: Callable[[], float] = time.monotonic
 class _Tenant:
     served: logs.ServedOrganization
     # The tenant URLs under /t/<slug>/, built once per slug: Django keeps a resolver
-    # for every URLconf object it is given, for ever.
-    urlconf: ModuleType
+    # for every URLconf object it is given, for ever. Under /s/, one for everybody.
+    urlconf: ModuleType | str
     read_at: float
 
     @property
     def schema_name(self) -> str:
         return self.served.schema_name
 
+    @property
+    def is_fresh(self) -> bool:
+        return clock() - self.read_at < SLUG_CACHE_SECONDS
+
 
 _known: dict[str, _Tenant] = {}
+# Apart from the slugs: a slug may be spelled like a public id.
+_known_by_id: dict[str, _Tenant] = {}
 
 
 def forget_for_tests(keep: Iterable[str] = ()) -> None:
     """Test hook: organizations made in a test go with its transaction."""
     for slug in set(_known) - set(keep):
         del _known[slug]
+    _known_by_id.clear()
 
 
 def refresh_for_tests(slugs_kept: Iterable[str]) -> None:
@@ -66,7 +78,7 @@ def slug_in(path: str) -> str | None:
 
 def tenant_for(slug: str) -> _Tenant | None:
     known = _known.get(slug)
-    if known is not None and clock() - known.read_at < SLUG_CACHE_SECONDS:
+    if known is not None and known.is_fresh:
         return known
     # Checked first: a slug that cannot exist costs no query.
     if slugs.problem(slug) is not None:
@@ -87,17 +99,43 @@ def tenant_for(slug: str) -> _Tenant | None:
     return tenant
 
 
+def tenant_of_status_path(path: str) -> _Tenant | None:
+    """A path that is no status page's, or an id in another form, costs no query."""
+    try:
+        public_id: uuid.UUID = resolve(path, settings.STATUS_URLCONF).kwargs[
+            "organization_id"
+        ]
+    except Resolver404:
+        return None
+    key = str(public_id)
+    known = _known_by_id.get(key)
+    if known is not None and known.is_fresh:
+        return known
+    with in_public():
+        org = lookup.routable_by_public_id(public_id)
+    if org is None:
+        _known_by_id.pop(key, None)
+        return None  # not remembered, as an unknown slug is not
+    tenant = _Tenant(
+        served=identity_of(org), urlconf=settings.STATUS_URLCONF, read_at=clock()
+    )
+    _known_by_id[key] = tenant
+    return tenant
+
+
 class TenantMiddleware:
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        slug = slug_in(request.path)
-        if slug is None:
+        if request.path_info.startswith(STATUS_PREFIX):
+            tenant = tenant_of_status_path(request.path_info)
+        elif (slug := slug_in(request.path)) is not None:
+            tenant = tenant_for(slug)
+        else:
             request.urlconf = settings.PUBLIC_SCHEMA_URLCONF
             with schema_context(PUBLIC_SCHEMA):
                 return self.get_response(request)
-        tenant = tenant_for(slug)
         if tenant is None:
             # Answered, not raised: with DEBUG on, Django would answer a raised
             # Http404 with its HTML page.
@@ -140,6 +178,8 @@ class TenantMiddleware:
             "request ran",
             "" if served is None else served.public_id,
         )
-        _known.pop(slug_in(request.path) or "", None)
+        if served is not None:
+            _known.pop(served.slug, None)
+            _known_by_id.pop(served.public_id, None)
         request.urlconf = settings.ROOT_URLCONF
         return not_found(request)

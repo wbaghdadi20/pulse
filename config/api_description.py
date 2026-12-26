@@ -8,7 +8,10 @@ when one stops answering, sends alerts and publishes a status page.
 ## Organizations and URLs
 
 Each organization has a slug, its short name in every URL: Acme's is `acme`. What
-belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. What is about
+belongs to an organization is under `/t/<slug>/`: `/t/acme/monitors/`. Its status API
+is also at `/s/<organization_id>/status`, the address to embed: it never changes and
+never shows another organization's page, while a slug can be taken by another
+organization some time after its own is deleted. What is about
 you or about Pulse itself is at the root: `/signup`, `/login`, `/token/refresh`,
 `/reauth`, `/logout`, `/me/sessions`, `/me/activity`, `/me/organizations`,
 `/invites/accept`, `/health`, `/ready`, `/ready/pipeline`.
@@ -183,8 +186,10 @@ _Compatibility_, has the whole promise.
 
 ## Not described here
 
-- `/t/<slug>/status/live`: the status page as HTML, for a browser.
-- `OPTIONS /t/<slug>/status`: a browser's CORS preflight; it answers `204`.
+- `/s/<organization_id>/status/live` and `/t/<slug>/status/live`: the status page as
+  HTML, for a browser.
+- `OPTIONS` on `/s/<organization_id>/status` and `/t/<slug>/status`: a browser's CORS
+  preflight; it answers `204`.
 - `HEAD` on every `GET` endpoint, and `OPTIONS` elsewhere: as HTTP defines them.
 - These docs: `/schema` (this schema, YAML; `?format=json` for JSON) and `/docs`
   (Swagger UI). They need no token and count against the rate limit.

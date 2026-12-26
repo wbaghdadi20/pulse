@@ -8,6 +8,7 @@ hands them the caller (orgs.permissions.current_actor).
 """
 
 import secrets
+import uuid
 from collections.abc import Callable
 from functools import wraps
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 from django.http import Http404, HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import render
+from django.urls import reverse
 from django.utils.cache import get_conditional_response
 from rest_framework import status
 from rest_framework.request import Request
@@ -300,6 +302,15 @@ class StatusPageView(PublicAPIView):
         return response
 
 
+class StatusPageByIdView(StatusPageView):
+    """/s/<organization_id>/status : the same page at the address that never changes.
+    The middleware has entered the organization's schema by its id."""
+
+    @openapi.status_by_id_retrieve
+    def get(self, request: Request, organization_id: uuid.UUID) -> HttpResponseBase:  # type: ignore[override]
+        return super().get(request)
+
+
 def served_only(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
     """Outside DRF, before the method is judged: a deleted organization answers as
     an unknown slug (docs/adr/0061)."""
@@ -315,14 +326,19 @@ def served_only(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse
 
 @served_only
 @get_only
-def status_live(request: HttpRequest) -> HttpResponse:
+def status_live(request: HttpRequest, **address: Any) -> HttpResponse:
     """/status/live : the status page for a browser. The HTML holds no data: its
-    script asks /status every few seconds and redraws when the answer changes."""
+    script asks /status, under the prefix the page was opened at, every few seconds
+    and redraws when the answer changes."""
     nonce = secrets.token_urlsafe(16)
     response = render(
         request,
         "monitors/status_live.html",
-        {"nonce": nonce, "poll_seconds": LIVE_POLL_SECONDS},
+        {
+            "nonce": nonce,
+            "poll_seconds": LIVE_POLL_SECONDS,
+            "status_url": reverse("status-page", kwargs=address),
+        },
     )
     # Only this page's own script and style run, and it may only call Pulse.
     response["Content-Security-Policy"] = (

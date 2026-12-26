@@ -113,6 +113,7 @@ MIDDLEWARE = [
 # The tenant URLs, served under /t/<slug>/. Everything else is in the public ones.
 ROOT_URLCONF = "config.urls"
 PUBLIC_SCHEMA_URLCONF = "config.urls_public"
+STATUS_URLCONF = "config.urls_status"
 # A refused CSRF token answers JSON, like every other error (core/views.py).
 CSRF_FAILURE_VIEW = "core.views.csrf_failure"
 
@@ -305,7 +306,7 @@ SPECTACULAR_SETTINGS = {
         {"name": "status", "description": "The public status API."},
         {"name": "health", "description": "Whether Pulse itself is up."},
     ],
-    # The public routes, and the tenant routes under /t/{slug}/.
+    # The public routes, the tenant routes under /t/{slug}/, the status ones under /s/.
     "SERVE_URLCONF": "config.urls_schema",
     "DEFAULT_GENERATOR_CLASS": "core.openapi.PulseSchemaGenerator",
     # Public, and a token sent along is not read (docs/adr/0028).
