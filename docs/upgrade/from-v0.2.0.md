@@ -83,6 +83,9 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
     (`PULSE_RAW_CHECK_DAYS`), 91 days in the hourly sums, 400 days in the daily ones (`PULSE_DAILY_ROLLUP_DAYS`).
     They were stored like scheduled ones, so Pulse cannot tell them apart or remove them. An `api` still on v0.2.0
     during the upgrade, or after a rollback, records them as before.
+- **More addresses are refused as internal** ([ADR 0015](../adr/0015-ssrf-guard.md)): `fec0::/10`, and the
+  platform services of Azure (`168.63.129.16`) and IBM Cloud (`161.26.0.0/16`, `166.8.0.0/14`). A new or changed
+  monitor there is a 400; checks of an existing one fail with `blocked`.
 - **A check reads at most 1 MiB of an answer, decompressed** ([ADR 0010](../adr/0010-check-deadline.md)). A
   monitor with `assertions` whose body is longer fails with `assertion_failed` and opens an incident as any
   failure does. One without `assertions` on a page over 1 MiB is judged once its first MiB has come, so one that

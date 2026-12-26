@@ -23,6 +23,7 @@ from tests.conftest import MONITOR_PAYLOAD, FakeDNS, FakeTransport
 
 DOCKER = "172.18.0.3"  # what a Compose service name resolves to
 METADATA = "169.254.169.254"  # hands out the server's credentials on AWS and GCP
+AZURE_PLATFORM = "168.63.129.16"  # Azure's own services, from inside any of its VMs
 
 FORBIDDEN = [
     "127.0.0.1",
@@ -46,10 +47,19 @@ FORBIDDEN = [
     "fe80::1",
     "fd00::1",
     "ff02::1",
+    "fec0::1",
+    "feff::1",
+    AZURE_PLATFORM,
+    f"::ffff:{AZURE_PLATFORM}",
+    "161.26.0.10",
+    "166.8.0.1",
+    "166.11.255.254",
 ]
 # Starts like an encoded international name and does not decode.
 MALFORMED_IDN = "https://xn--99999999999.example/"
 PUBLIC = ["93.184.216.34", "8.8.8.8", "1.1.1.1", "2606:4700::1111"]
+PUBLIC += ["168.63.129.15", "168.63.129.17"]
+PUBLIC += ["161.25.255.255", "161.27.0.0", "166.7.255.255", "166.12.0.0"]
 
 # --- which addresses ------------------------------------------------------------
 
@@ -89,10 +99,23 @@ def test_is_global_alone_would_let_multicast_and_nat64_through(address):
     assert ssrf.is_forbidden(ip)
 
 
+@pytest.mark.parametrize(
+    "address", ["fec0::1", AZURE_PLATFORM, "161.26.0.10", "166.8.0.1"]
+)
+def test_python_calls_site_local_and_providers_services_public(address):
+    """Why is_forbidden names them."""
+    ip = ipaddress.ip_address(address)
+
+    assert ip.is_global
+    assert not (ip.is_private or ip.is_reserved)
+    assert ssrf.is_forbidden(ip)
+
+
 @given(
     st.sampled_from(
         ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"]
-        + ["169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"]
+        + ["169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10", "fec0::/10"]
+        + ["161.26.0.0/16", "166.8.0.0/14"]
     ).flatmap(lambda network: st.ip_addresses(network=network))
 )
 def test_every_address_in_a_private_range_is_forbidden(ip):
@@ -229,6 +252,8 @@ def create(api, url: str):
         ("http://postgres:5432/", DOCKER),
         ("http://redis:6379/", DOCKER),
         (f"http://{METADATA}/", METADATA),
+        (f"http://{AZURE_PLATFORM}/", AZURE_PLATFORM),
+        ("http://[fec0::1]/", "fec0::1"),
         ("http://127.0.0.1/", "127.0.0.1"),
         ("http://localhost:8000/health", "127.0.0.1"),
         ("http://rebind.attacker.example/", "10.0.0.5"),

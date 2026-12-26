@@ -621,7 +621,11 @@ How it decides:
    already saved is a failed check (`error`), and an alert to one an attempt that
    failed with `name_not_resolved`.
 2. Every address is judged. It is forbidden if it is private, loopback,
-   link-local, reserved or multicast (the ticket's five), or not globally routable.
+   link-local, reserved or multicast (the ticket's five), not globally routable, or
+   one Python counts as public and is not: the old site-local range `fec0::/10`,
+   and clouds' own services, `168.63.129.16` (Azure), `161.26.0.0/16` and
+   `166.8.0.0/14` (IBM Cloud). An IPv4 address written as IPv6 (`::ffff:…`) is
+   judged as the IPv4 one.
 3. If any address is forbidden, the host is refused, unless its name is in
    `PULSE_ALLOWED_PRIVATE_HOSTS` (in development `flaky,shop`, and since D9 `api`,
    so Pulse can monitor its own `/ready`; empty in `.env.production.example`, since
@@ -638,13 +642,16 @@ How it decides:
    with a small gzip that expands to them, cannot make the worker or an api process
    hold more ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-14).
 
-The gap in the five properties, measured on Python 3.14:
+The gaps in the five properties, measured on Python 3.14:
 
 | Address | Any of the five? | `is_global` | Without the extra rule |
 | ------- | ---------------- | ----------- | ---------------------- |
 | `100.100.100.200` (a cloud metadata service, in `100.64.0.0/10`) | no | no | allowed by the five alone |
 | `224.0.0.1` (multicast) | yes | yes | allowed by `is_global` alone |
 | `64:ff9b::7f00:1` (NAT64 form of `127.0.0.1`) | yes | yes | allowed by `is_global` alone |
+| `fec0::1` (site-local, before `fd00::/8` replaced it) | no | yes | allowed by all of them |
+| `168.63.129.16` (Azure's DNS, health probes and VM agent) | no | yes | allowed by all of them |
+| `161.26.0.10` (IBM Cloud's DNS), `166.8.0.0/14` (its service endpoints) | no | yes | allowed by all of them |
 
 After:
 
