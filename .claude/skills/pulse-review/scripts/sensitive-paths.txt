@@ -81,6 +81,7 @@ monitors/uptime.py
 monitors/breakdown.py
 monitors/daily.py
 monitors/estimates.py
+monitors/folding.py
 monitors/intervals.py
 monitors/reliability.py
 monitors/timeline.py
