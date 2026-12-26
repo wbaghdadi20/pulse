@@ -26,7 +26,7 @@ nothing else fits.
 | `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |
 | `core/throttling.py`, `core/ratelimit.py`, the `ratelimit` cache | 7 |
 | `*/tasks.py`, `orgs/worker.py`, `monitors/locks.py`, `config/celery.py`, cache keys | 8 |
-| Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `monitors/daily.py`, `monitors/intervals.py`, `monitors/reliability.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
+| Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `monitors/daily.py`, `monitors/estimates.py`, `monitors/intervals.py`, `monitors/reliability.py`, `monitors/timeline.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
 | `core/middleware.py`, `core/deprecation.py` (headers added to answers: `Deprecation`, `Sunset`, `Link`; a log line per use of a deprecated operation or parameter, with the membership id or the API key's id and prefix, never the key) | 3 (a non-member's 404 stays an unknown slug's, headers included); logs (ids only, never a parameter's value) |
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
 | `core/pipeline.py` (`/ready/pipeline`: an anonymous path over every organization's schema, the metrics token's comparison, `Verdict.reason` kept out of answers; no value an organization can write may move a signal) | 1, 3, 5, 7 |

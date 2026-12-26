@@ -1048,6 +1048,9 @@ unqualified (the connection's schema). Its hours are now composed once
 ORM's monitors query inlined with its own parameters, the days and times as `%s`
 parameters, the outcomes and the bucket formula module constants, no value from a
 request.
+The time each check stands for (`monitors/timeline.py`, in the roll-up's statement, and
+`monitors/estimates.py`, ADR 0065) is fixed text: module constants, unqualified tables,
+and the hours it runs over as parameters.
 The reliability report (`monitors/reliability.py`) adds two: the stored days'
 jsonb counts unpacked over the ORM's `check_days` query (inlined with its own
 parameters), and the incidents with the team of their opening (`INCIDENTS`, the

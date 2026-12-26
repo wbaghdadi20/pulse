@@ -3790,6 +3790,28 @@ again once this release runs. It does not check `public` for tenant tables at
 start. Unapplying `orgs` 0014 is not part of a rollback: its way back refuses
 while an organization has no slug or no creation time.
 
+Rolling back the release that brought the time per hour (`monitors.0041`,
+[ADR 0065](docs/adr/0065-reports-by-time.md), part 2): the previous version sums hours
+up without it, and the next upgrade measures them from their raw checks, or estimates
+those whose raw checks are gone.
+
+One case fails under v0.2.0: `GET .../uptime` answers 500 for a monitor of any interval
+whose last check is as old as the window asked for. The hourly row after that check
+counts no check (`checks` 0), and v0.2.0 cannot read a window with only such rows. The
+usual one is a monitor deleted before the rollback, which v0.2.0 lists and never checks.
+
+| What answers 500 | When, after the monitor's last check |
+| --- | --- |
+| `?days=30`, `?days=90` | 30 days, 90 days |
+| `?days=7`, the default | 7 days, only with `PULSE_RAW_CHECK_DAYS` below 7 |
+| the organization's whole status page, if the monitor is public | 90 days |
+
+It ends by itself when the window has passed those rows: after an hour for a monitor
+checked every minute, after 24 hours for a daily one. Nothing is lost. To end it at once
+on the status page, make the monitor private (`"is_public": false`); for one monitor's
+uptime, ask for another window. Do not delete the monitor there: v0.2.0 deletes it for
+good, with its history.
+
 ### First install, or upgrading from v0.1.0
 
 [docs/DEPLOY.md](docs/DEPLOY.md#first-install-or-upgrading-from-v010), _First install, or upgrading from v0.1.0_.
