@@ -54,12 +54,19 @@ FORBIDDEN = [
     "161.26.0.10",
     "166.8.0.1",
     "166.11.255.254",
+    "199.36.153.4",
+    "199.36.153.11",
+    "::ffff:199.36.153.8",
+    "2600:2d00:2:1000::",
+    "2600:2d00:2:20ff:ffff:ffff:ffff:ffff",
 ]
 # Starts like an encoded international name and does not decode.
 MALFORMED_IDN = "https://xn--99999999999.example/"
 PUBLIC = ["93.184.216.34", "8.8.8.8", "1.1.1.1", "2606:4700::1111"]
 PUBLIC += ["168.63.129.15", "168.63.129.17"]
 PUBLIC += ["161.25.255.255", "161.27.0.0", "166.7.255.255", "166.12.0.0"]
+PUBLIC += ["199.36.153.3", "199.36.153.12"]
+PUBLIC += ["2600:2d00:2:fff::1", "2600:2d00:2:1100::", "2600:2d00:2:2100::"]
 
 # --- which addresses ------------------------------------------------------------
 
@@ -100,7 +107,9 @@ def test_is_global_alone_would_let_multicast_and_nat64_through(address):
 
 
 @pytest.mark.parametrize(
-    "address", ["fec0::1", AZURE_PLATFORM, "161.26.0.10", "166.8.0.1"]
+    "address",
+    ["fec0::1", AZURE_PLATFORM, "161.26.0.10", "166.8.0.1"]
+    + ["199.36.153.4", "199.36.153.8", "2600:2d00:2:1000::", "2600:2d00:2:2000::"],
 )
 def test_python_calls_site_local_and_providers_services_public(address):
     """Why is_forbidden names them."""
@@ -115,7 +124,8 @@ def test_python_calls_site_local_and_providers_services_public(address):
     st.sampled_from(
         ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"]
         + ["169.254.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10", "fec0::/10"]
-        + ["161.26.0.0/16", "166.8.0.0/14"]
+        + ["161.26.0.0/16", "166.8.0.0/14", "199.36.153.4/30", "199.36.153.8/30"]
+        + ["2600:2d00:2:1000::/56", "2600:2d00:2:2000::/56"]
     ).flatmap(lambda network: st.ip_addresses(network=network))
 )
 def test_every_address_in_a_private_range_is_forbidden(ip):

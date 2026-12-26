@@ -109,7 +109,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
     They were stored like scheduled ones, so Pulse cannot tell them apart or remove them. An `api` still on v0.2.0
     during the upgrade, or after a rollback, records them as before.
 - **More addresses are refused as internal** ([ADR 0015](../adr/0015-ssrf-guard.md)): `fec0::/10`, and the
-  platform services of Azure (`168.63.129.16`) and IBM Cloud (`161.26.0.0/16`, `166.8.0.0/14`). A new or changed
+  platform services of Azure (`168.63.129.16`), IBM Cloud (`161.26.0.0/16`, `166.8.0.0/14`) and Google Cloud
+  (`199.36.153.4/30`, `199.36.153.8/30`, `2600:2d00:2:1000::/56`, `2600:2d00:2:2000::/56`). A new or changed
   monitor there is a 400; checks of an existing one fail with `blocked`.
 - **A name with `ß`, a final `ς` or a joiner is checked at its own domain.** v0.2.0 looked `straße.example` up as
   `strasse.example`, and checked that site. The result of such a monitor can change at the upgrade.

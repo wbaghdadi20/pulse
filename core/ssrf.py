@@ -19,6 +19,11 @@ PROVIDER_SERVICES = (
     ipaddress.ip_network("168.63.129.16/32"),  # Azure: DNS, health probes, the VM agent
     ipaddress.ip_network("161.26.0.0/16"),  # IBM Cloud: DNS, time, package mirrors
     ipaddress.ip_network("166.8.0.0/14"),  # IBM Cloud: service endpoints
+    # Google Cloud: its APIs, restricted.googleapis.com then private.googleapis.com
+    ipaddress.ip_network("199.36.153.4/30"),
+    ipaddress.ip_network("199.36.153.8/30"),
+    ipaddress.ip_network("2600:2d00:2:1000::/56"),
+    ipaddress.ip_network("2600:2d00:2:2000::/56"),
 )
 
 

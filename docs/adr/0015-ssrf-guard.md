@@ -1,6 +1,6 @@
 # 15. Checks resolve the host themselves and connect only to an address they judged
 
-- Status: accepted, amended 2026-12-14 and 2026-12-25 (below)
+- Status: accepted, amended 2026-12-14, 2026-12-25 and 2026-12-26 (below)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -134,18 +134,26 @@ The rule let through addresses that are in none of the five properties and for w
 - `161.26.0.0/16` and `166.8.0.0/14`, IBM Cloud's infrastructure services (DNS, time, package mirrors) and service
   endpoints. IBM says they look public and that their traffic "doesn't leave IBM Cloud"
   ([IBM](https://cloud.ibm.com/docs/vpc?topic=vpc-service-endpoints-for-vpc)); the address registries list both under
-  its network.
+  its network;
+- since 2026-12-26, `199.36.153.4/30`, `199.36.153.8/30`, `2600:2d00:2:1000::/56` and `2600:2d00:2:2000::/56`, the
+  addresses of `restricted.googleapis.com` and `private.googleapis.com`. Google says they are "only routable from
+  within Google Cloud"
+  ([Google](https://docs.cloud.google.com/vpc/docs/configure-private-google-access-hybrid)).
 
 | Option | Gives | Costs |
 | --- | --- | --- |
 | Leave them to the host's firewall | no code | the guard would depend on a rule nobody has written (_Options for our own targets_, 3) |
 | Refuse a cloud's addresses only where Pulse runs on that cloud | a narrower rule | a setting to forget; no customer's site is on them |
-| **Refuse them everywhere** (chosen) | nothing to configure | three ranges named in the code (`PROVIDER_SERVICES`) |
+| **Refuse them everywhere** (chosen) | nothing to configure | each range named in the code (`PROVIDER_SERVICES`) |
 
 An IPv4-mapped address (`::ffff:168.63.129.16`) is now judged as its IPv4 address, so a rule for one covers both.
 
 Still allowed, because nothing internal answers there: `192.88.99.0/24` (the retired 6to4 relays) and `2001:20::/28`
-(ORCHIDv2 identifiers, not routed). When to revisit: another cloud documents a platform address outside the private
+(ORCHIDv2 identifiers, not routed). Also `34.126.0.0/18` and `2001:4860:8040::/42`, by which Google Cloud's machines
+reach some Google APIs directly: Google does not say that they are closed to the internet, as it does of the four
+above, and its APIs normally ask for credentials, which Pulse does not send
+([Google](https://docs.cloud.google.com/vpc-service-controls/docs/set-up-private-connectivity)). When to revisit:
+Google documents those two as internal; another cloud documents a platform address outside the private
 ranges; or the egress proxy of option 3 is built, whose own rules then carry the list.
 
 ## Amended 2026-12-25: an international name has one spelling

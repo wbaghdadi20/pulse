@@ -628,7 +628,8 @@ How it decides:
    link-local, reserved or multicast (the ticket's five), not globally routable, or
    one Python counts as public and is not: the old site-local range `fec0::/10`,
    and clouds' own services, `168.63.129.16` (Azure), `161.26.0.0/16` and
-   `166.8.0.0/14` (IBM Cloud). An IPv4 address written as IPv6 (`::ffff:…`) is
+   `166.8.0.0/14` (IBM Cloud), `199.36.153.4/30`, `199.36.153.8/30`,
+   `2600:2d00:2:1000::/56` and `2600:2d00:2:2000::/56` (Google Cloud). An IPv4 address written as IPv6 (`::ffff:…`) is
    judged as the IPv4 one.
 3. If any address is forbidden, the host is refused, unless its name is in
    `PULSE_ALLOWED_PRIVATE_HOSTS` (in development `flaky,shop`, and since D9 `api`,
@@ -659,6 +660,7 @@ The gaps in the five properties, measured on Python 3.14:
 | `fec0::1` (site-local, before `fd00::/8` replaced it) | no | yes | allowed by all of them |
 | `168.63.129.16` (Azure's DNS, health probes and VM agent) | no | yes | allowed by all of them |
 | `161.26.0.10` (IBM Cloud's DNS), `166.8.0.0/14` (its service endpoints) | no | yes | allowed by all of them |
+| `199.36.153.8` (Google Cloud's APIs, from inside its network) | no | yes | allowed by all of them |
 
 After:
 
