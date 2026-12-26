@@ -65,8 +65,8 @@ team leads are never asked; an API key acts without a code.
 4. Before it expires, `POST /token/refresh` with the refresh token answers new ones.
    Each refresh token works once: keep the newest, and refresh one at a time. One
    sent again ends the session, as a stolen copy would.
-5. A session ends 30 days after its login, however often it is refreshed: then log
-   in again.
+5. A session ends 30 days after its login, however often it is refreshed, or 7 days
+   after its last login, refresh or `POST /reauth`: then log in again.
 6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
    `DELETE /me/sessions/<id>` ends one, for example a lost device's. You have at
    most 10: an 11th login ends the one unused longest, unless it was used within

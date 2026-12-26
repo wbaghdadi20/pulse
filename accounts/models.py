@@ -79,6 +79,10 @@ class User(AbstractBaseUser):
         return check_password(raw_password, checked, upgrade)
 
 
+SESSION_LIFETIME = timedelta(days=30)
+SESSION_IDLE_LIFETIME = timedelta(days=7)
+
+
 class Session(models.Model):
     """One login. Its id is the `sid` claim of every access token it issues."""
 
@@ -108,16 +112,27 @@ class Session(models.Model):
         return f"session {self.pk} of {self.user_id}"
 
 
-def session_is_open(session_id: uuid.UUID, now: datetime, through: str = "") -> Q:
+def is_open(now: datetime, through: str = "") -> Q:
     """`through` is the path to the session from another model: "user__sessions__"
     from a membership."""
     return Q(
         **{
-            f"{through}id": session_id,
             f"{through}revoked_at__isnull": True,
             f"{through}expires_at__gt": now,
+            f"{through}last_used_at__gt": now - SESSION_IDLE_LIFETIME,
         }
     )
+
+
+def session_is_open(session_id: uuid.UUID, now: datetime, through: str = "") -> Q:
+    return Q(**{f"{through}id": session_id}) & is_open(now, through)
+
+
+def is_revocable(now: datetime) -> Q:
+    """What ending every session revokes: the open ones and those unused too long.
+    Nothing is written when a session goes unused, so the previous release, or a
+    longer limit, would open it again."""
+    return Q(revoked_at__isnull=True, expires_at__gt=now)
 
 
 class RefreshToken(models.Model):

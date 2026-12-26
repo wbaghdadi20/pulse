@@ -921,7 +921,7 @@ before the factor is asked):
 **Where each of their sessions stands.** `make psql`, then, with their email:
 
 ```sql
-SELECT s.id, s.created_at, s.mfa_at, f.confirmed_at, CASE WHEN f.confirmed_at IS NULL THEN 'no factor: mfa_enrollment_required' WHEN s.mfa_at >= f.confirmed_at THEN 'proven' ELSE 'not proven: mfa_required' END AS state FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN mfa_factors f ON f.user_id = u.id AND f.confirmed_at IS NOT NULL WHERE u.email = 'admin@acme.test' AND s.revoked_at IS NULL AND s.expires_at > now() ORDER BY s.created_at DESC;
+SELECT s.id, s.created_at, s.mfa_at, f.confirmed_at, CASE WHEN f.confirmed_at IS NULL THEN 'no factor: mfa_enrollment_required' WHEN s.mfa_at >= f.confirmed_at THEN 'proven' ELSE 'not proven: mfa_required' END AS state FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN mfa_factors f ON f.user_id = u.id AND f.confirmed_at IS NOT NULL WHERE u.email = 'admin@acme.test' AND s.revoked_at IS NULL AND s.expires_at > now() AND s.last_used_at > now() - interval '7 days' ORDER BY s.created_at DESC;
 ```
 
 `id` is the `sid` claim of the session's access tokens. A session is proven when
