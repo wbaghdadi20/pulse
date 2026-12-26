@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from core.db import delete_at_once
 
-from . import retention, uptime
+from . import retention, target_history, uptime
 from .latency import BUCKET_SQL
 from .models import (
     CheckDay,
@@ -289,14 +289,14 @@ def roll_up_days(now: datetime | None = None) -> int:
 
 
 def forget_days(now: datetime | None = None) -> int:
-    """Delete the days older than the horizon, and the team and interval periods,
-    purged monitors and incident summaries that ended before it: no day kept needs
-    them.
-    Returns the days deleted."""
+    """Delete the days older than the horizon, and what no day kept needs: the team
+    and interval periods, purged monitors and incident summaries that ended before
+    it, then the target versions. Returns the days deleted."""
     oldest_kept = horizon(now or timezone.now())
     start = start_of(oldest_kept)
     delete_at_once(MonitorTeamPeriod.objects.filter(until__lt=start))
     delete_at_once(MonitorIntervalPeriod.objects.filter(until__lt=start))
     delete_at_once(IncidentSummary.objects.filter(resolved_at__lt=start))
     delete_at_once(PurgedMonitor.objects.filter(deleted_at__lt=start))
+    target_history.forget(oldest_kept)
     return delete_at_once(CheckDay.objects.filter(day__lt=oldest_kept))

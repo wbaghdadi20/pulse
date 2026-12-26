@@ -15,6 +15,8 @@ from django.db.models import F, Func, Manager, Q, Value
 from django.db.models.lookups import Exact
 from django.utils import timezone
 
+from core.db import ClockTimestamp
+
 from .validators import validate_http_url
 
 MAX_TIMEOUT_S = 30
@@ -501,6 +503,44 @@ class MonitorIntervalPeriod(models.Model):
         return (
             f"{self.monitor_id} every {self.interval_s} s"
             f" from {self.since:%Y-%m-%d %H:%M}"
+        )
+
+
+class MonitorTargetVersion(models.Model):
+    """A monitor's availability target from the UTC day `effective_from` until the day
+    of its next version; null: none from that day. A monitor without a version never
+    had one. Written by monitors/target_history.py with every change of
+    monitors.availability_target (docs/adr/0065)."""
+
+    # No foreign key: a version outlives its monitor's purge.
+    monitor_id = models.BigIntegerField()
+    effective_from = models.DateField()
+    availability_target = models.DecimalField(max_digits=6, decimal_places=3, null=True)
+    set_at = models.DateTimeField(db_default=ClockTimestamp())
+
+    class Meta:
+        db_table = "monitor_target_versions"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["monitor_id", "effective_from"],
+                name="uq_monitor_target_version",
+            ),
+            models.CheckConstraint(
+                condition=Q(availability_target__isnull=True)
+                | Q(
+                    availability_target__range=(
+                        MIN_AVAILABILITY_TARGET,
+                        MAX_AVAILABILITY_TARGET,
+                    )
+                ),
+                name="ck_monitor_target_version_range",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"{self.monitor_id} at {self.availability_target} from"
+            f" {self.effective_from}"
         )
 
 

@@ -5,6 +5,7 @@ from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Lower
 
+from core.db import ClockTimestamp
 from monitors.models import (
     MAX_AVAILABILITY_TARGET,
     MAX_DEGRADED_LATENCY_MS,
@@ -70,6 +71,40 @@ class Team(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class TeamTargetVersion(models.Model):
+    """A team's availability target from the UTC day `effective_from` on, as
+    MonitorTargetVersion keeps a monitor's (docs/adr/0065)."""
+
+    # No foreign key: a version outlives its team's deletion.
+    team_id = models.BigIntegerField()
+    effective_from = models.DateField()
+    availability_target = models.DecimalField(max_digits=6, decimal_places=3, null=True)
+    set_at = models.DateTimeField(db_default=ClockTimestamp())
+
+    class Meta:
+        db_table = "team_target_versions"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team_id", "effective_from"], name="uq_team_target_version"
+            ),
+            models.CheckConstraint(
+                condition=Q(availability_target__isnull=True)
+                | Q(
+                    availability_target__range=(
+                        MIN_AVAILABILITY_TARGET,
+                        MAX_AVAILABILITY_TARGET,
+                    )
+                ),
+                name="ck_team_target_version_range",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"{self.team_id} at {self.availability_target} from {self.effective_from}"
+        )
 
 
 class TeamMember(models.Model):

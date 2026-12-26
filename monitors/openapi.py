@@ -68,6 +68,8 @@ SHOP = {
     "degraded_latency_ms": None,
     "latency_threshold": None,
     "availability_target": None,
+    "availability_target_from": None,
+    "availability_target_in_force": None,
     "timeout_s": 5,
     "interval_s": 60,
     # With the default thresholds, 3 and 2.
@@ -355,6 +357,8 @@ monitors_create = extend_schema(
                 "team": {"id": 3, "name": "ERP"},
                 "latency_threshold": {"ms": 800, "source": "team"},
                 "availability_target": "99.500",
+                "availability_target_from": "2026-12-01",
+                "availability_target_in_force": "99.500",
                 "is_public": False,
                 "time_to_detect_s": 180,
                 "time_to_resolve_s": 120,
@@ -462,7 +466,9 @@ monitors_partial_update = extend_schema(
         "already made are not judged again.\n\n"
         "Availability target: `availability_target`, a percent from 90 to 99.999, "
         "is what the reliability report judges this monitor by; `null` removes it. "
-        "Its team's target does not apply to it.\n\n"
+        "Its team's target does not apply to it. A change is dated from the next UTC "
+        "day, `availability_target_from`; the last one of a day replaces those before "
+        "it, and sending the target in force cancels it.\n\n"
         "Around a deploy: before it, send `maintenance_until`, a time in the "
         "future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks "
         "go on and are recorded as run during maintenance, which uptime leaves "
