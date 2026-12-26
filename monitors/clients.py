@@ -9,11 +9,13 @@ from functools import cache
 import redis
 from django.conf import settings
 
+from core import redis_guard
+
 
 @cache
 def redis_client() -> redis.Redis:
     """For locks. The cache goes through Django's cache framework instead."""
-    return redis.Redis.from_url(settings.PULSE_REDIS_URL)
+    return redis_guard.client(settings.PULSE_REDIS_URL)
 
 
 @cache
@@ -22,8 +24,10 @@ def bounded_redis_client() -> redis.Redis:
     and the worker's main process too: given up on, like a PING, after
     PULSE_DEPENDENCY_TIMEOUT_S, so a Redis that hangs never holds any of them."""
     timeout = settings.PULSE_DEPENDENCY_TIMEOUT_S
-    return redis.Redis.from_url(
-        settings.PULSE_REDIS_URL,
-        socket_connect_timeout=timeout,
-        socket_timeout=timeout,
+    return redis.Redis.from_pool(
+        redis_guard.BoundedPool.from_url(
+            settings.PULSE_REDIS_URL,
+            socket_connect_timeout=timeout,
+            socket_timeout=timeout,
+        )
     )

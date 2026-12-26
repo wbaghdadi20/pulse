@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038) and 2026-12-14 (the release in the key, ADR 0048)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-26 (without Redis, ADR 0067)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -62,9 +62,8 @@ workers, 2000 requests from 50 concurrent clients:
   In the cached run above the slowest requests took 0.6 s for that reason, and
   an invalidation during an outage triggers it at the worst moment. Option 4, or
   a lock around the rebuild, would remove it. Not built.
-- If Redis is unreachable `/status` answers 500: cache errors are not swallowed.
-  Redis is already required as the broker; with a separate cache instance the
-  page should fall back to building directly.
+- If Redis is unreachable the page is built from Postgres (since the amendment of
+  2026-12-26; before it, `/status` answered 500).
 - The cache makes the page fast; it does not make the query fast. The first
   visitor after each expiry still waits 0.4 s, and that grows with `checks`.
   Option 1 is the fix for that and composes with this one.
@@ -114,3 +113,16 @@ previous release's (`status:page` up to 0.2.0, which had no release in the key),
 so a monitor made private or deleted leaves both pages at once. A change made
 through the previous release drops only its own page: this release's shows it
 within `PULSE_STATUS_CACHE_SECONDS`, as a window that ends by itself does.
+
+## Amended 2026-12-26: without Redis ([ADR 0067](0067-without-redis.md))
+
+When Redis does not answer, the page is built from Postgres and each process keeps its copy for
+5 s. The copy is used only then: with Redis back, the one cached page counts again.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Build it for each request | nothing to keep | the 90-day queries for every visitor, when most of them come |
+| **A copy per process, 5 s** (chosen) | one build in 5 s per process | an incident another process opens shows up to 5 s late |
+| A copy for `PULSE_STATUS_CACHE_SECONDS` | fewer builds | an incident up to 15 s late, or more: no process can drop another's copy |
+
+**When to revisit.** As ADR 0067.

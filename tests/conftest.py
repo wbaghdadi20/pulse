@@ -18,8 +18,9 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -37,7 +38,7 @@ import redis
 from cryptography.fernet import Fernet
 from django.apps import apps
 from django.conf import settings as django_settings
-from django.core.cache import cache, caches
+from django.core.cache import caches
 from django.core.management.color import no_style
 from django.db import connection, models
 from django.db.models.functions import Now
@@ -55,9 +56,9 @@ from accounts import services as accounts
 from accounts.models import MfaFactor, User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import encryption, ssrf, throttling
-from core.ratelimit import fixed_window
-from monitors import clients, progress
+from core import encryption, ratelimit, redis_guard, ssrf, throttling
+from core.ratelimit import fixed_window, or_in_process
+from monitors import clients, progress, status_page
 from monitors.models import Check, Monitor
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
@@ -69,6 +70,7 @@ from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_publ
 from teams.models import Team, TeamMember, TeamRole
 from tests import loopback
 from tests.after_commit_guard import after_commit_guard  # noqa: F401  (autouse)
+from tests.redis_valve import RedisValve
 
 # Property tests: a fast everyday profile, a thorough one for CI.
 # Select with HYPOTHESIS_PROFILE=ci pytest
@@ -906,8 +908,8 @@ def local_cache(settings) -> None:
         }
         for alias, config in settings.CACHES.items()
     }
-    cache.clear()
-    caches["ratelimit"].clear()
+    for each in caches.all(initialized_only=False):
+        each.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1043,6 +1045,48 @@ def redis_db(monkeypatch: pytest.MonkeyPatch, settings) -> Iterator[redis.Redis]
     client.close()
 
 
+@pytest.fixture
+def guard_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[float], None]]:
+    """No breaker remembers another test's outage; guard_clock(s) lets s seconds of a
+    pause pass."""
+    passed = [0.0]
+    monkeypatch.setattr(redis_guard, "_breakers", {})
+    monkeypatch.setattr(redis_guard, "clock", lambda: time.monotonic() + passed[0])
+
+    def wait(seconds: float) -> None:
+        passed[0] += seconds
+
+    yield wait
+    for fallback in (ratelimit.counted_here, ratelimit.refused, status_page.built_here):
+        fallback.over()
+
+
+@pytest.fixture
+def redis_valve(
+    redis_db: redis.Redis, guard_clock, settings, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[RedisValve]:
+    """The real caches and locks, on a real Redis the test can take away."""
+    url = urlsplit(settings.PULSE_REDIS_URL)
+    valve = RedisValve(url.hostname or "localhost", url.port or 6379)
+    behind = f"redis://127.0.0.1:{valve.port}/15"
+    settings.CACHES = {
+        **settings.CACHES,
+        **{
+            alias: {
+                **settings.CACHES[alias],
+                "BACKEND": "core.redis_guard.GuardedRedisCache",
+                "LOCATION": behind,
+            }
+            for alias in ("default", "ratelimit")
+        },
+    }
+    guarded = redis_guard.client(behind)
+    monkeypatch.setattr(clients, "redis_client", lambda: guarded)
+    yield valve
+    guarded.close()
+    valve.refuse()
+
+
 class FakeCheck:
     """Stand-in for monitors.checks.probe that returns a canned observation, which
     the real verdict.judge() then judges.
@@ -1096,11 +1140,14 @@ def _observation(
 def one_clock_minute(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every request of a test lands in the same rate-limit window. On the real
     clock, a run that crosses a minute boundary starts the count again mid-test."""
-    monkeypatch.setattr(
-        throttling.RateLimitThrottle,
-        "limiter",
-        staticmethod(partial(fixed_window, now=1_800_000_030)),
-    )
+    now = 1_800_000_030
+    for throttle, limiter in (
+        (throttling.RateLimitThrottle, or_in_process),
+        (throttling.AuthRateThrottle, fixed_window),
+    ):
+        monkeypatch.setattr(
+            throttle, "limiter", staticmethod(partial(limiter, now=now))
+        )
 
 
 def handed(new: invites.NewInvite) -> str:

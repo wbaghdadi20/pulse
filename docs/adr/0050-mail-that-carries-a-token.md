@@ -68,8 +68,8 @@ would say the email had been asked about.
 | Let requests through uncounted | resets keep working | a flood is unbounded exactly when Redis is in trouble |
 | Today's 500 | nothing to build | reads as a bug |
 
-`/login`, `/signup` and `/reauth` keep their 500 for now; moving them onto the same
-helper is ticket 42's.
+`/login`, `/signup` and `/reauth` do the same since
+[ADR 0067](0067-without-redis.md).
 
 ### How long a reset mail is retried (D6)
 
@@ -200,8 +200,8 @@ in between wins and the login answers 401
   WARNING lines): lengthen the schedule or queue resets ahead of checks.
 - Reset mail must not wait behind checks: a queue of its own for account mail
   (`deliveries` takes deliveries only, ADR 0054).
-- Redis outages make 503s on these routes common: an in-process fallback count
-  (ticket 42).
+- Redis outages make 503s on these routes common ([ADR 0067](0067-without-redis.md) says why
+  they are not counted in the process).
 
 ## Amended 2026-12-14: invites by email
 

@@ -70,10 +70,26 @@ def run_check(monitor_id: int) -> None:
     try:
         _check(monitor_id)
     finally:
-        if not locks.release(key, token):
-            log.warning(
-                "monitor %d: the lock expired before the check finished", monitor_id
-            )
+        _release(key, token, monitor_id)
+
+
+def _release(key: str, token: str, monitor_id: int) -> None:
+    """Whatever comes of it, the check is recorded: Redis failing here leaves the
+    lock to its expiry."""
+    try:
+        released = locks.release(key, token)
+    except redis.RedisError as exc:
+        log.warning(
+            "monitor %d: the lock was not released (%s); it expires within %d s",
+            monitor_id,
+            type(exc).__name__,
+            CHECK_LOCK_TTL_S,
+        )
+        return
+    if not released:
+        log.warning(
+            "monitor %d: the lock expired before the check finished", monitor_id
+        )
 
 
 # Celery 5.7 sends task_failure from the worker's main process when it kills a

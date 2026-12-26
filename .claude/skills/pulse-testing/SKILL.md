@@ -25,6 +25,8 @@ Tests live in `tests/<app>/`; shared fixtures in `tests/conftest.py`.
 - No real network: the autouse `dns` fixture answers every lookup (`dns["host"] = ["10.0.0.1"]`; `[]` does not
   resolve; other names get a public address); probes go through `fake_check` or `httpx.MockTransport`.
 - Caches are LocMem (autouse `local_cache`); real Redis only through `redis_db` (db 15, a file lock across workers).
+- Redis that refuses, hangs or comes back: `redis_valve` (both caches and `redis_client` on a real Redis behind a port;
+  `refuse()`, `hang()`, `drop()`, `open()`), with `guard_clock(s)` to let the breaker's 5 s pass (ADR 0067).
 - Mail is off (autouse `mail_off`, whatever `.env` says): a test that sends sets `PULSE_EMAIL_HOST` and
   `PULSE_EMAIL_FROM` (and `PULSE_PUBLIC_URL` when the mail holds a link; `mail_on` in `tests/orgs/conftest.py` sets all
   three), and reads `django.core.mail.outbox` (Django's in-memory backend replaces every mailer). An invite made with

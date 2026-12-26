@@ -207,7 +207,7 @@ operator's `make send-test-email` sends one from the `api` container.
 | `deliveries` | `--scale deliveries=N`: pacing and order are decided in Postgres | none |
 | `scheduler` | exactly one process is enough: the tick claims with `SKIP LOCKED`, so a second would only share the work | none |
 | `beat`     | exactly one, two would queue everything twice | schedule file in `/tmp`       |
-| `redis`    | single instance                              | queued tasks, locks, the cached page and rate limit counters; no named volume, all of it can be lost |
+| `redis`    | single instance                              | queued tasks, locks, the cached page and rate limit counters (volume `redisdata`); all of it can be lost ([ADR 0067](docs/adr/0067-without-redis.md)) |
 | `postgres` | single instance                              | the system of record (volume `pgdata`): `public`, the template schema, one schema per organization |
 | `backup`   | exactly one: two would dump twice             | the dumps (volume `backups`, mounted by nothing else), mode 0600; the off-site state (`.offsite`) and restic's cache there; the only service given `.env.backup` |
 
@@ -509,7 +509,7 @@ flowchart TB
         messages["<b>notifications/messages.py</b><br/>[Registry]<br/>a renderer per kind, registered by the<br/>app that produces it; the payload's own<br/>wording otherwise"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, the template's<br/>migration records, constraint names restored)"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
-        ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back;<br/>peek: read without counting"]
+        ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>or_in_process: in the process without Redis;<br/>fail_closed: 503 without Redis;<br/>give_back: take one back;<br/>peek: read without counting"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
         pipeline["<b>core/pipeline.py</b><br/>[Registry]<br/>SIGNALS: scheduler, checking, redis,<br/>delivering;<br/>checking from the worker's record in Redis,<br/>scheduler over every organization, each within<br/>PULSE_DEPENDENCY_TIMEOUT_S, kept 10 s<br/>per process, changes logged"]
         services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (the scheduled check),<br/>check_monitor_now (a diagnostic, not recorded),<br/>open_incident_by_hand, uptime, the breakdown"]
@@ -539,6 +539,7 @@ flowchart TB
         teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team (with its slow-response default),<br/>TeamTargetVersion,<br/>TeamMember (a membership id and a role),<br/>in each organization's schema"]
         keymodels["<b>apikeys/models.py</b><br/>[Django ORM]<br/>ApiKey: prefix, sha256, a team or none,<br/>a role, its creator's membership id;<br/>in each organization's schema"]
         clients["<b>monitors/clients.py</b><br/>[httpx, redis-py]<br/>redis_client"]
+        redisguard["<b>core/redis_guard.py</b><br/>[Circuit breaker]<br/>half a second to answer, then not asked<br/>for 5 s; one breaker per server and process,<br/>for both caches, the locks and the api's<br/>publishes; Fallback: its two log lines"]
         locks["<b>monitors/locks.py</b><br/>[Redis SET NX EX, Lua]<br/>acquire, release if still ours"]
         cache["<b>Django cache framework</b><br/>[Redis backend]"]
         db["<b>core/db.py</b><br/>PercentileDisc, violated_constraint,<br/>check_at_each_statement"]
@@ -712,6 +713,8 @@ flowchart TB
     statuspage --> models
     statuspage --> cache
     locks --> clients
+    clients --> redisguard
+    cache --> redisguard
     alerting --> models
     alerting -- "notify, notify_ending:<br/>the notification and its deliveries" --> destservices
     checks --> outbound
@@ -2831,6 +2834,7 @@ table after them lists every record.
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Accepted, built in steps: the README is a front page of at most 15 KB with a map of the docs by reader; every other section has one home by its reader (`docs/guide/`, `docs/API.md`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/BACKUPS.md`, `docs/HEALTH.md`, `docs/DEPLOY.md`, `docs/DEVELOPMENT.md`, `docs/RELEASES.md`), moved unchanged once its facts are right; the README keeps a _Moved sections_ table for good, for the names released code prints |
 | [0065](docs/adr/0065-reports-by-time.md) | Accepted, parts 1 and 2 and the recording of part 3 built. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones. Part 2: the time each check stands for (until the next one, at most its interval and a grace), in milliseconds per hour on `check_hours`, written by the roll-up; v0.2.0's hours measured again from their raw checks after a rollback, the others estimated from their counts and marked (`time_estimated`), 31 days a run. No figure reads either yet. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report still judges by the target set now |
+| [0067](docs/adr/0067-without-redis.md) | Accepted, built: without Redis, reads answer (the status page built from Postgres, a 5 s copy per process), what a guess gains from refuses with 503, the other limits are counted per process, checks and alerts wait; half a second for an answer, then a breaker skips Redis for 5 s |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2851,7 +2855,7 @@ request.
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the nearest rank of the checks themselves, which shorter windows give, and the window starts at the top of an hour | accepted: ADR 0024 |
 | The previous release does not know deleted organizations | while a release rolls, and after a rollback to a release before ADR 0061, its processes serve, check and alert for a deleted organization | accepted: README, _Releases_ |
 | A 401, 405, 429, refused CSRF token or 404 the slash would redirect, under a cached slug, reads its organization's row | one indexed read of `organizations` (by schema) on those failures (two for a wrong API key), to answer the unknown slug's 404 (a member's, a key's and a cached status request read nothing more) | accepted: ADR 0061, Part 2 |
-| Redis failing at a deletion's commit | the status page's marker is not set: a page cached before the deletion is served until it expires (`PULSE_STATUS_CACHE_SECONDS`); every other path answers 404 | accepted: ADR 0061, Part 2 |
+| Redis failing at a deletion's commit | the status page's marker is not set in Redis: a page cached before the deletion is served, once Redis is back, until it expires (`PULSE_STATUS_CACHE_SECONDS`); every other path answers 404 | accepted: ADR 0061, Part 2 |
 | Only an organization's owner restores it | an owner who can no longer log in leaves it unrestorable, and the purge removes it after `purge_after` | accepted, open product question: ADR 0061, Part 3 |
 | A restore leaves a delivery attempt in flight | a delivery whose lease still holds at the restore (deletion and restore within one attempt's time limit) finishes, and a retry it schedules may be sent after the restore | accepted: ADR 0061, Part 3 |
 | A restored organization's incidents count failures from before | failures checked before the deletion still count toward an incident after the restore; an incident open at the deletion stays open until checks resolve it | accepted: ADR 0061, Part 3 |
@@ -2879,7 +2883,10 @@ request.
 | A monitor's interval history starts at the migration that added it | what its interval was before is not known; no figure reads the history yet | accepted: ADR 0065 |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
-| One Redis for queue, locks, cache and rate limit counters | losing it stops checks, alerts and the status page, and the API answers 500 | separate instances in production |
+| One Redis for queue, locks, cache and rate limit counters | losing it stops checks and alerts, and sign-in answers 503; reads answer, with a status page up to 5 s old in each process and the other rate limits counted per process | accepted: [ADR 0067](docs/adr/0067-without-redis.md); separate instances in production |
+| A page cached before a Redis outage can come back | what would have dropped it was skipped, so once Redis is back it is served until it expires (`PULSE_STATUS_CACHE_SECONDS`) | accepted: [ADR 0067](docs/adr/0067-without-redis.md) |
+| A hiccup of Redis costs checks | a worker process that Redis did not answer once fails the checks it takes in the next 5 s; each monitor is checked again at its next interval | accepted: [ADR 0067](docs/adr/0067-without-redis.md) |
+| Only the api bounds its publishes | a check that opens an incident while Redis is down holds its worker about 4 s per message it cannot queue; the incident is recorded before | accepted: [ADR 0067](docs/adr/0067-without-redis.md) |
 | A stolen access token of a password login can end its owner's other sessions | for what is left of its 5 minutes it counts as a recent password; after that, or from a refresh, it can end only its own session | accepted: the window of every recent-password check (ADR 0030) |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep its ordinary logins waiting, the owner's too, for as long as they go on; open sessions keep working and can still confirm the password; an owner with none left asks the operator for a recovery proof | accepted: slow down, never lock; the operator's proof is the way in (ADR 0016) |
 | A wrong password on an existing account takes a little longer than on an unknown email | the `login_failed` INSERT, about 2 ms next to argon2's tens; signup's 409 already tells who has an account | accepted |

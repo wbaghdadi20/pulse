@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from pathlib import Path
+from typing import Any
 
 from celery.schedules import crontab
 
@@ -497,9 +498,9 @@ MAILERS = {
 # database 0, and emptying a cache must never be able to drop queued tasks.
 PULSE_REDIS_URL = env_str("PULSE_REDIS_URL", default="redis://redis:6379/1")
 
-CACHES = {
+CACHES: dict[str, dict[str, Any]] = {
     "default": {
-        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "BACKEND": "core.redis_guard.GuardedRedisCache",
         "LOCATION": PULSE_REDIS_URL,
         # Every key starts with the current schema: no tenant reads another's.
         "KEY_FUNCTION": "django_tenants.cache.make_key",
@@ -507,8 +508,22 @@ CACHES = {
     # Rate-limit counters, the same Redis without the schema in the key: a client's
     # limit is one, however many organizations it calls (core/ratelimit.py).
     "ratelimit": {
-        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "BACKEND": "core.redis_guard.GuardedRedisCache",
         "LOCATION": PULSE_REDIS_URL,
+    },
+    # Each process's own, used only while Redis fails (docs/adr/0067). Past
+    # MAX_ENTRIES the least recently used go: far more counters than one process
+    # answers requests in a minute.
+    "ratelimit-local": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "ratelimit-local",
+        "OPTIONS": {"MAX_ENTRIES": 50_000},
+    },
+    "status-local": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "status-local",
+        "KEY_FUNCTION": "django_tenants.cache.make_key",
+        "OPTIONS": {"MAX_ENTRIES": 100},
     },
 }
 # How long /status is served from the cache. 0 turns the cache off.

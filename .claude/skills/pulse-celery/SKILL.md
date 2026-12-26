@@ -2,7 +2,7 @@
 name: pulse-celery
 description: How Pulse writes background work - a task that runs in the schema it was queued from, ids not objects, queueing after commit, at-least-once effects made idempotent, retries with backoff, hard time limits and the grace period they need, beat entries run per organization, and Redis keys, locks and caches that carry the schema. Use when adding or changing a Celery task, a beat entry, a retry, a cache entry, a Redis lock or key ("add a task", "periodic job", "queue after commit", "retry", "Redis lock", "cache key"). Not for row locks, select_for_update or deadlocks (pulse-data), the schema model itself (pulse-tenancy) or test fixtures (pulse-testing).
 metadata:
-  sources: [config/celery.py, orgs/worker.py, monitors/tasks.py, monitors/locks.py, monitors/alerting.py, monitors/clients.py, compose.yaml, tests/test_project_files.py, tests/orgs/test_task_schemas.py, docs/adr/0005-scheduling.md, docs/adr/0058-readiness-and-pipeline-health.md, docs/adr/0006-alert-delivery.md, docs/adr/0008-one-check-per-interval.md, docs/adr/0021-early-ack-and-grace-period.md, apikeys/tasks.py, core/tasks.py, core/mail.py]
+  sources: [config/celery.py, orgs/worker.py, monitors/tasks.py, monitors/locks.py, monitors/alerting.py, monitors/clients.py, core/redis_guard.py, compose.yaml, tests/test_project_files.py, tests/orgs/test_task_schemas.py, docs/adr/0005-scheduling.md, docs/adr/0058-readiness-and-pipeline-health.md, docs/adr/0006-alert-delivery.md, docs/adr/0008-one-check-per-interval.md, docs/adr/0021-early-ack-and-grace-period.md, apikeys/tasks.py, core/tasks.py, core/mail.py]
   verified-at: 75bea3a1ea62c836a21de99508e08a4f98b18a85
 ---
 
@@ -111,6 +111,13 @@ without end (ADR 0045, D8). `SoftTimeLimitExceeded` is a reason to retry, as in 
 - Clients are one per process (`@cache` factories in `monitors/clients.py` and `core/outbound.py`), never one per task; tests monkeypatch the
   factory. Default tests use LocMem caches, so a key that forgets the schema is caught only by a `redis_db` test or
   review.
+
+- Redis can be down (ADR 0067). `clients.redis_client()` and both caches go through `core.redis_guard`: half a
+  second for an answer, then `RedisSkipped` (a `redis.ConnectionError`) for 5 s without asking. A new use says what it
+  does then: a limit on guessing refuses (`fixed_window` inside `fail_closed`: 503), another limit is counted in the
+  process (`or_in_process`), a lock has no substitute (the task fails), a cached value is built. A substitute logs
+  through `redis_guard.Fallback`. Test it with `redis_valve`. The api's publishes are bounded and never retried
+  (`config/wsgi.py`); a worker's are not.
 
 ## Known gaps
 

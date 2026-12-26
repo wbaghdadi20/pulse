@@ -205,7 +205,7 @@ def usable_key(value: str, address: str) -> tuple[ApiKey, Organization]:
         .first(),
     )
     if key is None:
-        ratelimit.fixed_window(failures, limit)
+        ratelimit.or_in_process(failures, limit)
         raise InvalidKey
     if key.use_is_due:
         ApiKey.objects.filter(pk=key.pk).filter(use_is_due).update(last_used_at=Now())

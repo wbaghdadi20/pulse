@@ -161,6 +161,12 @@ any other answer. Its `429` names the limit reached in `limit`:
 `api_key_requests_per_minute` or `organization_requests_per_minute`. After 10 well-formed keys that are no usable key
 in a minute from one address, every key from there waits for the next minute.
 
+When Pulse cannot count, because its Redis is down, what a guess could gain from is
+refused: `/login`, `/signup`, `/reauth`, second-factor codes and password resets answer
+`503` `{"detail": "Rate limits cannot be counted right now; try again shortly."}` with
+`Retry-After`. The other limits are counted by each of the server's processes alone, so
+up to the limit can pass once per process.
+
 ## Request ids
 
 Every answer carries `X-Request-ID`, the id Pulse writes on each log line of that

@@ -12,7 +12,7 @@ def one_key_minute(monkeypatch: pytest.MonkeyPatch, one_clock_minute) -> float:
     """The failed-key counter, and every other, in one rate-limit window."""
     monkeypatch.setattr(ratelimit, "peek", partial(ratelimit.peek, now=NOW))
     monkeypatch.setattr(
-        ratelimit, "fixed_window", partial(ratelimit.fixed_window, now=NOW)
+        ratelimit, "or_in_process", partial(ratelimit.or_in_process, now=NOW)
     )
     return NOW
 

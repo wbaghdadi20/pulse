@@ -16,6 +16,7 @@ from django.db.models import Q, QuerySet
 from django.db.models.functions import Now
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
+from redis.exceptions import RedisError
 
 from audit import recording as audit
 from audit.actions import Action as Audited
@@ -264,16 +265,21 @@ def _session_key(session_id: uuid.UUID) -> str:
 
 def _password_attempt(key: str) -> _Attempt:
     attempt = _Attempt(key, attempts_clock())
-    decision = ratelimit.fixed_window(
-        attempt.key, settings.PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE, attempt.at
-    )
+    with ratelimit.fail_closed():
+        decision = ratelimit.fixed_window(
+            attempt.key, settings.PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE, attempt.at
+        )
     if not decision.allowed:
         raise TooManyAttemptsError(decision.retry_after)
     return attempt
 
 
 def _not_a_failure(attempt: _Attempt) -> None:
-    ratelimit.give_back(attempt.key, attempt.at)
+    """Redis failing here costs the person one count of the minute, not the login."""
+    try:
+        ratelimit.give_back(attempt.key, attempt.at)
+    except RedisError:
+        log.warning("a right password's count not given back")
 
 
 def start_session(

@@ -710,6 +710,63 @@ normal.
 nothing reaches a real mailbox. No page: `make up` (`mailpit` is in the `demo`
 profile).
 
+## Redis is down
+
+`/ready` answers 503 with `"redis":"failed"`. It also happens when Redis hangs: the container
+runs and answers nothing. What people see meanwhile, and what keeps working: README,
+_While Redis is down_. In short: pages and reads answer, nobody new can sign in (503), and
+nothing is checked or alerted. Everyone signed in stays so.
+
+The commands are typed on the host, in the checkout the stack runs from. On a release host,
+write `deploy/release compose` for `docker compose`.
+
+1. Confirm it, and see which case it is:
+
+   ```bash
+   curl -s localhost:8100/ready
+   docker compose ps --all redis
+   timeout 5 docker compose exec redis redis-cli ping
+   ```
+
+   `Exited`: it stopped. `Up`, and the last command prints nothing for 5 s: it hangs, even if the
+   state says `healthy` (Docker needs over a minute to notice). `PONG`: Redis is well and Pulse
+   does not reach it; check the hosts in `CELERY_BROKER_URL` and `PULSE_REDIS_URL`.
+2. Look for the reason: `docker compose logs --tail 50 redis`. Killed for its memory:
+   _A container was killed for its memory_.
+3. Restart it. This also ends a hang. The queue is on the `redisdata` volume and comes back:
+
+   ```bash
+   docker compose restart redis
+   ```
+
+   Nothing else needs a restart: the api tries again every 5 s, and `worker`, `deliveries`,
+   `scheduler` and `beat` connect again by themselves, up to about 30 s later (measured after
+   4 minutes without Redis: 31 s until monitors were checked again). There is nothing to undo.
+4. Check that it is over:
+
+   | What | Expect |
+   | --- | --- |
+   | `curl -s localhost:8100/ready` | 200, at once |
+   | `curl -s localhost:8100/ready/pipeline` | `{"status":"ok"}`, within about 2 minutes |
+   | `make status ORG=<slug>` | no `unknown`, within about 2 minutes for monitors checked every minute |
+   | `docker compose exec redis redis-cli -n 0 llen celery` | near 0, or falling |
+   | `docker compose exec redis redis-cli -n 0 llen deliveries` | the same |
+
+Alerts recorded during the outage are sent by the sweep, within about 3 minutes of its end
+(_An alert did not reach a destination_ for one that is not). Missed checks are not made up:
+their hours show as `no_data`. Mail that waited in the queue and was lost with it (a reset link, an
+invite) is asked for again.
+
+How long it lasted, from the api's log:
+
+```bash
+docker compose logs --no-log-prefix api | jq -R -c 'fromjson? | select(.message | test("^(redis_(un)?available|with(out)?_redis)")) | [.time, .message]'
+```
+
+`redis_unavailable` and `redis_available` are one process's first failure and its first success
+after; `without_redis` and `with_redis_again` say which fallback served and how many times. Each
+process writes its own, and only when a request needs Redis.
+
 ## `/ready/pipeline` answers 503
 
 It says only that Pulse is not doing its work. Which part, and why, is in the API's
@@ -732,7 +789,7 @@ nothing about `worker`. Check `worker` too, or expect `checking` to fail once
 
 | Failed | First look | What it usually is |
 | --- | --- | --- |
-| `/ready` too (503) | its `checks` | Postgres or Redis is down: fix that first. A signal that could not reach Postgres says `could not be computed (OperationalError)` |
+| `/ready` too (503) | its `checks` | Postgres or Redis is down: fix that first (_Redis is down_). A signal that could not reach Postgres says `could not be computed (OperationalError)` |
 | `redis` | the reason names the broker's Redis (`CELERY_BROKER_URL`) or the cache's (`PULSE_REDIS_URL`); `docker compose ps redis` | Redis stopped, or out of memory. `checking` fails with it (`could not be computed (ConnectionError)`: it reads Redis), and nothing is queued meanwhile, so `scheduler` may follow |
 | `scheduler` | `docker compose ps scheduler beat`, then `docker compose logs --no-log-prefix scheduler \| jq -R -c 'fromjson? \| select(.message \| startswith("queued")) \| [.time, .message]'`: a line every 10 s per organization | no line: `scheduler` or `beat` stopped (a healthy `beat` only means its loop runs). Lines, but the reason names one organization: that organization's tick fails, its error is in `scheduler`'s log |
 | `checking` | `docker compose ps worker`, then `docker compose exec redis redis-cli -n 0 llen celery` | a growing number: checks are queued and not run, `worker` is stopped or stuck (with `worker` stopped 40 s on a development stack: 100). Near 0 while the reason says no check ended: `worker` takes messages but its processes hang; `docker compose restart worker` |
