@@ -1855,6 +1855,8 @@ def migrating(organization_id: int) -> Iterator[None]:
     )
     holder = (
         "FROM pg_locks WHERE locktype = 'advisory' AND granted"
+        # pg_locks lists every database's: another test's may hold the same number.
+        " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
         f" AND classid = {backup.ORGANIZATION_LOCK} AND objid = {organization_id}"
     )
     try:
