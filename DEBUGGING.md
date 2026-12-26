@@ -847,7 +847,7 @@ it sent itself to `PULSE_WEBHOOK_URL`.
 | `failed`, `email_rejected` | the relay refused the recipient for good; the attempt's `error` holds its code and words | the address, or the relay's rules for it |
 | `pending`, attempts with `error` `relay_unavailable`, `relay_refused`, `recipient_refused`, `recipient_unanswered`, `mail_off` or `unreadable_reply` | the relay did not answer, refused Pulse before the recipient (its login or sender), said "not now" to the recipient or did not answer once it had it, mail is off, or its reply had no code; retried within the window | _Mail is not arriving_, above; the `recipient_` ones are about the address or the relay's rules for it |
 | `failed`, `receiver_auth_refused` | 401 or 403 until the window ended | the receiver's secret: the destination's signing secret, given once when it was made |
-| `failed`, `blocked_address` | the URL's host resolves to a private address now | the receiver's DNS, or `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` |
+| `failed`, `blocked_address` | the URL's host resolves to a private address now | the receiver's DNS, or `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`; for a host listed there, an address no list opens ([ADR 0071](docs/adr/0071-addresses-no-allow-list-opens.md)) |
 | `failed`, `cannot_decrypt` | no configured key opens the destination's secrets (after a restore under another key) | _A secret does not open_, below |
 | `failed`, `retry_window_ended` | every attempt failed for `PULSE_DELIVERY_RETRY_MINUTES` | the attempts' `error` and `status_code` |
 | `expired`, `not_sent_in_time` | it waited past `PULSE_DELIVERY_MAX_AGE_HOURS` | send it again by hand if it is still worth telling (below) |

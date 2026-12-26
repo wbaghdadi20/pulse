@@ -274,9 +274,10 @@ rows are listed or found.
 - An admin can make Pulse mail any address, within the mail limits (SECURITY.md).
 - Creating or changing a destination waits for DNS without a timeout of its own,
   as a monitor's URL does (ADR 0015).
-- `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` trusts a name whatever it resolves
-  to, and nothing stops an operator listing `api` there (the README warns), until
-  private hosts are granted per organization.
+- `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` trusts a name on any private address
+  but those of [ADR 0071](0071-addresses-no-allow-list-opens.md), and nothing stops an
+  operator listing `api` there (the README warns), until private hosts are granted
+  per organization.
 - A deleted destination past `purge_after` is deleted by the purge when no
   delivery names it; otherwise it is emptied (no secret, key id or
   configuration; `purged_at` set, `ck_destination_credentials` allowing it) and

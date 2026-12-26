@@ -15,7 +15,7 @@ from django.urls import reverse
 from hypothesis import given
 from hypothesis import strategies as st
 
-from core import outbound, ssrf
+from core import outbound, own_services, ssrf
 from monitors import services
 from monitors.checks import probe
 from monitors.models import Check, Monitor
@@ -265,6 +265,120 @@ def test_with_an_empty_allow_list_no_private_host_is_allowed(settings, dns):
         safe_address("http://flaky:8000/health")
 
 
+# --- what no allow list opens ---------------------------------------------------------
+
+# In a private range, and the cloud's own: metadata, DNS, time.
+PLATFORM = [
+    "100.100.2.136",
+    "100.100.2.138",
+    "fd00:ec2::254",
+    "fd00:ec2::253",
+    "fd00:ec2::123",
+    "fd20:ce::254",
+    "fd00:c1::a9fe:a9fe",
+    "fd00:42::42",
+]
+OPENABLE = [
+    "10.0.0.5",
+    DOCKER,
+    "172.31.255.255",
+    "192.168.1.1",
+    "100.64.0.1",
+    "fd00::1",
+    "::ffff:10.0.0.5",
+]
+NEVER = [address for address in FORBIDDEN if address not in OPENABLE] + PLATFORM
+NEVER += [
+    "2002:a00:5::1",  # 10.0.0.5 in 6to4
+    "64:ff9b::a00:5",  # and in NAT64
+    "64:ff9b:1::a00:5",
+    "::10.0.0.5",
+    "198.18.0.1",
+]
+
+
+@pytest.fixture
+def listed(settings) -> str:
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["listed"]
+    settings.PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS = ["listed"]
+    return "http://listed:8000/"
+
+
+@pytest.mark.parametrize("address", OPENABLE)
+def test_a_listed_name_opens_a_private_address(dns, listed, address):
+    dns["listed"] = [address]
+
+    assert safe_address(listed) == address
+
+
+@pytest.mark.parametrize("address", NEVER)
+def test_a_listed_name_opens_nothing_else(dns, listed, address):
+    dns["listed"] = [address]
+
+    with pytest.raises(ssrf.BlockedAddress):
+        safe_address(listed)
+
+
+@pytest.mark.parametrize("beside", [DOCKER, "93.184.216.34"], ids=["private", "public"])
+@pytest.mark.parametrize("never", ["127.0.0.1", METADATA, "fd00:ec2::254"])
+def test_every_address_of_a_listed_name_is_judged(dns, listed, beside, never):
+    for addresses in ([beside, never], [never, beside]):
+        dns["listed"] = addresses
+
+        with pytest.raises(ssrf.BlockedAddress):
+            safe_address(listed)
+
+
+def test_a_listed_name_with_a_private_and_a_public_address_is_allowed(dns, listed):
+    dns["listed"] = ["1.1.1.1", DOCKER]
+
+    assert safe_address(listed) == "1.1.1.1"
+
+
+@pytest.mark.parametrize(
+    "host", ["127.0.0.1", "127.1", "0x7f.0.0.1", "2130706433", "localhost", "[::1]"]
+)
+def test_loopback_listed_in_any_spelling_stays_refused(
+    dns: FakeDNS, settings, monkeypatch, host
+):
+    monkeypatch.setattr(ssrf, "resolve", dns.real)
+    monkeypatch.setattr(own_services, "hosts", frozenset)
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = [host, host.strip("[]")]
+
+    with pytest.raises(ssrf.BlockedAddress):
+        safe_address(f"http://{host}/")
+
+
+@given(
+    st.ip_addresses()
+    | st.sampled_from(ssrf.GRANTABLE).flatmap(
+        lambda network: st.ip_addresses(network=network)
+    )
+    | st.sampled_from(ssrf.PLATFORM).flatmap(
+        lambda network: st.ip_addresses(network=network)
+    )
+)
+def test_whatever_is_listed_an_address_called_is_public_or_private_and_no_platforms(ip):
+    def look_up(host: str, port: int) -> list[str]:
+        return [str(ip)] if host == "listed" else ["192.0.2.1"]
+
+    judged = getattr(ip, "ipv4_mapped", None) or ip
+    expected = not ssrf.is_forbidden(ip) or (
+        any(judged in network for network in ssrf.GRANTABLE)
+        and not any(judged in network for network in ssrf.PLATFORM)
+    )
+    try:
+        ssrf.safe_address(
+            "http://listed/",
+            allowed_private_hosts=frozenset({"listed"}),
+            look_up=look_up,
+        )
+    except ssrf.BlockedAddress:
+        assert not expected
+    else:
+        assert expected
+
+
 # --- when a monitor is created or edited -------------------------------------------
 
 pytest_db = pytest.mark.django_db
@@ -303,6 +417,19 @@ def test_a_monitor_for_an_internal_address_is_rejected(api, dns, url, resolves_t
 @pytest.mark.parametrize("url", ["http://flaky:8000/health", "http://shop:8000/ht/"])
 def test_a_monitor_for_an_allow_listed_target_is_created(api, allow_flaky, url):
     assert create(api, url).status_code == 201
+
+
+@pytest_db
+@pytest.mark.parametrize("address", ["127.0.0.1", METADATA, "fd00:ec2::254"])
+def test_a_monitor_for_a_listed_name_on_an_address_nothing_opens_is_rejected(
+    api, dns, listed, address
+):
+    dns["listed"] = [address]
+
+    response = create(api, listed)
+
+    assert response.status_code == 400
+    assert address not in response.content.decode()
 
 
 @pytest_db
@@ -387,6 +514,19 @@ def test_a_host_that_now_resolves_to_an_internal_address_is_not_called(dns):
     assert target.requests == []
 
 
+def test_a_listed_name_that_moved_to_loopback_since_it_was_saved_is_not_called(
+    dns, listed
+):
+    monitor, target = monitor_for(listed), Target()
+    dns["listed"] = [DOCKER]
+    assert probe(monitor, target.client).status_code == 200
+
+    dns["listed"] = ["127.0.0.1"]
+
+    assert probe(monitor, target.client).transport_error == "blocked"
+    assert len(target.requests) == 1
+
+
 def test_the_request_goes_to_the_address_that_was_judged(dns):
     dns["example.com"] = ["93.184.216.34"]
     target = Target()
@@ -437,6 +577,14 @@ def test_a_redirect_to_an_internal_address_is_not_followed():
 
     assert (result.status_code, result.transport_error) == (302, None)
     assert len(target.requests) == 1
+
+
+def test_a_redirect_from_a_listed_name_is_not_followed_either(dns, listed):
+    dns["listed"] = [DOCKER]
+    target = Target(httpx.Response(302, headers={"Location": "http://127.0.0.1/"}))
+
+    assert probe(monitor_for(listed), target.client).status_code == 302
+    assert [request.url.host for request in target.requests] == [DOCKER]
 
 
 def test_the_shared_probe_client_never_follows_redirects_or_uses_a_proxy():
