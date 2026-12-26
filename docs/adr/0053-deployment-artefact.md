@@ -5,7 +5,8 @@
   `release.yml` publishes the release page and its digests; a release host runs only the images whose digests the
   release published, which replaces D4; the weekly scan moves to `image-scan.yml` and reports through issues; each
   image's name comes from its release's record, so no file names the repository's account. Amended 2026-12-25: a
-  version's tag never moves. Amended 2026-12-26: slow clients wait in the proxy (all below).
+  version's tag never moves. Amended 2026-12-26: slow clients wait in the proxy; Postgres gets 256 MB of shared
+  memory (all below).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -696,3 +697,79 @@ When to revisit:
 - `large_answer_refused` in the logs: a customer has reached the table above. Give that answer pages.
 - An endpoint takes files or lists of objects: its own limits, by path.
 - Pulse moves to an asynchronous server: it can then wait for slow clients itself.
+
+## Amended 2026-12-26: Postgres's shared memory
+
+Postgres keeps two things in `/dev/shm`, and Docker gives a container 64 MB of it whatever the host has:
+
+- the statistics of every table, index and sequence somebody used, in every database, for as long as the relation
+  exists. A schema per organization makes them grow with each organization;
+- the memory parallel queries share, and that of a `VACUUM` typed by hand on a table with two indexes or more
+  (autovacuum's is not there), until each ends.
+
+A load test with 19 databases of 101 organizations crashed the server: a segmentation fault, every connection
+dropped, about a minute of recovery.
+
+### Measured
+
+2026-12-26, `compose.yaml`'s image and settings (Postgres 16.16), 100 organizations made by `create_organization`'s
+code, then copies of that database with every relation read once:
+
+- One organization has 135 relations: 22 tables, 77 indexes, 20 sequences, and 8 TOAST tables with their indexes.
+- A relation takes about 300 bytes, so an organization about 40 KB.
+- Postgres takes the memory in segments: two of 1 MB, two of 2 MB, two of 4 MB and so on. It asks for the next one
+  when the last is full:
+
+| Segments together | Relations they hold | Organizations | The next segment |
+| --- | --- | --- | --- |
+| 62 MB | 219,000 (measured) | 1,600 | 32 MB: **does not fit in 64 MB** |
+| 94 MB | 343,000 (measured) | 2,500 | 32 MB |
+| 126 MB | 440,000 | 3,200 | 64 MB |
+| 190 MB | 660,000 | 4,900 | 64 MB |
+| 254 MB | 890,000 | 6,500 | 128 MB: does not fit in 256 MB |
+
+The last three rows are computed at 300 bytes. Organizations are for one database; `make restore` keeps the old one
+beside the new until `make restore-done`, and `make restore-check` holds a second while it runs, so halve them
+there: 64 MB ends at about 800 organizations, near the 750 at which beat's tick reaches its budget (ADR 0026).
+
+- When the segment does not fit, a statement fails with `could not resize shared memory segment`, and one of the next
+  ones crashes the server. Recovery empties the statistics, and they grow again.
+- A server stopped with more statistics than its `/dev/shm` holds does not start again (64 MB, 128 MB of statistics).
+- Dropping a database leaves its segments to Postgres, not to the host.
+
+What else asks for the memory, at its peak:
+
+| Statement | Shared memory |
+| --- | --- |
+| a parallel scan | 0.4 MB |
+| a parallel hash join (`work_mem` 4 MB, two workers) | 21 MB; four at once 70 MB |
+| `VACUUM` by hand, a table of 570 MB | 64 MB (`maintenance_work_mem`): with Docker's 64 MB it failed, with 27% of them used |
+
+### Options
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **`shm_size: 256m`** (chosen) | the statistics of 1,500 organizations (what a dump's locks allow, ADR 0029) and of a restored copy, 126 MB, with a `VACUUM` by hand and two or three hash joins at the same time | up to 256 MB of the host's memory, only as it fills: 1 MB on a new installation. Postgres's container is recreated once |
+| `shm_size: 128m` | the same statistics | nothing left for the rest |
+| `shm_size: 1g` | room far past the other limits | on a 4 GB host with 2 GB of limits and Postgres at 1.2 GB, a runaway query could take what the system needs |
+| `dynamic_shared_memory_type=sysv` | no 64 MB limit | no limit at all, and `df` no longer shows it |
+| `dynamic_shared_memory_type=mmap` | no limit but the disk | Postgres's documentation discourages it: the pages are written to disk again and again |
+| `min_dynamic_shared_memory` | room for parallel queries | reserved at start, still a fixed number, and in memory `df` does not show |
+| `track_counts=off` | no statistics | autovacuum stops working |
+
+Not an `.env` setting: nobody needs to change it before the limits above it (the tick, a dump's locks) move.
+
+`backup` runs Postgres's client programs only, so its 64 MB hold nothing; every restore runs inside `postgres`.
+
+Postgres's maintainers fixed a crash of this kind on 2026-11-24, for version 15 and later
+([commit message](https://www.postgresql.org/message-id/E1xVhC2-000000005yg-463f@gemulon.postgresql.org)); 16.16
+still crashes. With the fix a full `/dev/shm` would still refuse statements, so the size is needed either way.
+
+### When to revisit
+
+- `df` shows more than half of it used (DEBUGGING.md, _Postgres's shared memory fills up_): the next segments are the
+  last that fit.
+- The tenant schema gains tables or indexes: each relation adds 300 bytes per organization.
+- `work_mem`, `maintenance_work_mem` or `max_parallel_workers_per_gather` is raised: each raises what one statement
+  takes here.
+- Postgres gets a memory limit: `/dev/shm` counts towards it.
