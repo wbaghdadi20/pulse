@@ -804,7 +804,7 @@ it sent itself to `PULSE_WEBHOOK_URL`.
 | `failed`, `slack_rejected` | Slack answered 400, 403, 404 or 410: the webhook was removed, revoked or its channel archived; `last_error` holds Slack's word (`no_service`) | make a new incoming webhook in Slack and give the destination its URL |
 | `failed`, `email_rejected` | the relay refused the recipient for good; the attempt's `error` holds its code and words | the address, or the relay's rules for it |
 | `pending`, attempts with `error` `relay_unavailable`, `relay_refused`, `recipient_refused`, `recipient_unanswered`, `mail_off` or `unreadable_reply` | the relay did not answer, refused Pulse before the recipient (its login or sender), said "not now" to the recipient or did not answer once it had it, mail is off, or its reply had no code; retried within the window | _Mail is not arriving_, above; the `recipient_` ones are about the address or the relay's rules for it |
-| `failed`, `receiver_auth_refused` | 401 or 403 until the window ended | the receiver's secret: the destination's signing secret, given once when it was made |
+| `failed`, `receiver_auth_refused` | 401 or 403 until the window ended | the receiver's secret: the destination's signing secret, given once when it was made or last rotated (`destination.rotated` in the audit log says when). Fix the receiver, or rotate again (README, _Alert destinations_), then send the delivery again |
 | `failed`, `blocked_address` | the URL's host resolves to a private address now | the receiver's DNS, or `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` |
 | `failed`, `cannot_decrypt` | no configured key opens the destination's secrets (after a restore under another key) | _A secret does not open_, below |
 | `failed`, `retry_window_ended` | every attempt failed for `PULSE_DELIVERY_RETRY_MINUTES` | the attempts' `error` and `status_code` |
@@ -838,6 +838,13 @@ again for it), `delivery_lease_taken_over`, `delivery_late_result_ignored`.
 queued) and `notification_created` are in the log of the container that made the
 notification. No line holds a URL, a secret or a body.
 
+About a webhook's secret (ADR 0068), each with `destination_id`:
+`destination_rotated` in the api's log (with `mode`), and in this container's
+`signed_with_destroyed_secret` (an attempt or test was in flight while a rotation
+destroyed its secret), `previous_secret_unreadable` (no key opens the replaced secret;
+the request went with the new one's signature only) and `secret_overlap_ended` (with
+`destination_ids`, whose replaced secret the sweep erased).
+
 **Is the sweep running?** From the host:
 
 ```bash
@@ -863,7 +870,7 @@ make check-secrets
 
 It runs `manage.py check_secrets` in a new `api` container with `.env`'s keys and
 prints `<organization's public id>: ok <n>, failing <n>` for each organization, a
-`failing notifications.Destination <id>` line for each secret that does not open,
+`failing notifications.Destination <id> (<column>)` line for each secret that does not open,
 and `total: ok <n>, failing <n>`. Reads only.
 
 | What it shows | What happened | What to do |
@@ -871,14 +878,15 @@ and `total: ok <n>, failing <n>`. Reads only.
 | `failing` above 0 everywhere, after a restore | the dump was sealed with another key | put that key in `.env` as `PULSE_SECRETS_KEY`, or as `PULSE_SECRETS_KEY_PREVIOUS` with the new one current, `make up`, then `make reencrypt-secrets OPERATOR=<your name>` (docs/RESTORE.md, _Before you start_) |
 | `failing` above 0 after a key change, every line one of the rows kept with the keys at a restore's B8 exit | expected: no key opens those rows, and the key change's step 4 blanked `PULSE_SECRETS_KEY_PREVIOUS` by B3's test (docs/RESTORE.md, B8, _When `remaining` never reaches 0_) | nothing; don't set the replaced key again, it opens none of them (after a leak it would reopen what it seals). They stay counted until the purge reaches destinations (ADR 0059, part 2) |
 | `failing` above 0 after a key change, on a row not kept at a B8 exit | `PULSE_SECRETS_KEY_PREVIOUS` was blanked before `make reencrypt-secrets` reported `remaining under another key: 0` | set the old key as `PULSE_SECRETS_KEY_PREVIOUS` again, `make up`, `make reencrypt-secrets OPERATOR=<your name>` |
+| `failing` on a `(previous_secret_ciphertext)` only | a webhook secret replaced in the last 24 hours, sealed with a key `.env` does not hold | nothing: requests are signed with the current one, and the sweep erases it at its end |
 | `failing` on a few rows, and no copy of their key exists | those secrets are lost | enter those destinations again; a webhook's receiver gets its new secret |
 | `public: failing accounts.MfaFactor <id>` after `make restore-tenant` | an account the restore brought back came with its second factor, sealed with the key of the dump's time (docs/adr/0029-backups.md, amended 2026-12-15) | docs/RESTORE.md, B8: that key (the plan's key id names it; with two ids, each in turn) as `PULSE_SECRETS_KEY_PREVIOUS`, `make up`, then `make reencrypt-secrets OPERATOR=<your name>`; with no copy of it, the person's recovery codes still log in, and once acksession has checked it is them, `make mfa-reset EMAIL=<their email> OPERATOR=<your name>` |
 | api, worker, deliveries, scheduler and beat stop at start with `pulse.E026` or `pulse.E027` | a key in `.env` is not a Fernet key exactly as base64 writes it (cut short, quoted, or with a space, a dot or a line break in it or around it) | the 44 characters as generated, unquoted, nothing else on the line |
 | api, worker, deliveries, scheduler and beat stop at start with `pulse.E033` | `.env.example`'s development key (or another published placeholder) with `DJANGO_DEBUG` off | generate a key of your own (docs/CONFIGURATION.md, _The secrets key_) |
 
 `make reencrypt-secrets` names each row no key opens in an ERROR line of its output
-(`no configured key opens notifications.Destination <id> in organization <public
-id>`) and fails; the other rows are moved all the same. After a restore of one
+(`no configured key opens notifications.Destination <id> (<column>) in organization
+<public id>`) and fails; the other rows are moved all the same. After a restore of one
 organization (docs/RESTORE.md, B8), each line names a row the restore brought back
 under a key `.env` does not hold: `accounts.MfaFactor <id> in organization public`
 is a restored account's second factor, and `notifications.Destination <id> in

@@ -551,6 +551,11 @@ def record(
     is still this attempt's. None when it was taken over meanwhile: nothing changes."""
     with transaction.atomic():
         destination = destination_for_update(claimed.destination.pk)
+        log_if_signed_with_destroyed(
+            claimed.destination,
+            destination,
+            _about(claimed.delivery) | {"attempt": claimed.number},
+        )
         delivery = (
             Delivery.objects.select_for_update(no_key=True)
             .filter(
@@ -574,6 +579,19 @@ def record(
         delivery.last_error = outcome.error
         _next_state(delivery, destination, outcome, now)
         return DeliveryStatus(delivery.status)
+
+
+def log_if_signed_with_destroyed(
+    used: Destination, current: Destination, about: dict[str, Any]
+) -> None:
+    """An attempt or a ping in flight while a rotation destroyed its secret: it may
+    have reached the receiver after the rotation (docs/adr/0068)."""
+    if destination_secrets.signed_with_destroyed(used, current):
+        log.warning(
+            "signed_with_destroyed_secret: destination %s",
+            current.pk,
+            extra=about | {"destination_id": current.pk},
+        )
 
 
 def destination_for_update(pk: int) -> Destination:

@@ -342,7 +342,10 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    (`GET /t/<slug>/api-keys/`) and revoke again any they had revoked
    (`DELETE /t/<slug>/api-keys/<id>/`, as in B7). The `api_key_revoked` lines that
    would name them went with `api`'s container at A1, unless the host keeps its
-   logs elsewhere. Passwords come back as the dump had them: one changed since by a
+   logs elsewhere. Webhook secrets come back too: Pulse signs with the one the dump
+   had, a leaked one included, and a receiver that has the newer one refuses. Tell each
+   organization's owner to replace again any they had replaced
+   (`POST /t/<slug>/destinations/<id>/rotate/`, as in B7). Passwords come back as the dump had them: one changed since by a
    password reset, often because it was stolen, works again. Tell everyone who reset
    a password since the dump to reset it again (`POST /password-reset`). Second
    factors and recovery codes come back as the dump had them as well: a factor
@@ -490,7 +493,8 @@ dump.
    Undo: B4's undo.
 7. **B6. `make status ORG=<slug>`.** Its status page answers with its monitors.
    Undo: nothing changed.
-8. **B7. Revoke again the API keys revoked since the dump.** The schema came back
+8. **B7. Revoke again the API keys revoked since the dump, and replace again the
+   webhook secrets replaced since.** The schema came back
    with its keys as the dump had them: a key revoked since works again. Each
    revocation wrote one `api_key_revoked` line in `api`'s log, with the key's id in
    `api_key_id`. List those of this organization since the dump, with the dump's
@@ -529,11 +533,38 @@ dump.
    next request. `GET /t/acme/api-keys/?revoked=true` shows its `revoked_at`.
    Undo: none, and none needed: the key had been revoked before the restore; a
    key revoked by mistake is replaced with a new one.
+
+   Webhook secrets came back in the same way: Pulse signs with the one the dump had,
+   a leaked one included, and a receiver that has the newer one refuses. List the
+   replacements since the dump, with the same time and public id as above. On the
+   production host:
+
+   ```bash
+   deploy/release compose logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select(.action == "destination_rotated" and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, destination_id, mode}'
+   ```
+
+   On the development stack:
+
+   ```bash
+   docker compose logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select(.action == "destination_rotated" and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, destination_id, mode}'
+   ```
+
+   A destination made after the dump is not in the restored schema: skip it. For each
+   other one, with its `destination_id` in place of `3`:
+
+   ```bash
+   curl -i -X POST http://localhost:8100/t/acme/destinations/3/rotate/ -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"mode": "immediate"}'
+   ```
+
+   It answers `200` with the new `secret`, shown this once: whoever runs the receiver
+   installs it, and what the receiver refuses until then is retried. A 403 with
+   `reauth_required` means the login is more than 5 minutes old: log in again for a new
+   `TOKEN`. Undo: none, and none needed: the receiver no longer held the dump's secret.
 9. **B8. `make check-secrets`.** Only when B3's plan printed a `second factors`
    line. Opens every secret Pulse keeps with `.env`'s keys, the restored second
    factors among them, and changes nothing. `total: ok <n>, failing 0`: every
    restored factor opens, and B is done. A line `public: failing
-   accounts.MfaFactor <id>` names a restored factor no key of this installation
+   accounts.MfaFactor <id> (secret_ciphertext)` names a restored factor no key of this installation
    opens: a code from its owner's app answers 503 "The second factor cannot be
    checked right now." every time, and their recovery codes still log them in (they
    are kept as hashes, not sealed). Undo: nothing changed.

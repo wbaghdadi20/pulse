@@ -1262,7 +1262,7 @@ organization goes to each of them (_Alerts_); an organization with none is not
 alerted.
 
 - **A recent password** is needed to make, restore or delete one, to give one a
-  new `url` or `to`, and to switch an inactive one back on: your password typed in the last 5 minutes, or `403`
+  new `url` or `to` or a webhook a new secret, and to switch an inactive one back on: your password typed in the last 5 minutes, or `403`
   `reauth_required`; then `POST /reauth` and send it again. A new or restored
   destination receives every alert, as a new URL does.
 - **A webhook.** `POST /t/<slug>/destinations/` with
@@ -1292,6 +1292,21 @@ alerted.
   `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2}`,
   since their endings would go to the new address. Setting `status` to
   `inactive` skips what it was still to be sent; `active` again sends none of it.
+- **Replacing a webhook's secret.** `POST /t/<slug>/destinations/<id>/rotate/`
+  answers `200` with the new `secret`, this once, and `previous_valid_until`
+  ([ADR 0068](docs/adr/0068-secret-rotation.md)):
+  - `{"mode": "planned"}`: for 24 hours every request is signed with both secrets.
+    Install the new one in the receiver before `previous_valid_until`; no alert is
+    refused.
+  - `{"mode": "immediate"}`, after a leak: Pulse stops signing with the old secret
+    at once (`previous_valid_until` is `null`). Remove it from the receiver too, or
+    whoever holds it can still forge alerts. What the receiver refuses until it has
+    the new one is retried for `PULSE_DELIVERY_RETRY_MINUTES`, then `failed`; send it
+    again by hand (_The delivery log_).
+
+  Rotating again destroys a previous secret that still signs. A Slack or webhook
+  URL that leaked is replaced with a new `url`; revoke a Slack one in Slack too. To
+  send nothing until the receiver is fixed, set `status` to `inactive`.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
   `?confirm=true` while it has open incidents (the same `409`); what it was still
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
@@ -1337,7 +1352,8 @@ holds back another.
 - **What a webhook receives.** A `POST` of the JSON body, with `Content-Type:
   application/json`, `webhook-id: <the delivery's id>`, `X-Pulse-Timestamp: <unix
   seconds>`, the attempt's time, and `X-Pulse-Signature: v1=<hex>`, the HMAC-SHA256
-  of `<timestamp>.<raw body>` with the destination's secret. Every attempt is
+  of `<timestamp>.<raw body>` with the destination's secret; for 24 hours after a
+  planned rotation, a second `,v1=<hex>` with the old one. Every attempt is
   signed again with its own time. How to check it: _Receiving alerts_.
 - **What Slack receives.** `{"text": "<the line>"}` at the destination's URL,
   with `&`, `<` and `>` escaped, so a monitor named `<!channel>` notifies nobody,
@@ -1998,6 +2014,7 @@ Monitor, team, invite, member, ownership, API key, destination and delivery path
 | `PATCH /destinations/<id>/`, `?confirm=true` too | yes          | it sets fields; the same values again write nothing, and `?confirm=true` only lets a new address through while incidents are open |
 | `DELETE /destinations/<id>/`, `?confirm=true` too | yes         | after the first call it is deleted; a second answers 404 and changes nothing: `purge_after` keeps the first deletion's time |
 | `POST /destinations/<id>/restore/`            | yes            | after the first call it is live; a second answers 404 and changes nothing |
+| `POST /destinations/<id>/rotate/`             | no             | each call makes another secret and answers it once. After a lost answer, rotate again; the old secret then stops signing at once, in either mode, since only the last one replaced is kept |
 | `POST /destinations/<id>/ping/`               | no             | each call sends a new test, with a new `delivery_id`; at most one a clock minute and ten a clock hour |
 | `POST /deliveries/<id>/retry/`                | no             | the first call starts a new cycle of attempts; a second answers 409 while that cycle runs (`in_progress`) or once it was sent (`already_sent`), but starts another after it failed again. The same `webhook-id` lets a receiver drop a repeat |
 | `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |
@@ -2347,6 +2364,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | One role per person per team, `lead` or `member` | `uq_team_member` (unique on `(team_id, membership_id)`), `ck_team_member_role` (check) | 409 for the first; 500, a bug, for the second: the API checks the role first |
 | A monitor's team is one of its organization's, and a team with monitors is not deleted | the foreign key `monitors_team_id_ae0fe8c0_fk_teams_id`, checked at the statement (`SET CONSTRAINTS ... IMMEDIATE`) when a monitor is created or moved and when a team is deleted; Django's `PROTECT` for any other `Team.delete()` | 400 on `team_id`; 409 on deleting the team |
 | Destination names are unique among an organization's live destinations | `uq_destination_org_name` (partial unique index) | 409 |
+| A webhook's previous secret, its key id and its end are all set or none is | `ck_destination_previous_secret` | none: Pulse writes the three together |
 | One pending owner invitation per organization | `uq_invite_one_pending_owner` (partial unique index) | `make create-organization` and `make resend-owner-invite` refuse, naming the slug |
 | One alert per incident and kind (opened, resolved, closed), one notification per event, one delivery per notification and destination | `uq_alert_incident_kind`, `uq_notification_dedup_key`, `uq_delivery_notification_destination` (unique) | none: a second worker's insert finds the first one's row and sends nothing more |
 | An API key's prefix and hash are unique | `uq_api_key_prefix`, `uq_api_key_hash` (unique) | none: a new key that collides is tried with another, 3 attempts in all |
@@ -2520,8 +2538,8 @@ For whoever writes a webhook's receiver. Check each request before you act on it
 2. Compute the HMAC-SHA256, with the destination's secret, of the timestamp as it
    came, a dot, and the raw bytes of the body, before any parsing.
 3. Compare it, in constant time, with each `v1=` value of the signature header: a
-   comma-separated list, one value today. Accept if any matches, and ignore values
-   that do not start with `v1=`.
+   comma-separated list, two values while a secret is being replaced. Accept if any
+   matches, and ignore values that do not start with `v1=`.
 4. Refuse a timestamp more than 5 minutes from your clock, in either direction.
    Keep the clock synchronized (NTP). A genuine request can be 65 s old when it
    leaves Pulse, so never use less than that plus your clock's error
@@ -2590,12 +2608,11 @@ timestamp with 401: Pulse retries it, signed again, for
 `PULSE_DELIVERY_RETRY_MINUTES`. Which answers stop the retries: _Sending to a
 destination_, _Answers_.
 
-**Changing the secret.** A webhook keeps its secret for as long as it exists. To
-replace it, make a second destination with the same URL, accept both secrets in the
-receiver, then delete the first once it has no open incident (its endings would not
-come). An event sent while both exist comes from each, with the same `event_id` and
-two `delivery_id`s. After a leak, stop accepting the old secret at once: what is
-still sent with it is refused and retried in vain.
+**Changing the secret.** An owner or admin of the organization makes the new one
+(_Alert destinations_, _Replacing a webhook's secret_). In a planned change each
+request has a signature for both secrets for 24 hours: replace yours at any time in
+that day. After a leak, stop accepting the old secret at once and install the new one:
+what you refuse with 401 meanwhile is retried.
 
 ### Maintenance windows
 

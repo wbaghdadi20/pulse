@@ -435,7 +435,8 @@ destination's secret (`notifications/signing.py`).
   read again at the signature. The whole attempt ends within its hard limit, 2T + 5 s, so
   the time is at most that old when the request leaves: 15 s with the default
   `PULSE_DELIVERY_TIMEOUT_S` (5), 65 s with the longest (30).
-- **The header is a list**: a second `v1=` value can follow when secrets rotate.
+- **The header is a list**: a second `v1=` value follows during a planned rotation
+  ([ADR 0068](0068-secret-rotation.md)).
 
 **Why 300 s and 7 days.** Both are advice to receivers; Pulse enforces neither.
 
@@ -489,7 +490,7 @@ there, and only there, the catcher also takes a body-only signature
 
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
   next release.
-- Two signatures while a secret rotates; routes; the fallback; purging deliveries.
+- Routes; the fallback; purging deliveries.
   Ping, the delivery log and manual retry are ADR 0063's.
 
 ## Consequences
