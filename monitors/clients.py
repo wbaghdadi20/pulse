@@ -9,6 +9,8 @@ from functools import cache
 import redis
 from django.conf import settings
 
+from core import redis_guard
+
 
 @cache
 def redis_client() -> redis.Redis:
@@ -21,9 +23,6 @@ def bounded_redis_client() -> redis.Redis:
     """For the record /ready/pipeline reads (monitors.progress), written by the tick
     and the worker's main process too: given up on, like a PING, after
     PULSE_DEPENDENCY_TIMEOUT_S, so a Redis that hangs never holds any of them."""
-    timeout = settings.PULSE_DEPENDENCY_TIMEOUT_S
-    return redis.Redis.from_url(
-        settings.PULSE_REDIS_URL,
-        socket_connect_timeout=timeout,
-        socket_timeout=timeout,
+    return redis_guard.client(
+        settings.PULSE_REDIS_URL, settings.PULSE_DEPENDENCY_TIMEOUT_S
     )
