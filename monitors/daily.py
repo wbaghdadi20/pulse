@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from core.db import delete_at_once
 
-from . import retention, target_history, uptime
+from . import estimates, retention, target_history, uptime
 from .latency import BUCKET_SQL
 from .models import (
     CheckDay,
@@ -268,7 +268,8 @@ def roll_up_days(now: datetime | None = None) -> int:
     """Store the complete days not stored yet, oldest first and DAYS_PER_RUN at
     most; days nobody was monitored in are skipped. Returns the rows written. Run
     in rollup.hourly(), after retention.roll_up(): every hour of a day is summed up
-    once it has settled."""
+    once it has settled. A day waits, with those after it, while the time of one of
+    its hours waits for its estimate: a stored day never changes."""
     now = now or timezone.now()
     last = retention.start_of_hour(now - retention.SETTLE).date() - DAY
     newest = rolled_until()
@@ -276,6 +277,8 @@ def roll_up_days(now: datetime | None = None) -> int:
     if first is None:
         return 0
     last = min(last, first + (DAYS_PER_RUN - 1) * DAY)
+    if waiting := estimates.first_missing():
+        last = min(last, waiting.astimezone(UTC).date() - DAY)
     if first > last:
         return 0
     sql, params = statement(first, last, now)

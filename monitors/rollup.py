@@ -1,11 +1,12 @@
 """The hourly job of each organization: hours, then the days they complete, summed
-up; then what is kept long enough deleted (docs/adr/0024, docs/adr/0055)."""
+up; then what is kept long enough deleted (docs/adr/0024, docs/adr/0055,
+docs/adr/0065)."""
 
 from django.db import OperationalError, connection, transaction
 
 from core.db import lock_not_granted, time_out_lock_waits
 
-from . import daily, retention
+from . import daily, estimates, retention
 
 
 def hourly() -> tuple[int, int, int, int, int] | None:
@@ -17,8 +18,10 @@ def hourly() -> tuple[int, int, int, int, int] | None:
             time_out_lock_waits(
                 connection, retention.ROLL_UP_LOCK_TIMEOUT_MS, transaction_only=True
             )
+            hours = retention.roll_up()
+            estimates.fill()
             return (
-                retention.roll_up(),
+                hours,
                 daily.roll_up_days(),
                 retention.prune(),
                 retention.forget(),

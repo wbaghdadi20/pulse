@@ -6,6 +6,7 @@ import random
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 import pytest
 from django.db import connection
@@ -14,7 +15,7 @@ from hypothesis import given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
-from monitors import retention, timeline
+from monitors import estimates, retention, timeline
 from monitors.models import (
     MAX_INTERVAL_S,
     Check,
@@ -574,6 +575,46 @@ def stored(monitor: Monitor) -> dict[datetime, tuple[int, int, int, int]]:
     return {hour: tuple(time) for hour, *time in rows if any(time)}  # type: ignore[misc]
 
 
+MANY_CHANGES = """
+INSERT INTO monitor_interval_periods (monitor_id, interval_s, since, until)
+SELECT %s, 60 + n %% 2, since, lead(since) OVER (ORDER BY n)
+FROM (
+    SELECT n, %s::timestamptz + n * %s::interval AS since
+    FROM generate_series(0, 19999) AS n
+) AS changes
+"""
+
+
+def rows_read(node: dict[str, Any]) -> int:
+    """By every step of a plan, the rows it threw away included."""
+    here = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+    here += node.get("Rows Removed by Join Filter", 0)
+    return int(here * node["Actual Loops"]) + sum(map(rows_read, node.get("Plans", [])))
+
+
+@pytest.mark.parametrize(
+    ("first", "every_", "at_most"),
+    [("2026-10-01", "2 minutes", 20_000), ("2026-11-09T12:00", "4 seconds", 600_000)],
+    ids=["old ones are not read", "each is read a few times, not once per check"],
+)
+def test_very_many_interval_changes_cost_little(first, every_, at_most):
+    """A client can make hundreds of thousands. Comparing each with each of the 360
+    checks would read 7 million rows here."""
+    monitor = alive(10)
+    every(monitor, 10, TENTH + "10:00", TENTH + "11:00")
+    MonitorIntervalPeriod.objects.all().delete()
+    with connection.cursor() as cursor:
+        cursor.execute(MANY_CHANGES, [monitor.pk, at(first), every_])
+        cursor.execute("ANALYZE monitor_interval_periods")
+        cursor.execute(
+            "EXPLAIN (ANALYZE, FORMAT JSON) " + retention.ROLL_UP,
+            {"start": at(TENTH + "10:00"), "until": at(TENTH + "11:00")},
+        )
+        (([plan],),) = cursor.fetchall()
+
+    assert rows_read(plan["Plan"]) < at_most
+
+
 @hypothesis_settings(deadline=None, max_examples=60)
 @given(seed=st.integers(0, 2**32), kept_days=st.sampled_from([1, 7]))
 def test_any_history_gives_the_same_hours_however_it_is_rolled_up(seed, kept_days):
@@ -591,6 +632,40 @@ def test_any_history_gives_the_same_hours_however_it_is_rolled_up(seed, kept_day
                 retention.roll_up(run_at)
                 retention.prune(run_at)
             assert stored(monitor) == want
+
+            # An hour of v0.2.0's in the same organization: estimating it must add
+            # nothing to what was measured.
+            CheckHour.objects.create(
+                monitor=create_monitor(name="another"),
+                hour=START,
+                checks=1,
+                failures=0,
+                latency_buckets={},
+            )
+            estimates.fill()
+            assert stored(monitor) == want
+
+
+@hypothesis_settings(deadline=None, max_examples=60)
+@given(seed=st.integers(0, 2**32))
+def test_any_history_gives_the_same_hours_after_a_rollback_to_v0_2_0(seed):
+    """v0.2.0 sums up a random stretch in the middle, without the time, and writes no
+    row for an hour without a check."""
+    r = random.Random(seed)
+    now, periods, checks = a_history(r)
+    monitor = with_history(periods, checks)
+    back, again = sorted(r.randint(0, now // HOUR_MS) for _ in range(2))
+
+    retention.roll_up(moment(back * HOUR_MS) + retention.SETTLE)
+    retention.roll_up(moment(again * HOUR_MS) + retention.SETTLE)
+    its_own = CheckHour.objects.filter(hour__gte=moment(back * HOUR_MS))
+    its_own.filter(checks=0, invalid_checks=0).delete()
+    its_own.update(judged_ms=None, down_ms=None, degraded_ms=None, maintenance_ms=None)
+    retention.roll_up(moment(now) + retention.SETTLE)
+    estimates.fill()
+
+    assert stored(monitor) == expected(now, periods, checks)
+    assert not CheckHour.objects.filter(time_estimated=True).exists()
 
 
 def with_history(periods: list[Period], checks: list[Seen]) -> Monitor:
