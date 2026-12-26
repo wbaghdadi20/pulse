@@ -75,7 +75,7 @@ def judged_request(
         timeout=timeout,
         headers=sent,
         content=content,
-        extensions={"sni_hostname": target.host},
+        extensions={"sni_hostname": ssrf.host_of(target)},
     ) as response:
         yield response
 

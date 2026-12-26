@@ -147,3 +147,22 @@ An IPv4-mapped address (`::ffff:168.63.129.16`) is now judged as its IPv4 addres
 Still allowed, because nothing internal answers there: `192.88.99.0/24` (the retired 6to4 relays) and `2001:20::/28`
 (ORCHIDv2 identifiers, not routed). When to revisit: another cloud documents a platform address outside the private
 ranges; or the egress proxy of option 3 is built, whose own rules then carry the list.
+
+## Amended 2026-12-25: an international name has one spelling
+
+_Decision_ says the lookup and certificate verification behave as if the name had been used. For some names they did
+not. httpx encodes a host by IDNA 2008 and gives it back decoded; Python's lookup and TLS then encoded it again by
+IDNA 2003, which writes `ß` as `ss`, a final `ς` as `σ`, and drops joiners. A check of `straße.example`, or an alert
+to it, went to `strasse.example`, whose certificate was accepted.
+
+The guard now takes the host as httpx sends it (`ssrf.host_of`, from `raw_host`) for the lookup, the allow list and
+TLS; the `Host` header already was that. It is ASCII, which Python's codec leaves as it is. Names in the two allow
+lists are encoded the same way, so either spelling works in the environment.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Refuse names the two rules write differently | no change in what is sent | real domains cannot be monitored |
+| **Use the encoded name everywhere** (chosen) | the domain the customer named | a monitor of such a name can change its result at the upgrade |
+
+A name that does not decode is still refused as an unreadable URL, though nothing needs it decoded any more. That
+includes emoji domains, which IDNA 2008 does not allow. When to revisit: a customer asks to monitor one.
