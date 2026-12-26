@@ -42,7 +42,7 @@ Task source: <ticket or design doc>   Output paths: <where the implementer write
 | 9. Failure scenarios | What happens when Postgres, Redis, the broker, the target or a lock wait fails |
 | 10. Concurrency | The races possible, which mechanism wins each, and the race test that proves it |
 | 11. Edge cases | Empty, maximum, null, deleted meanwhile, another organization's id, a member in no team, an ended membership: each with its answer |
-| 12. Acceptance criteria | Numbered, testable statements, each mapped to a test or a check; "`ci` and `compat` green" and "`docs/openapi.yaml` regenerated" where they apply |
+| 12. Acceptance criteria | Numbered, testable statements, each mapped to a test or a check; "the required checks green" and "`docs/openapi.yaml` regenerated" where they apply |
 | 13. Required test scenarios | The tests to write, by file, as sentences |
 | 14. Non-goals | What this change does not do, and where it goes instead (a follow-up ticket, never only chat) |
 | 15. Escalation conditions | When the implementer stops and asks: the code contradicts the contract; a needed change touches a High area not listed; a test needs weakening; a migration cannot be undone |

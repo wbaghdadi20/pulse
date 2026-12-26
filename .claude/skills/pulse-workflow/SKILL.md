@@ -42,9 +42,9 @@ is reclassified.
    severity, none of them a security vulnerability or an architectural concern, does not stop the change: the
    implementer fixes them, `review-delta` reports its answer and the files that changed, whoever coordinates the task
    reads the changed lines and records that reading as a `code-delta` review file at the head SHA (written with
-   `new-review`, saying it is the coordinator's reading), and the change merges once `ci` and `compat` are green at
-   its head. That reading takes the place of the `code-delta` review only. A `security-delta` review is still due
-   when `review-delta` answers `DELTA+SECURITY`, and for the fix of any finding that came from a security review,
-   whatever paths it touches; the change merges only once it passes. Any security vulnerability, whatever its
-   severity, any finding of medium severity or higher, and any architectural concern still stop the change and are
-   escalated.
+   `new-review`, saying it is the coordinator's reading), and the change merges once the required checks (AGENTS.md,
+   "Git and pull requests") are green at its head. That reading takes the place of the `code-delta` review only. A
+   `security-delta` review is still due when `review-delta` answers `DELTA+SECURITY`, and for the fix of any finding
+   that came from a security review, whatever paths it touches; the change merges only once it passes. Any security
+   vulnerability, whatever its severity, any finding of medium severity or higher, and any architectural concern
+   still stop the change and are escalated.
