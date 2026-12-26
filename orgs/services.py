@@ -228,7 +228,7 @@ def restore_organization(
             .first()
         )
         caller = None if org is None else _restorer(org, user, factor)
-        if org is None or caller is None:
+        if org is None or caller is None or not members.hold_active_account(user.pk):
             raise OrganizationGone
         assert org.deleted_at is not None  # restorable() leaves out the others
         actor = policy.Actor.of(caller, factor)
@@ -296,7 +296,10 @@ def restore_by_operator(
                 found = lookup.find(public_id=public_id)
                 if found is not None:
                     found = members.lock_organization_if_any(found.pk)
-                org, _ = _restorable_by_operator(public_id, found, deleted_at)
+                org, owner = _restorable_by_operator(public_id, found, deleted_at)
+                assert owner.user_id is not None  # active() leaves out the others
+                if not members.hold_active_account(owner.user_id):
+                    raise _no_owner(org)
                 deletion = _deletion_of(org)
                 skipped = _bring_back(org, audit.SYSTEM, restored_by="operator")
                 operator_log.record(
@@ -380,11 +383,16 @@ def _restorable_by_operator(
         )
     owner = members.members_of(org).filter(role=Membership.Role.OWNER).first()
     if owner is None:
-        raise RestoreRefused(
-            RestoreRefusal.NO_OWNER,
-            f"{org} has no owner with an account: restored, nobody could run it.",
-        )
+        raise _no_owner(org)
     return org, owner
+
+
+def _no_owner(org: Organization) -> RestoreRefused:
+    return RestoreRefused(
+        RestoreRefusal.NO_OWNER,
+        f"{org} has no owner with an account that can log in: restored, nobody could "
+        "run it.",
+    )
 
 
 def _utc(at: datetime) -> str:

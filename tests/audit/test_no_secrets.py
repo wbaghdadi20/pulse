@@ -19,7 +19,7 @@ from django.utils import timezone
 from psycopg import sql
 from rest_framework.test import APIClient
 
-from accounts import recovery
+from accounts import deactivation, recovery
 from accounts import services as accounts
 from accounts.models import MfaFactor, User
 from audit.actions import Action
@@ -29,7 +29,7 @@ from notifications import purge as destination_purge
 from notifications import services as notifications
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from notifications.secrets import generate, seal_credentials
-from orgs import invite_mail, onboarding
+from orgs import departures, invite_mail, onboarding
 from orgs import purge as organization_purge
 from orgs import services as orgs
 from orgs.models import Membership, Organization
@@ -329,6 +329,23 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
             "/ownership/", {"membership_id": member("dan@example.com")}, format="json"
         )
     )
+
+    # One person removed, one leaving, one's account closed by the operator.
+    new_owner = Membership.objects.get(pk=member("dan@example.com"))
+    departures.remove_member(
+        new_owner,
+        member("frank@example.com"),
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
+    )
+    departures.leave(
+        Membership.objects.get(pk=member(SIGNUP["email"])),
+        recent_password=False,
+        factor=SecondFactor.PROVEN,
+    )
+    jill = User.objects.create_user("jill@example.com")
+    membership_of(jill, new_owner.organization, role=Membership.Role.MEMBER)
+    deactivation.deactivate("jill@example.com", **OPS)
 
     # An organization the operator creates, its owner invitation resent and used
     # (through the services: the auth rate limit is spent), then deleted and

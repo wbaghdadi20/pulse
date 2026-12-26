@@ -142,6 +142,21 @@ class MemberNotFound(NotFoundError):
         self.pk = pk
 
 
+class RemoveOneself(InvalidInputError):
+    def __init__(self) -> None:
+        super().__init__(
+            "Leave with POST /t/<slug>/leave.",
+            field="non_field_errors",
+        )
+
+
+class OwnerMustTransfer(ConflictError):
+    """The owner does not leave the others without one (docs/adr/0035)."""
+
+    def __init__(self) -> None:
+        super().__init__("Transfer ownership first.")
+
+
 class OwnerRoleFixed(InvalidInputError):
     def __init__(self) -> None:
         super().__init__(

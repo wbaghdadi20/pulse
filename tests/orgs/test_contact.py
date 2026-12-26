@@ -201,8 +201,7 @@ def test_a_deleted_account_stays_the_contact_and_its_monitors_are_checked(
     monitor, user
 ):
     """No API call deletes an account: this is what a delete from the shell does
-    today. Removing a member, which clears them as contact, comes with "Remove,
-    leave, rejoin, deactivate"."""
+    today. The end of a membership clears it (tests/orgs/test_departures.py)."""
     membership = Membership.objects.get(user=user)
 
     user.delete()

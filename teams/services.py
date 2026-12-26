@@ -113,7 +113,7 @@ def given_team(pk: int, field: str) -> Team:
 
 def team_member(team: Team, membership_pk: int, *, active: bool = False) -> TeamMember:
     """Someone's place in the team, as its roster shows it; with `active`, only
-    while their account exists."""
+    while they are an active member."""
     entry = _place(team, membership_pk, active).first()
     if entry is None:
         raise TeamMemberNotFound(team.pk, membership_pk)
@@ -377,7 +377,9 @@ def _locked_place(team: Team, membership_pk: int, active: bool = False) -> TeamM
 
 def _place(team: Team, membership_pk: int, active: bool) -> QuerySet[TeamMember]:
     places = _people().filter(team=team, membership_id=membership_pk)
-    return places.filter(membership__user__isnull=False) if active else places
+    if active:
+        places = places.filter(membership__in=Membership.objects.active())
+    return places
 
 
 def _named(team: Team) -> str:
