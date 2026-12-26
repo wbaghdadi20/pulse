@@ -22,6 +22,7 @@ from .validators import validate_http_url
 
 MAX_TIMEOUT_S = 30
 MAX_INTERVAL_S = 86_400  # a day
+HOUR_MS = 3_600_000
 # A slow-response threshold is below the longest timeout: a slower answer is a timeout.
 MAX_DEGRADED_LATENCY_MS = MAX_TIMEOUT_S * 1000 - 1
 # A target of 100 would leave no error budget (docs/adr/0060).
@@ -345,6 +346,15 @@ class CheckHour(models.Model):
     error_counts = models.JSONField(default=dict, db_default={})
     # Invalid checks: in none of the columns above, which count judged checks only.
     invalid_checks = models.PositiveIntegerField(default=0, db_default=0)
+    # The parts of the hour its checks stand for, in milliseconds (docs/adr/0065): a
+    # check stands for time in the hours after it too, whose rows can have checks = 0.
+    # All four null: summed up by v0.2.0, neither measured nor estimated yet.
+    judged_ms = models.IntegerField(null=True)
+    down_ms = models.IntegerField(null=True)  # among judged_ms
+    degraded_ms = models.IntegerField(null=True)  # among judged_ms
+    maintenance_ms = models.IntegerField(null=True)
+    # Shared out by the counts, not measured: no verdict may rest on it.
+    time_estimated = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         db_table = "check_hours"
@@ -352,6 +362,26 @@ class CheckHour(models.Model):
             # Rolling the same hour up twice replaces the row instead of adding one.
             models.UniqueConstraint(
                 fields=["monitor", "hour"], name="uq_check_hour_monitor_hour"
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    judged_ms__isnull=True,
+                    down_ms__isnull=True,
+                    degraded_ms__isnull=True,
+                    maintenance_ms__isnull=True,
+                )
+                | Q(
+                    judged_ms__isnull=False,
+                    down_ms__isnull=False,
+                    degraded_ms__isnull=False,
+                    maintenance_ms__isnull=False,
+                    down_ms__gte=0,
+                    degraded_ms__gte=0,
+                    maintenance_ms__gte=0,
+                    judged_ms__gte=F("down_ms") + F("degraded_ms"),
+                    judged_ms__lte=HOUR_MS - F("maintenance_ms"),
+                ),
+                name="ck_check_hour_time",
             ),
         ]
         indexes = [

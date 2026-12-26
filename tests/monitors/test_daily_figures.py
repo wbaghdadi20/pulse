@@ -11,7 +11,13 @@ from django.db.models import Q
 from django.utils import timezone
 
 from monitors import daily, retention, uptime
-from monitors.models import Check, CheckHour, Monitor, MonitorTeamPeriod
+from monitors.models import (
+    Check,
+    CheckHour,
+    Monitor,
+    MonitorIntervalPeriod,
+    MonitorTeamPeriod,
+)
 from tests.conftest import create_monitor, create_team
 
 pytestmark = pytest.mark.django_db
@@ -28,9 +34,10 @@ def at(hour: int, minute: int = 0, day: int = 0) -> datetime:
 
 
 def alive_from(monitor: Monitor, moment: datetime) -> Monitor:
-    """Created at `moment`, its first team period starting then."""
+    """Created at `moment`, its first team and interval periods starting then."""
     Monitor.all_objects.filter(pk=monitor.pk).update(created_at=moment)
     MonitorTeamPeriod.objects.filter(monitor_id=monitor.pk).update(since=moment)
+    MonitorIntervalPeriod.objects.filter(monitor_id=monitor.pk).update(since=moment)
     return Monitor.all_objects.get(pk=monitor.pk)
 
 
@@ -48,6 +55,24 @@ def moved(monitor: Monitor, team_id: int | None, moment: datetime) -> None:
     )[:2][::-1]
     MonitorTeamPeriod.objects.filter(pk=closed.pk).update(until=moment)
     MonitorTeamPeriod.objects.filter(pk=opened.pk).update(since=moment)
+
+
+def restored_at(monitor: Monitor, moment: datetime) -> None:
+    """The trigger opens the period on the real clock, dated here."""
+    Monitor.all_objects.filter(pk=monitor.pk).update(deleted_at=None, purge_after=None)
+    MonitorIntervalPeriod.objects.filter(
+        monitor_id=monitor.pk, until__isnull=True
+    ).update(since=moment)
+
+
+def interval_changed_at(monitor: Monitor, seconds: int, moment: datetime) -> None:
+    """Changed at `moment`: the trigger writes the periods, dated here."""
+    Monitor.all_objects.filter(pk=monitor.pk).update(interval_s=seconds)
+    closed, opened = MonitorIntervalPeriod.objects.filter(
+        monitor_id=monitor.pk
+    ).order_by("-since", "-pk")[:2][::-1]
+    MonitorIntervalPeriod.objects.filter(pk=closed.pk).update(until=moment)
+    MonitorIntervalPeriod.objects.filter(pk=opened.pk).update(since=moment)
 
 
 def checks_every_minute(
@@ -172,7 +197,7 @@ def test_the_same_day_read_from_its_hours_gives_the_same_figures(busy_day):
     retention.roll_up(NOW)
     Check.objects.all().delete()
 
-    assert CheckHour.objects.filter(monitor=busy_day).count() == 18
+    assert CheckHour.objects.filter(monitor=busy_day, checks__gt=0).count() == 18
     assert rows() == before
 
 

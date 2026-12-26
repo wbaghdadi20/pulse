@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 
 from monitors import tasks, uptime
 from monitors.models import Check, Monitor
-from tests.conftest import create_monitor
+from tests.conftest import another_checked_lately, create_monitor
 
 pytestmark = pytest.mark.django_db
 
@@ -53,8 +53,9 @@ def test_a_deploy_in_its_window_does_not_lower_uptime_and_its_share_shows(api, m
 
 def test_the_same_from_hourly_sums_once_the_checks_are_gone(api, monitor):
     a_day_with_a_deploy(monitor, ending=timedelta(days=10))
+    another_checked_lately()
     tasks.roll_up_checks()
-    assert not Check.objects.exists()
+    assert not monitor.checks.exists()
 
     body = uptime_of(api, monitor, days=30)
 

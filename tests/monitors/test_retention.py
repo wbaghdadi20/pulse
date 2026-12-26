@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 from monitors import latency, retention, status_page, tasks, uptime
 from monitors.models import Check, CheckHour, Incident, Monitor
 from monitors.serializers import UPTIME_WINDOWS_DAYS
-from tests.conftest import create_monitor, mark_deleted
+from tests.conftest import another_checked_lately, create_monitor, mark_deleted
 
 pytestmark = pytest.mark.django_db
 
@@ -330,11 +330,12 @@ def test_the_keep_ends_at_the_top_of_an_hour(monitor):
     week_ago = NOW - timedelta(days=7)
     add_check(monitor, week_ago - timedelta(minutes=31))  # 11:59
     kept = add_check(monitor, week_ago - timedelta(minutes=30))  # 12:00
+    another_checked_lately(NOW)
     retention.roll_up(NOW)
 
     assert retention.prune(NOW) == 1
 
-    assert list(Check.objects.values_list("pk", flat=True)) == [kept.pk]
+    assert list(monitor.checks.values_list("pk", flat=True)) == [kept.pk]
 
 
 def test_nothing_is_deleted_before_anything_is_summed_up(monitor):
@@ -346,14 +347,59 @@ def test_nothing_is_deleted_before_anything_is_summed_up(monitor):
 
 def test_a_check_whose_hour_is_not_summed_up_yet_is_never_deleted(monitor):
     """The roll-up stopped ten days ago. Checks since then are past their keep,
-    but they are the only record of their hours."""
+    but they are the only record of their hours, and those of the day before it
+    stopped may stand for part of the first of them."""
     add_check(monitor, NOW - timedelta(days=12))
+    day_before = add_check(monitor, NOW - timedelta(days=10, hours=5))
     retention.roll_up(NOW - timedelta(days=10))
     unsummed = add_check(monitor, NOW - timedelta(days=9))
 
     assert retention.prune(NOW) == 1
 
-    assert list(Check.objects.values_list("pk", flat=True)) == [unsummed.pk]
+    assert set(Check.objects.values_list("pk", flat=True)) == {
+        day_before.pk,
+        unsummed.pk,
+    }
+
+
+def test_the_check_a_daily_monitor_still_stands_on_is_kept(settings):
+    """With one day of raw checks, the check of yesterday 10:00:05 stands until
+    10:00:15 today: the hour from 10:00 needs it when it is summed up."""
+    settings.PULSE_RAW_CHECK_DAYS = 1
+    monitor = create_monitor(interval_s=86_400)
+    ten = ELEVEN - timedelta(hours=1)
+    longest = timedelta(seconds=86_410)
+    needed = add_check(monitor, ten - longest)
+    add_check(monitor, ten - longest - timedelta(microseconds=1))
+    another_checked_lately(ten + timedelta(minutes=10))
+    retention.roll_up(ten + timedelta(minutes=10))
+
+    assert retention.rolled_up_until() == ten
+    assert retention.prune(ten + timedelta(minutes=10)) == 1
+
+    assert list(monitor.checks.values_list("pk", flat=True)) == [needed.pk]
+
+
+def test_a_prune_keeps_the_last_days_checks_and_an_open_incidents(settings):
+    """The next hour needs those of the 86,410 s before it, the incident its newest
+    two, however old; a check of a second before both is needed by neither."""
+    settings.PULSE_RAW_CHECK_DAYS = 1
+    ten = ELEVEN - timedelta(hours=1)
+    daily, down = create_monitor(interval_s=86_400), create_monitor(name="down")
+    last_day = add_check(daily, ten - timedelta(seconds=86_410))
+    add_check(daily, ten - timedelta(seconds=86_411))
+    old = [
+        add_check(down, ten - timedelta(days=3, minutes=n), outcome="down")
+        for n in range(3)
+    ]
+    Incident.objects.create(monitor=down, recovery_passes=2)
+    another_checked_lately(ten + timedelta(minutes=10))
+    retention.roll_up(ten + timedelta(minutes=10))
+
+    assert retention.prune(ten + timedelta(minutes=10)) == 2
+
+    kept = Check.objects.filter(monitor__in=[daily, down])
+    assert set(kept) == {last_day, old[0], old[1]}
 
 
 def test_the_keep_is_a_setting(monitor, settings):
@@ -368,6 +414,7 @@ def test_the_keep_is_a_setting(monitor, settings):
 def test_deleting_old_checks_reads_none_of_them(monitor):
     for minute in range(3):
         add_check(monitor, NOW - timedelta(days=8, minutes=minute))
+    another_checked_lately(NOW)
     retention.roll_up(NOW)
 
     with CaptureQueriesContext(connection) as queries:
@@ -396,6 +443,7 @@ def test_the_newest_checks_an_open_incident_needs_are_kept_until_it_ends(monitor
         add_check(monitor, OLD + timedelta(minutes=minute))
     add_check(monitor, OLD + timedelta(minutes=6), outcome="invalid")
     incident = Incident.objects.create(monitor=monitor, recovery_passes=3)
+    another_checked_lately(NOW)
     retention.roll_up(NOW)
 
     assert retention.prune(NOW) == 4
@@ -413,6 +461,7 @@ def test_an_open_incident_of_the_previous_release_keeps_the_newest_m_checks(
     for minute in range(5):
         add_check(monitor, OLD + timedelta(minutes=minute))
     Incident.objects.create(monitor=monitor)
+    another_checked_lately(NOW)
     retention.roll_up(NOW)
 
     assert retention.prune(NOW) == 3
@@ -424,10 +473,12 @@ def test_an_open_incident_keeps_no_other_monitors_checks(monitor, globex):
         add_check(monitor, OLD + timedelta(minutes=minute))
         add_check(other, OLD + timedelta(minutes=minute))
     Incident.objects.create(monitor=monitor, recovery_passes=2)
+    another_checked_lately(NOW)
     retention.roll_up(NOW)
     with globex:
         theirs = create_monitor(contact=None, name="theirs")
         add_check(theirs, OLD)
+        another_checked_lately(NOW)
         retention.roll_up(NOW)
         assert retention.prune(NOW) == 1
 
@@ -757,22 +808,24 @@ def test_the_task_leaves_a_deleted_organization_as_it_is(acme, globex):
     for org in (acme, globex):
         with org:
             add_check(create_monitor(None), long_ago)
+            another_checked_lately()
     mark_deleted(acme)
 
     tasks.roll_up_checks()
 
     with acme:
-        assert Check.objects.count() == 1
+        assert Check.objects.filter(checked_at=long_ago).exists()
     with globex:
-        assert not Check.objects.exists()
+        assert not Check.objects.filter(checked_at=long_ago).exists()
 
 
 def test_uptime_over_30_days_outlives_the_raw_checks(api, monitor):
     now = timezone.now()
     add_check(monitor, now - timedelta(days=20), outcome="down", latency_ms=400)
     add_check(monitor, now - timedelta(days=10), latency_ms=200)
+    another_checked_lately()
     tasks.roll_up_checks()
-    assert not Check.objects.exists()
+    assert not monitor.checks.exists()
 
     body = api.get(reverse("monitor-uptime", args=[monitor.pk]), {"days": 30}).json()
 
@@ -793,8 +846,9 @@ def test_the_status_page_outlives_the_raw_checks(anon):
     monitor = create_monitor(is_public=True)
     add_check(monitor, timezone.now() - timedelta(days=60), outcome="down")
     add_check(monitor, timezone.now() - timedelta(days=30))
+    another_checked_lately()
     tasks.roll_up_checks()
-    assert not Check.objects.exists()
+    assert not monitor.checks.exists()
 
     (entry,) = anon.get("/status").json()["monitors"]
 
