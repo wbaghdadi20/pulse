@@ -205,6 +205,20 @@ def test_an_admin_is_refused_an_admins_invite_for_the_role_before_any_code(
     assert (response.status_code, response.json()) == (403, ROLE_NOT_ALLOWED)
 
 
+@pytest.mark.parametrize("factor", ["enrolled", "none"])
+def test_an_admin_is_refused_removing_an_admin_for_the_role_before_any_code(
+    acme, factor
+):
+    dan = membership_of(
+        User.objects.create_user("dan@example.com"), role=Membership.Role.ADMIN
+    )
+    _, client = person_with(Membership.Role.ADMIN, factor)
+
+    response = client.delete(f"/members/{dan.pk}/")
+
+    assert (response.status_code, response.json()) == (403, ROLE_NOT_ALLOWED)
+
+
 @pytest.mark.parametrize(
     ("factor", "refusal"), [("enrolled", NOT_PROVEN), ("none", NOT_ENROLLED)]
 )
