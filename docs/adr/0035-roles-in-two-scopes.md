@@ -754,6 +754,11 @@ A view names its use of the action (`ActionsByMethod.uses`); a service that lear
 from the body or a lookup calls `policy.require_recent_password`. An API key never
 does an action of this list, since it has no password.
 
+For an action in the list, naming a use it does not list raises `ValueError`, whether
+or not the password is recent: a check that names the wrong use fails the first time
+it runs, instead of letting everyone past. An action not in the list still passes, as
+a member's invite goes through the same call as an admin's.
+
 | Option | Gives | Costs |
 | --- | --- | --- |
 | **Each action with the uses that need it** (chosen) | the conditions are in the policy too; the role table does not change | a second name, `Use`, that call sites pass |
@@ -762,7 +767,8 @@ does an action of this list, since it has no password.
 
 `tests/orgs/test_policy.py` fails for an action that is neither listed nor marked as
 needing none, and for a route that changes something under a listed action without
-asking. A service that forgets to ask is found by its own tests and by review only.
+asking. A service that does not ask at all is found by its own tests and by review
+only.
 
 When to revisit: a use needs the password for one role and not for another, or an
 installation asks for a different list.

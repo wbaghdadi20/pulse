@@ -170,9 +170,10 @@ class Use(StrEnum):
 
 
 # The actions that need a password typed in the last 5 minutes, and for which uses
-# (docs/adr/0035, amended 2026-12-26). Any other use needs none: revoking an admin's
-# invite, or renaming, pinging or switching off a destination. An action left out
-# needs none either, and tests/orgs/test_policy.py fails until it is marked so.
+# (docs/adr/0035, amended 2026-12-26). What needs none has no Use and is never asked
+# about: revoking an admin's invite, or renaming, pinging or switching off a
+# destination. An action left out needs none either, and tests/orgs/test_policy.py
+# fails until it is marked so.
 RECENT_PASSWORD: dict[Action, frozenset[Use]] = {
     Action.INVITE_ADMIN: frozenset({Use.CREATE, Use.RESEND}),
     Action.SET_ADMIN: frozenset({Use.CHANGE}),
@@ -188,7 +189,13 @@ RECENT_PASSWORD: dict[Action, frozenset[Use]] = {
 
 
 def needs_recent_password(action: Action, use: Use) -> bool:
-    return use in RECENT_PASSWORD.get(action, frozenset())
+    """ValueError for a use that a listed action does not name: a check that names
+    the wrong use fails, rather than letting everyone past."""
+    if action not in RECENT_PASSWORD:
+        return False
+    if use not in RECENT_PASSWORD[action]:
+        raise ValueError(f"{action} is not listed with the use {use}.")
+    return True
 
 
 def require_recent_password(action: Action, use: Use, *, recent: bool) -> None:

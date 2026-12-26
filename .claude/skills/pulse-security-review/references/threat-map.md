@@ -134,7 +134,9 @@ code typed for the same token (`mfa_time`, ADR 0056); `sessions.mfa_at` says whe
   and for API keys `tests/apikeys/test_authentication.py`, `test_key_races.py` (a revoke on another connection ends
   the key's next request) and the globex key caller in the every-route test (401 on every acme route).
 - **Look for**: a new `PublicAPIView` or `permission_classes = []`; the algorithm read from the token; a claim no
-  longer required; a refresh that does not rotate; a sensitive action without `sensitive(...)`; a session check
+  longer required; a refresh that does not rotate; a sensitive account route without `sensitive(...)`, or an
+  organization action or use missing from `orgs.policy.RECENT_PASSWORD` or not asked for (`ActionsByMethod.uses`,
+  `policy.require_recent_password`); a session check
   skipped for speed; a failure event written inside a transaction a 401 rolls back (keep `non_atomic_requests`); a
   code checked outside `accounts.mfa.spend` (a TOTP step accepted twice, a recovery code spent without its
   conditional `UPDATE`); `pyotp` imported outside `accounts/mfa.py` (ruff TID251 refuses it); a TOTP secret, URI,

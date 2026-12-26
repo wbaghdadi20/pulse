@@ -291,13 +291,18 @@ def test_every_action_needs_a_recent_password_or_is_marked_as_needing_none():
 @pytest.mark.parametrize("use", Use)
 @pytest.mark.parametrize("action", Action)
 def test_a_recent_password_is_required_for_the_listed_uses_only(action, use):
-    policy.require_recent_password(action, use, recent=True)
-
-    if use in RECENT_PASSWORD.get(action, set()):
+    """An unlisted use of a listed action is an error even with a recent password, so
+    the ordinary path of the code that names it fails too."""
+    if action in NO_RECENT_PASSWORD:
+        policy.require_recent_password(action, use, recent=False)
+    elif use in RECENT_PASSWORD[action]:
+        policy.require_recent_password(action, use, recent=True)
         with pytest.raises(ReauthRequired):
             policy.require_recent_password(action, use, recent=False)
     else:
-        policy.require_recent_password(action, use, recent=False)
+        for recent in (True, False):
+            with pytest.raises(ValueError, match=f"{action}.*{use}"):
+                policy.require_recent_password(action, use, recent=recent)
 
 
 def test_every_kind_of_key_has_its_rule():

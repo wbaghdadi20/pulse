@@ -54,10 +54,11 @@ short, and it is the only place a role is compared.
    written-out "keys may" set (`tests/orgs/test_policy.py`); a new action in neither fails that test.
 4. Whether it needs a recent password: in `RECENT_PASSWORD` with its uses (which also puts it in `KEY_NEVER`), and in
    `RECENT_PASSWORD` or `NO_RECENT_PASSWORD` of `tests/orgs/test_policy.py`; an action in neither fails that test.
+   Naming a use its action does not list raises `ValueError`.
 5. A `Use` in `tests/orgs/test_route_actions.py` (`USES` or `ORGANIZATION_USES`) for each route that needs it; its
    key callers get `key_not_allowed` when the action is in `KEY_NEVER`.
 6. The 403 in each operation's `extend_schema` (`openapi.role_refused(...)`); for an action in `KEY_NEVER`, `openapi.key_refused(...)` (or `orgs/openapi.py`'s
-   `ROLE_NOT_ALLOWED`, `ROLE_OR_REAUTH` with `sensitive`, built with it) and the sentence `openapi.KEY_REFUSED_TEXT` in the description
+   `ROLE_NOT_ALLOWED`, `ROLE_OR_REAUTH` when it needs a recent password, built with it) and the sentence `openapi.KEY_REFUSED_TEXT` in the description
    (`tests/core/test_openapi.py` holds both).
 
 ## Visibility ("V1", ADR 0036)
