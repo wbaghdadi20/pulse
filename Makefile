@@ -58,6 +58,8 @@ BASE     ?= main
 HEAD     ?= HEAD
 RUNS     ?= 5
 WARMUP   ?= 30s
+# loadtest-fairness: the processes of `worker`; several with commas.
+PROCESSES ?= 8
 # Each run first waits until the 1-minute load average has stayed under this for
 # two minutes.
 QUIET    ?= 3.5
@@ -121,7 +123,8 @@ endef
 	demo-ready demo-watch demo-break demo-fix demo-alerts \
 	loadtest-up loadtest-seed loadtest loadtest-down \
 	loadtest-compare loadtest-compare-prepare loadtest-compare-run \
-	loadtest-compare-continue loadtest-compare-report loadtest-compare-down
+	loadtest-compare-continue loadtest-compare-report loadtest-compare-down \
+	loadtest-fairness loadtest-fairness-down
 
 help: ## List the targets
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  make %-26s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -417,3 +420,13 @@ loadtest-compare-report: ## Every run and each side's mean, min and max: make lo
 
 loadtest-compare-down: ## Remove the comparison's containers, databases and images
 	$(COMPARE) down
+
+# A project of its own too (loadtest/compose.fairness.yaml).
+loadtest-fairness: ## What one organization's bad targets cost the others: make loadtest-fairness BASE=main HEAD=HEAD PROCESSES=8. Undo: make loadtest-fairness-down
+	python3 loadtest/fairness.py --commits $(BASE),$(HEAD) --workers $(PROCESSES) --results loadtest/results/fairness.jsonl
+
+loadtest-fairness-down: ## Remove the fairness load test's containers, databases and keys
+	FAIRNESS_IMAGE=none FAIRNESS_PORT=1 PULSE_SECRETS_KEY=none \
+		docker compose -p pulse-fairness -f loadtest/compose.fairness.yaml down -v
+	docker image ls -q pulse-fairness | sort -u | xargs -r docker image rm
+	rm -f loadtest/results/fairness-seed-*.json
