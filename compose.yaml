@@ -207,8 +207,8 @@ services:
   postgres:
     image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     # A backup's pg_dump holds a lock on every table and sequence until it ends:
-    # room for about 1,500 organizations, against 180 with the default (ADR 0029,
-    # amended 2026-12-17). By default the log keeps the whole statement of a refused
+    # room for about 1,210 organizations, against 150 with the default (ADR 0029,
+    # amended 2026-12-26). By default the log keeps the whole statement of a refused
     # write, and its row: password hashes and monitors' URLs (SECURITY.md, In the
     # logs and in CI).
     command:
