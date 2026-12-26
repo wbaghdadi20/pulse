@@ -19,6 +19,7 @@ from monitors import latency, retention, status_page, tasks, uptime
 from monitors.models import Check, CheckHour, Incident, Monitor
 from monitors.serializers import UPTIME_WINDOWS_DAYS
 from tests.conftest import another_checked_lately, create_monitor, mark_deleted
+from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db
 
@@ -564,8 +565,8 @@ def test_a_long_window_adds_up_the_same_after_the_raw_checks_are_gone(monitor):
 
     after = month(monitor)
     assert before is not None and after is not None
-    assert (before.checks, before.failures) == (5, 2)
-    assert (after.checks, after.failures) == (5, 2)
+    assert before.checks == 5
+    assert after.checks == 5
 
 
 def test_a_check_is_counted_once_whether_summed_up_or_not(monitor):
@@ -588,21 +589,21 @@ def test_checks_older_than_the_window_are_left_out_of_the_sums(monitor):
     after = month(monitor)
 
     assert after is not None
-    assert (after.checks, after.failures) == (1, 0)
+    assert after.checks == 1
 
 
 def test_a_long_window_starts_at_the_top_of_its_first_hour(monitor):
-    """Thirty days before 12:30 is 12:30. Its hour is one row from 12:00, so the
-    check at 12:10 counts although it is twenty minutes too old."""
+    """Thirty days before 12:30 is 12:30: its window starts at 12:00, summed up or not,
+    so the check at 12:10 counts although it is twenty minutes too old."""
     add_check(monitor, NOW - timedelta(days=30, minutes=20))
     add_check(monitor, NOW - timedelta(days=30, minutes=31), outcome="down")  # 11:59
-    assert month(monitor) is None
+    before = month(monitor)
 
     retention.roll_up(NOW)
 
     after = month(monitor)
-    assert after is not None
-    assert (after.checks, after.failures) == (1, 0)
+    assert before is not None and after is not None
+    assert (before.checks, after.checks) == (1, 1)
 
 
 def test_monitors_are_kept_apart(monitor):
@@ -614,8 +615,8 @@ def test_monitors_are_kept_apart(monitor):
 
     both = uptime.totals(Q(monitor__in=[monitor, other]), 30, NOW)
 
-    assert (both[monitor.pk].checks, both[monitor.pk].failures) == (1, 0)
-    assert (both[other.pk].checks, both[other.pk].failures) == (2, 2)
+    assert both[monitor.pk].checks == 1
+    assert both[other.pk].checks == 2
 
 
 def test_a_window_the_raw_checks_cover_is_exact_and_a_longer_one_is_within_5_percent(
@@ -709,13 +710,8 @@ def test_counts_over_a_month_do_not_change_when_checks_are_rolled_up_and_deleted
         assert counts_of(after) == counts_of(before)
 
 
-def counts_of(totals: uptime.Totals) -> tuple[int, int, int, int]:
-    return (
-        totals.checks,
-        totals.failures,
-        totals.maintenance_checks,
-        totals.maintenance_failures,
-    )
+def counts_of(totals: uptime.Totals) -> tuple[int, int]:
+    return totals.checks, totals.invalid_checks
 
 
 codes = st.sampled_from([None, 200, 301, 503, 999])
@@ -821,6 +817,7 @@ def test_the_task_leaves_a_deleted_organization_as_it_is(acme, globex):
 
 def test_uptime_over_30_days_outlives_the_raw_checks(api, monitor):
     now = timezone.now()
+    alive_from(monitor, now - timedelta(days=40))
     add_check(monitor, now - timedelta(days=20), outcome="down", latency_ms=400)
     add_check(monitor, now - timedelta(days=10), latency_ms=200)
     another_checked_lately()
@@ -836,14 +833,17 @@ def test_uptime_over_30_days_outlives_the_raw_checks(api, monitor):
         "maintenance_percent": 0.0,
         "p95_latency_ms": None,
         "checks": 2,
-        # created just now, its checks dated before: no hour of it counts yet
-        "coverage_percent": None,
-        "hours_without_checks": 0,
+        "coverage_percent": 0.0,  # 2 checks of 40 s in 30 days
+        "unobserved_minutes": body["unobserved_minutes"],
+        "checks_due": body["checks_due"],
+        "completion_percent": 0.0,
     }
 
 
 def test_the_status_page_outlives_the_raw_checks(anon):
-    monitor = create_monitor(is_public=True)
+    monitor = alive_from(
+        create_monitor(is_public=True), timezone.now() - timedelta(days=80)
+    )
     add_check(monitor, timezone.now() - timedelta(days=60), outcome="down")
     add_check(monitor, timezone.now() - timedelta(days=30))
     another_checked_lately()

@@ -800,12 +800,14 @@ monitors_uptime = extend_schema(
     operation_id="monitors_uptime",
     summary="A monitor's uptime",
     description=(
-        "The share of checks that passed and the 95th percentile of their latency, "
-        "over the last 7, 30 or 90 days. Checks run during maintenance are left out "
-        "of the share, and their own share is given next to it. With no check in "
-        "that time, all three are null; with every check in maintenance, the "
-        "uptime is null. These are Pulse's own probes, one every `interval_s`, not "
-        "the traffic of the service's users."
+        "The share of time the monitor was up and the 95th percentile of its checks' "
+        "latency, over the last 7, 30 or 90 days, from the top of the hour they begin "
+        "in. Each check counts for the time until the next one, at most its interval "
+        "plus 10 seconds. Time in maintenance is left out of the share, and its own "
+        "share is given next to it; time no check stands for is unobserved, neither up "
+        "nor down. With nothing observed outside maintenance, the uptime is null. "
+        "These are Pulse's own probes, one every `interval_s`, not the traffic of the "
+        "service's users."
     ),
     tags=["monitors"],
     parameters=[*MONITOR_PARAMETERS, DAYS],
@@ -824,9 +826,11 @@ monitors_uptime = extend_schema(
                 "uptime_percent": 99.95,
                 "maintenance_percent": 0.42,
                 "p95_latency_ms": 212,
-                "checks": 43200,
+                "checks": 43160,
                 "coverage_percent": 99.86,
-                "hours_without_checks": 1,
+                "unobserved_minutes": 59.84,
+                "checks_due": 43220,
+                "completion_percent": 99.86,
             },
         ),
     ],
@@ -840,7 +844,7 @@ def breakdown_day(
     day: str, checks: int, degraded: int, failed: int, passing_p95: int
 ) -> dict[str, Any]:
     """A day of erp-login's week: every check answered 200, but the failed ones 503,
-    and every hour had a check."""
+    and none was lost."""
     return {
         "date": day,
         "checks": checks,
@@ -853,7 +857,7 @@ def breakdown_day(
         "status_classes": {**NO_CLASS, "2xx": checks - failed, "5xx": failed},
         "p95_latency_ms": {"passing": passing_p95},
         "coverage_percent": 100.0,
-        "hours_without_checks": 0,
+        "unobserved_minutes": 0.0,
     }
 
 
@@ -862,20 +866,19 @@ monitors_breakdown = extend_schema(
     summary="A monitor's checks, broken down",
     description=(
         "The monitor's checks over the last 7, 30 or 90 days, counted by outcome, "
-        "by status class and code, and by cause of failure, with its uptime, the "
-        "share run during maintenance, the share of correct answers that were "
-        "slow, and two p95 latencies; with `per=day`, the same per UTC day. Every "
-        "member reads it.\n\n"
-        "Over 7 days the checks themselves are counted, exactly. Over 30 and 90, "
-        "once the hourly sums reach into the window, they are read with the checks "
-        "not summed up yet: the window starts at the top of an hour (`from`), the "
-        "counts are still exact, and the p95s are within 5%. Hours summed up "
+        "by status class and code, and by cause of failure, with two p95 latencies, "
+        "and the shares of its time up, in maintenance, slow and observed; with "
+        "`per=day`, the counts per UTC day. Every member reads it.\n\n"
+        "The window starts at the top of an hour (`from`). Counts are of checks and "
+        "exact; shares are of time: each check counts for the time until the next one, "
+        "at most its interval plus 10 seconds. Over 30 and 90 days, once the hourly "
+        "sums reach into the window, the p95s are within 5%. Hours summed up "
         "before codes and causes were kept (only in development and load-test "
         "databases) have no codes, causes or `passing` latencies: they count in "
         "`checks`, `outcomes`, the percentages and `p95_latency_ms.all` only.\n\n"
         "`invalid` checks judged nothing: Pulse's own network failed at the same "
-        "time. They are counted in `outcomes.invalid` and nowhere else, not in "
-        "`checks`, the percentages, codes, causes or latencies.\n\n"
+        "time. They are counted in `outcomes.invalid` and `completion_percent`, not in "
+        "`checks`, codes, causes or latencies, and their time is unobserved.\n\n"
         "A code from 600 to 999 is counted under `other`. A code's name is "
         "Python's, never the text the server sent with it.\n\n"
         "Pulse's own requests, one every `interval_s`, from Pulse's host: not the "
@@ -915,8 +918,10 @@ monitors_breakdown = extend_schema(
                 "outcomes": {"up": 41990, "degraded": 820, "down": 402, "invalid": 6},
                 "uptime_percent": 99.07,
                 "maintenance_percent": 0.0,
-                "coverage_percent": 99.86,
-                "hours_without_checks": 1,
+                "coverage_percent": 99.98,
+                "unobserved_minutes": 8.5,
+                "checks_due": 43221,
+                "completion_percent": 99.99,
                 "slow_percent": 1.92,
                 "status_classes": {
                     **NO_CLASS,
@@ -950,32 +955,34 @@ monitors_breakdown = extend_schema(
             status_codes=[200],
             value={
                 "days": 7,
-                "from": "2026-11-24T10:20:31Z",
+                "from": "2026-11-24T10:00:00Z",
                 "to": "2026-12-01T10:20:31Z",
-                "checks": 10080,
-                "outcomes": {"up": 9901, "degraded": 96, "down": 83, "invalid": 0},
+                "checks": 10101,
+                "outcomes": {"up": 9922, "degraded": 96, "down": 83, "invalid": 0},
                 "uptime_percent": 99.18,
                 "maintenance_percent": 0.0,
                 "coverage_percent": 100.0,
-                "hours_without_checks": 0,
+                "unobserved_minutes": 0.0,
+                "checks_due": 10101,
+                "completion_percent": 100.0,
                 "slow_percent": 0.96,
-                "status_classes": {**NO_CLASS, "2xx": 9997, "5xx": 83},
+                "status_classes": {**NO_CLASS, "2xx": 10018, "5xx": 83},
                 "status_codes": [
-                    {"code": 200, "name": "OK", "checks": 9997},
+                    {"code": 200, "name": "OK", "checks": 10018},
                     {"code": 503, "name": "Service Unavailable", "checks": 83},
                 ],
                 "no_response": 0,
                 "errors": {**NO_CAUSE, "wrong_status": 83},
                 "p95_latency_ms": {"all": 620, "passing": 560},
                 "per_day": [
-                    breakdown_day("2026-11-24", 820, 0, 0, 300),
+                    breakdown_day("2026-11-24", 840, 0, 0, 300),
                     breakdown_day("2026-11-25", 1440, 2, 0, 310),
                     breakdown_day("2026-11-26", 1440, 4, 3, 340),
                     breakdown_day("2026-11-27", 1440, 9, 7, 420),
                     breakdown_day("2026-11-28", 1440, 15, 12, 510),
                     breakdown_day("2026-11-29", 1440, 22, 20, 580),
                     breakdown_day("2026-11-30", 1440, 30, 29, 700),
-                    breakdown_day("2026-12-01", 620, 14, 12, 690),
+                    breakdown_day("2026-12-01", 621, 14, 12, 690),
                 ],
             },
         ),
@@ -1135,7 +1142,7 @@ status_retrieve = extend_schema(
                         "maintenance_percent": 0.0,
                         "p95_latency_ms": 1180,
                         "coverage_percent": 100.0,
-                        "hours_without_checks": 0,
+                        "unobserved_minutes": 0.0,
                         "incidents": [
                             {
                                 "id": 31,
@@ -1158,7 +1165,7 @@ status_retrieve = extend_schema(
                         "maintenance_percent": 0.42,
                         "p95_latency_ms": 212,
                         "coverage_percent": 99.86,
-                        "hours_without_checks": 3,
+                        "unobserved_minutes": 180.0,
                         "incidents": [
                             {
                                 "id": 12,
@@ -1191,7 +1198,7 @@ status_retrieve = extend_schema(
                         "maintenance_percent": 0.0,
                         "p95_latency_ms": 1180,
                         "coverage_percent": 100.0,
-                        "hours_without_checks": 0,
+                        "unobserved_minutes": 0.0,
                         "incidents": [
                             {
                                 "id": 31,
@@ -1214,7 +1221,7 @@ status_retrieve = extend_schema(
                         "maintenance_percent": 0.42,
                         "p95_latency_ms": 212,
                         "coverage_percent": 99.86,
-                        "hours_without_checks": 3,
+                        "unobserved_minutes": 180.0,
                         "incidents": [],
                     },
                 ],
@@ -1243,13 +1250,13 @@ ONE_OUTAGE = {
 }
 ERP_FIGURES = {
     "monitors": 2,
-    "availability_ratio": 0.9861111111111112,
-    "availability_percent": "98.61",
+    "availability_ratio": 0.9860724233983287,
+    "availability_percent": "98.60",
     "worst_monitor": {
         "id": 5,
         "name": "erp-api",
-        "availability_ratio": 0.9722222222222222,
-        "availability_percent": "97.22",
+        "availability_ratio": 0.9721448467966574,
+        "availability_percent": "97.21",
     },
     "slow_percent": 0.35,
     "maintenance_percent": 0.13,
@@ -1266,15 +1273,15 @@ reliability_report = extend_schema(
         "monitor, each team and the organization, over the last 7, 30 or 90 UTC "
         f"days (`days`, {DEFAULT_DAYS} unless given; today counts up to now) or a "
         f"UTC calendar month (`month`, the current one or one of the {MONTHS_BACK} "
-        "before it). Any member and any API key reads it. Availability counts "
-        "checks; a team's and the organization's is the mean of their monitors'. "
-        "Time without checks is never counted as up, maintenance is left out and "
+        "before it). Any member and any API key reads it. Availability is a share of "
+        "time; a team's and the organization's is the mean of their monitors'. "
+        "Unobserved time is never counted as up, maintenance is left out and "
         "shown, and a monitor's past stays with the team it was in then. `notes` "
         "says each rule in a sentence, and names each low coverage.\n\n"
         "A team or a monitor with an availability target has `target`: whether it "
-        "was met, and how much of its error budget, the share of judged checks the "
+        "was met, and how much of its error budget, the share of observed time the "
         "target allows down, was used. No verdict below the coverage line or with "
-        "no judged check (`reason`: `insufficient_coverage`). The target set now "
+        "no observed time (`reason`: `insufficient_coverage`). The target set now "
         "judges every period. A monitor is judged by its own target only, never its "
         "team's. Information, not a contractual SLA."
     ),
@@ -1357,8 +1364,8 @@ reliability_report = extend_schema(
                             "availability_target": "98.500",
                             "met": True,
                             "reason": None,
-                            "budget_used_percent": 92.6,
-                            "budget_percent_left": 7.4,
+                            "budget_used_percent": 92.86,
+                            "budget_percent_left": 7.14,
                         },
                     }
                 ],
@@ -1369,17 +1376,21 @@ reliability_report = extend_schema(
                         "name": "erp-api",
                         "team": 3,
                         "deleted_at": None,
-                        "availability_ratio": 0.9722222222222222,
-                        "availability_percent": "97.22",
-                        "judged_checks": 8640,
+                        "availability_ratio": 0.9721448467966574,
+                        "availability_percent": "97.21",
+                        "judged_checks": 8616,
                         "down_checks": 240,
                         "invalid_checks": 0,
                         "slow_percent": 0.71,
                         "maintenance_percent": 0.27,
                         "coverage_percent": 100.0,
                         "low_coverage": False,
-                        "hours_without_checks": 0,
-                        "checks": 8664,
+                        "observed_minutes": 43080.0,
+                        "down_minutes": 1200.0,
+                        "unobserved_minutes": 0.0,
+                        "checks": 8640,
+                        "checks_due": 8640,
+                        "completion_percent": 100.0,
                         "p95_latency_ms": 212,
                         "top_errors": [
                             {"error_type": "timeout", "checks": 200},
@@ -1393,11 +1404,11 @@ reliability_report = extend_schema(
                             "availability_target": "99.500",
                             "met": False,
                             "reason": None,
-                            "budget_used_percent": 555.56,
-                            "budget_percent_left": -455.56,
-                            "budget_minutes": 216.0,
+                            "budget_used_percent": 557.11,
+                            "budget_percent_left": -457.11,
+                            "budget_minutes": 215.4,
                             "down_minutes": 1200.0,
-                            "unobserved_minutes": 0,
+                            "unobserved_minutes": 0.0,
                         },
                     },
                     {
@@ -1407,15 +1418,19 @@ reliability_report = extend_schema(
                         "deleted_at": None,
                         "availability_ratio": 1.0,
                         "availability_percent": "100.00",
-                        "judged_checks": 8640,
+                        "judged_checks": 8616,
                         "down_checks": 0,
                         "invalid_checks": 0,
                         "slow_percent": 0.0,
                         "maintenance_percent": 0.0,
                         "coverage_percent": 99.72,
                         "low_coverage": False,
-                        "hours_without_checks": 2,
-                        "checks": 8640,
+                        "observed_minutes": 43080.16,
+                        "down_minutes": 0.0,
+                        "unobserved_minutes": 119.84,
+                        "checks": 8616,
+                        "checks_due": 8640,
+                        "completion_percent": 99.72,
                         "p95_latency_ms": 95,
                         "top_errors": [],
                         "incidents": {

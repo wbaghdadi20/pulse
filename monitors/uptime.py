@@ -1,10 +1,12 @@
 """Uptime and latency, computed by Postgres. Used by the uptime endpoint and the status page."""
 
+import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta
-from typing import Any, Self
+from fractions import Fraction
+from typing import Any, Literal, Self
 
 from django.conf import settings
 from django.db import connection
@@ -14,31 +16,29 @@ from django.utils import timezone
 
 from core.db import PercentileDisc
 
-from . import latency, retention, state
+from . import latency, retention, timeline
 from .models import Check, CheckHour, CheckOutcome, Monitor
 
 P95 = 0.95
-DOWN = Q(outcome=CheckOutcome.DOWN)
-IN_MAINTENANCE = Q(during_maintenance=True)
+INVALID = Q(outcome=CheckOutcome.INVALID)
 COUNT_OF = "count_of"
 
 
 @dataclass(frozen=True)
 class Totals:
-    """What a monitor's checks over some stretch of time add up to. At least one
-    check. `failures` are the down ones; the maintenance counts are among them.
+    """What a monitor's checks over some stretch of time add up to: counts, and the
+    p95 of the judged ones (none: null). An invalid check judged nothing
+    (docs/adr/0057): it is in no other count.
 
-    A field with COUNT_OF in its metadata is a count of the checks its Q matches (None:
-    all of them), summed from the CheckHour column of the same name."""
+    A field with COUNT_OF in its metadata is a count of the checks its Q matches,
+    summed from the CheckHour column of the same name."""
 
-    checks: int = field(metadata={COUNT_OF: None})
-    failures: int = field(metadata={COUNT_OF: DOWN})
-    maintenance_checks: int = field(metadata={COUNT_OF: IN_MAINTENANCE})
-    maintenance_failures: int = field(metadata={COUNT_OF: IN_MAINTENANCE & DOWN})
-    p95_latency_ms: float
+    checks: int = field(metadata={COUNT_OF: ~INVALID})
+    invalid_checks: int = field(metadata={COUNT_OF: INVALID})
+    p95_latency_ms: float | None
 
 
-COUNTED_FIELDS: dict[str, Q | None] = {
+COUNTED_FIELDS: dict[str, Q] = {
     each.name: each.metadata[COUNT_OF]
     for each in fields(Totals)
     if COUNT_OF in each.metadata
@@ -46,18 +46,22 @@ COUNTED_FIELDS: dict[str, Q | None] = {
 
 
 def aggregates() -> dict[str, Aggregate]:
-    """Over raw checks. Only outcome, during_maintenance and latency_ms are read: the
-    index the query runs on carries them, so Postgres never visits the table
-    (count(*), not count(id); a filtered count names a column, never null)."""
-    return {**_raw_counts(), "p95": PercentileDisc("latency_ms", P95)}
+    """Over raw checks. Only outcome and latency_ms are read: the index the query runs
+    on carries them, so Postgres never visits the table (a filtered count names a
+    column, never null)."""
+    return {**_raw_counts(), "p95": PercentileDisc("latency_ms", P95, filter=~INVALID)}
+
+
+def start_of_window(days: int, now: datetime) -> datetime:
+    return retention.start_of_hour(now - timedelta(days=days))
 
 
 @dataclass(frozen=True)
 class Window:
-    """The last `days` days, read from where their checks are. Without `rolled`:
-    every raw check after `start`, exact. With it: the hourly sums from `start`, the
-    top of the window's first hour, until `rolled`, and the raw checks from `rolled`
-    on, the ones not summed up yet. `of` picks the monitors: it filters checks and
+    """The last `days` days and the rest of the hour they begin in, whose top is
+    `start`: time is stored by the hour, and the counts must cover what it covers.
+    Without `rolled`, every raw check from `start` on. With it: the hourly sums until
+    `rolled`, and the raw checks from `rolled` on, the ones not summed up yet. `of` picks the monitors: it filters checks and
     check hours alike, e.g. Q(monitor=monitor)."""
 
     start: datetime
@@ -65,22 +69,20 @@ class Window:
 
     @classmethod
     def last(cls, days: int, now: datetime) -> Window:
-        since = now - timedelta(days=days)
+        start = start_of_window(days, now)
         rolled = None
         if days > settings.PULSE_RAW_CHECK_DAYS:
             rolled = retention.rolled_up_until()
-        if rolled is None or rolled <= since:
-            return cls(since)
-        return cls(retention.start_of_hour(since), rolled)
+        if rolled is None or rolled <= start:
+            return cls(start)
+        return cls(start, rolled)
 
     def checks(self, of: Q) -> QuerySet[Check]:
         """The judged checks: an invalid one judged nothing (docs/adr/0057)."""
         return self.every_check(of).exclude(outcome=CheckOutcome.INVALID)
 
     def every_check(self, of: Q) -> QuerySet[Check]:
-        if self.rolled is None:
-            return Check.objects.filter(of, checked_at__gt=self.start)
-        return Check.objects.filter(of, checked_at__gte=self.rolled)
+        return Check.objects.filter(of, checked_at__gte=self.rolled or self.start)
 
     def hours(self, of: Q) -> QuerySet[CheckHour]:
         if self.rolled is None:
@@ -89,183 +91,199 @@ class Window:
 
 
 @dataclass(frozen=True)
-class Coverage:
-    """A monitor's whole UTC clock hours over some stretch of time (ADR 0047). Of
-    the hours that count, `covered` had a result recent enough that the monitor was
-    not unknown; `maintenance` hours, whose checks all ran in a window, are left out
-    of both. The creation hour and the current one count only once covered."""
+class Time:
+    """What a stretch of a monitor's time was (docs/adr/0065, part 2), in whole
+    milliseconds. `eligible_ms` is the time it was monitored, outside maintenance; a
+    check that judged stands for `judged_ms` of it, `degraded_ms` and `down_ms` of
+    those by what it found. Nobody knows the rest."""
 
-    counted: int
-    maintenance: int
-    covered: int
+    eligible_ms: int = 0
+    maintenance_ms: int = 0
+    judged_ms: int = 0
+    degraded_ms: int = 0
+    down_ms: int = 0
+    checks_due: int = 0
 
     def __add__(self, other: Self) -> Self:
         return type(self)(
-            self.counted + other.counted,
-            self.maintenance + other.maintenance,
-            self.covered + other.covered,
+            *(getattr(self, name) + getattr(other, name) for name in TIME_FIELDS)
         )
 
+    @property
+    def unobserved_ms(self) -> int:
+        # Never below zero: the share of an hour not measured yet (OBSERVED) can be
+        # more than the hour was monitored for.
+        return max(0, self.eligible_ms - self.judged_ms)
 
-NO_COVERAGE = Coverage(0, 0, 0)
+    @property
+    def availability(self) -> Fraction | None:
+        """Of the judged time, the share not down."""
+        return _share(self.judged_ms - self.down_ms, self.judged_ms)
 
-# The hours of some monitors, judged by ADR 0047's rule: the CTEs `picked`,
-# `rolled`, `results`, `hours_with_results` and `judged`, one row of `judged` per
-# monitor and clock hour. An hour has a result when check_hours holds one for it
-# (hours before the roll-up's end) or a raw check falls in it (from there on); an
-# invalid check is no result, so an hour row counts only with a judged check. An
-# hour is covered when it or one of the hours before it within the freshness limit
-# has a result: for an interval up to 20 minutes, the hour itself. The running max
-# finds the newest hour with a result at or before each one; the series starts that
-# many hours before the first hour that counts and ends at `last_hour`, or at the
-# deletion's hour. The creation hour, the deletion hour and the current one are
-# provisional: they count only once covered. Each monitor's checks are read in a
-# LATERAL, one range of (monitor_id, checked_at) each; OFFSET 0 stops Postgres from
-# pulling it up into a join that scans the whole table. The ORM builds the
-# monitors' query (id, created_at, deleted_at, limit_s) and the newest summed
-# hour's (retention.newest_hour); judged_hours() gives its parameters.
-JUDGED_HOURS = """
-    picked AS (
-        SELECT monitors.id,
-               ceil(monitors.limit_s / 3600.0)::int - 1 AS lookback,
-               date_trunc(
-                   'hour', greatest(monitors.created_at, %s::timestamptz), 'UTC'
-               ) AS first_hour,
-               date_trunc('hour', monitors.created_at, 'UTC') AS created_hour,
-               date_trunc('hour', monitors.deleted_at, 'UTC') AS deleted_hour,
-               least(
-                   %s::timestamptz, date_trunc('hour', monitors.deleted_at, 'UTC')
-               ) AS last_hour
-        FROM ({monitors}) AS monitors
+    @property
+    def slow(self) -> Fraction | None:
+        """Of the time up, the share degraded."""
+        return _share(self.degraded_ms, self.judged_ms - self.down_ms)
+
+    @property
+    def coverage(self) -> Fraction | None:
+        """Of the eligible time, the share judged."""
+        return _share(self.eligible_ms - self.unobserved_ms, self.eligible_ms)
+
+    @property
+    def maintenance(self) -> Fraction | None:
+        """Of the time monitored, the share in maintenance."""
+        return _share(self.maintenance_ms, self.eligible_ms + self.maintenance_ms)
+
+    def completion(self, checks_made: int) -> Fraction | None:
+        """Of the checks due, the share made: a check more than were due adds none."""
+        return _share(min(checks_made, self.checks_due), self.checks_due)
+
+
+TIME_FIELDS = [each.name for each in fields(Time)]
+NO_TIME = Time()
+
+
+def _share(part: int, whole: int) -> Fraction | None:
+    return Fraction(part, whole) if whole else None
+
+
+def percent(share: Fraction | None) -> float | None:
+    """Floored to two decimals: 100 only when it is the whole."""
+    return None if share is None else math.floor(share * 10000) / 100
+
+
+def minutes_down_to(ms: int | Fraction) -> float:
+    return math.floor(Fraction(ms) / 600) / 100
+
+
+def minutes_up_to(ms: int | Fraction) -> float:
+    return math.ceil(Fraction(ms) / 600) / 100
+
+
+def _shared(checks: str) -> str:
+    """The part of an hour not measured yet that some of its checks stand for."""
+    whole = timeline.milliseconds(
+        "greatest(interval '0', least(hours.hour + interval '1 hour', picked.deleted_at)"
+        " - greatest(hours.hour, picked.created_at"
+        f" + interval '{timeline.MAX_GRACE.seconds} seconds'))"
+    )
+    return (
+        f"{whole} * (hours.{checks}) / nullif(hours.checks + hours.invalid_checks, 0)"
+    )
+
+
+# The time of the monitors the ORM's query picks (id, created_at, deleted_at), from
+# `start`, the top of an hour, to `until`: CTEs up to `time`, one row per monitor and
+# hour or day (`starts`). The hours before the roll-up's end come from check_hours, the
+# rest from raw checks, in one statement so that a roll-up's commit in between moves
+# nothing. An hour v0.2.0 summed up and the hourly job has not reached yet is shared by
+# its checks as monitors/estimates.py will. Rows are added up, never joined: a join on
+# the monitor alone would compare each hour with each other one.
+TIME = f"""
+    picked AS ({{monitors}}),
+    cut AS (
+        SELECT greatest(
+                   %(start)s::timestamptz, ({{newest_hour}}) + interval '1 hour'
+               ) AS raw_from,
+               %(start)s::timestamptz
+                   - interval '{timeline.LONGEST_SLOT.total_seconds():.0f} seconds'
+                   AS periods_from
     ),
-    rolled AS (
-        SELECT ({newest_hour}) + interval '1 hour' AS until
-    ),
-    results AS (
-        SELECT picked.id AS monitor_id, hours.hour, hours.outside_maintenance
+    {timeline.ALIVE},
+    {timeline.MEASURED},
+    {{monitored}},
+    observed AS (
+        SELECT hours.monitor_id, hours.hour,
+               coalesce(hours.maintenance_ms, {_shared("maintenance_checks")})
+                   AS maintenance_ms,
+               coalesce(hours.judged_ms, {_shared("checks")}
+                   - {_shared("maintenance_checks")}) AS judged_ms,
+               coalesce(hours.degraded_ms, {_shared("degraded - hours.maintenance_degraded")})
+                   AS degraded_ms,
+               coalesce(hours.down_ms, {_shared("failures - hours.maintenance_failures")})
+                   AS down_ms,
+               hours.time_estimated OR hours.judged_ms IS NULL AS time_estimated
         FROM picked
         CROSS JOIN LATERAL (
-            SELECT check_hours.hour,
-                   check_hours.checks > check_hours.maintenance_checks
-                       AS outside_maintenance
-            FROM check_hours
+            SELECT * FROM check_hours
             WHERE check_hours.monitor_id = picked.id
-              AND check_hours.checks > 0
-              AND check_hours.hour
-                  >= picked.first_hour - picked.lookback * interval '1 hour'
-              AND check_hours.hour < (SELECT until FROM rolled)
+              AND check_hours.hour >= %(start)s::timestamptz
+              AND check_hours.hour < least(
+                  (SELECT raw_from FROM cut), %(until)s::timestamptz
+              )
+            OFFSET 0
         ) AS hours
         UNION ALL
-        SELECT picked.id, date_trunc('hour', recent.checked_at, 'UTC'),
-               NOT recent.during_maintenance
-        FROM picked
-        CROSS JOIN LATERAL (
-            SELECT checks.checked_at, checks.during_maintenance
-            FROM checks
-            WHERE checks.monitor_id = picked.id
-              AND checks.outcome <> 'invalid'
-              AND checks.checked_at >= greatest(
-                  picked.first_hour - picked.lookback * interval '1 hour',
-                  (SELECT until FROM rolled)
-              )
-              AND checks.checked_at < picked.last_hour + interval '1 hour'
-            OFFSET 0
-        ) AS recent
+        SELECT monitor_id, hour, maintenance_ms, judged_ms, degraded_ms, down_ms, false
+        FROM measured
     ),
-    hours_with_results AS (
-        SELECT monitor_id, hour, bool_or(outside_maintenance) AS outside_maintenance
-        FROM results
+    time AS (
+        SELECT monitor_id, starts,
+               (sum(monitored_ms) - sum(maintenance_ms))::bigint AS eligible_ms,
+               sum(maintenance_ms)::bigint AS maintenance_ms,
+               sum(judged_ms)::bigint AS judged_ms,
+               sum(degraded_ms)::bigint AS degraded_ms,
+               sum(down_ms)::bigint AS down_ms,
+               sum(checks_due)::int AS checks_due,
+               bool_or(time_estimated) AS time_estimated
+        FROM (
+            SELECT monitor_id, starts, monitored_ms, checks_due, 0 AS maintenance_ms,
+                   0 AS judged_ms, 0 AS degraded_ms, 0 AS down_ms,
+                   false AS time_estimated
+            FROM monitored
+            UNION ALL
+            SELECT monitor_id, date_trunc('{{unit}}', hour, 'UTC'), 0, 0,
+                   maintenance_ms, judged_ms, degraded_ms, down_ms, time_estimated
+            FROM observed
+        ) AS parts
         GROUP BY 1, 2
-    ),
-    judged AS (
-        SELECT picked.id AS monitor_id,
-               slot.hour,
-               slot.hour >= picked.first_hour AS in_window,
-               slot.hour IN (picked.created_hour, %s::timestamptz)
-                   OR slot.hour IS NOT DISTINCT FROM picked.deleted_hour
-                   AS provisional,
-               with_results.outside_maintenance,
-               coalesce(
-                   max(with_results.hour) OVER (
-                       PARTITION BY picked.id ORDER BY slot.hour
-                   ) >= slot.hour - picked.lookback * interval '1 hour',
-                   false
-               ) AS covered
-        FROM picked
-        CROSS JOIN LATERAL generate_series(
-            picked.first_hour - picked.lookback * interval '1 hour',
-            picked.last_hour,
-            interval '1 hour'
-        ) AS slot (hour)
-        LEFT JOIN hours_with_results AS with_results
-          ON with_results.monitor_id = picked.id AND with_results.hour = slot.hour
-    )
-"""
-
-# Over rows of `judged`: the hours counted, in maintenance, and covered (Coverage).
-JUDGED_COUNTS = """
-    count(*) FILTER (
-        WHERE outside_maintenance IS DISTINCT FROM false
-          AND (covered OR NOT provisional)
-    )::int,
-    count(*) FILTER (WHERE outside_maintenance = false)::int,
-    count(*) FILTER (WHERE outside_maintenance IS DISTINCT FROM false AND covered)::int
-"""
-
-COVERAGE = (
-    """
-    WITH {judged}
-    SELECT monitor_id, (hour AT TIME ZONE 'UTC')::date,"""
-    + JUDGED_COUNTS
-    + """
-    FROM judged
-    WHERE in_window
-    GROUP BY 1, 2
-"""
-)
+    )"""
 
 
-def judged_hours(
-    monitors: QuerySet[Monitor], since: datetime, last_hour: datetime, now: datetime
-) -> tuple[str, list[Any]]:
-    """JUDGED_HOURS for these monitors, from the hour `since` falls in to
-    `last_hour` included, the hour of `now` provisional, and its parameters."""
-    monitors_sql, monitors_params = (
-        monitors.values("id", "created_at", "deleted_at")
-        .annotate(limit_s=state.freshness_limit_s())
-        .query.sql_with_params()
-    )
-    newest_hour, newest_params = retention.newest_hour().query.sql_with_params()
+def time_statement(
+    monitors: QuerySet[Monitor],
+    start: datetime,
+    until: datetime,
+    unit: Literal["hour", "day"],
+) -> tuple[str, dict[str, Any]]:
+    """TIME for these monitors, and its parameters."""
+    picked, ids = monitors.values(
+        "id", "created_at", "deleted_at"
+    ).query.sql_with_params()
+    newest_hour, none = retention.newest_hour().query.sql_with_params()
+    assert not none
+    named = {f"picked_{n}": value for n, value in enumerate(ids)}
     return (
-        JUDGED_HOURS.format(monitors=monitors_sql, newest_hour=newest_hour),
-        [
-            since,
-            last_hour,
-            *monitors_params,
-            *newest_params,
-            retention.start_of_hour(now),
-        ],
+        TIME.format(
+            monitors=picked % tuple(f"%({name})s" for name in named),
+            newest_hour=newest_hour,
+            monitored=timeline.monitored(unit),
+            unit=unit,
+        ),
+        {**named, "start": start, "until": until},
     )
 
 
-def coverage(of: Q, since: datetime, now: datetime) -> dict[int, dict[date, Coverage]]:
-    """Per monitor id (`of` picks live monitors, e.g. Q(pk=...)) and UTC day, from
-    the hour `since` falls in to the current one: the hours of Window.last(days, now)
-    whether it reads raw checks or hours. Callers add the days up for the whole
-    window."""
-    judged, params = judged_hours(
-        Monitor.objects.filter(of), since, retention.start_of_hour(now), now
-    )
-    found: defaultdict[int, dict[date, Coverage]] = defaultdict(dict)
+def time_per_day(of: Q, days: int, now: datetime) -> dict[int, dict[date, Time]]:
+    """Per monitor id (`of` picks live monitors, e.g. Q(pk=...)) and UTC day, over
+    Window.last(days, now)."""
+    start = start_of_window(days, now)
+    ctes, params = time_statement(Monitor.objects.filter(of), start, now, "day")
+    found: defaultdict[int, dict[date, Time]] = defaultdict(dict)
     with connection.cursor() as cursor:
-        cursor.execute(COVERAGE.format(judged=judged), params)
-        for monitor_id, day, counted, maintenance, covered in cursor.fetchall():
-            found[monitor_id][day] = Coverage(counted, maintenance, covered)
+        cursor.execute(
+            f"WITH {ctes} SELECT monitor_id, (starts AT TIME ZONE 'UTC')::date,"
+            f" {', '.join(TIME_FIELDS)} FROM time",
+            params,
+        )
+        for monitor_id, day, *figures in cursor.fetchall():
+            found[monitor_id][day] = Time(*figures)
     return dict(found)
 
 
-def in_all(days: Mapping[date, Coverage]) -> Coverage:
-    return sum(days.values(), NO_COVERAGE)
+def in_all(days: Mapping[date, Time] | None) -> Time:
+    return sum((days or {}).values(), NO_TIME)
 
 
 def totals(of: Q, days: int, now: datetime | None = None) -> dict[int, Totals]:
@@ -273,48 +291,34 @@ def totals(of: Q, days: int, now: datetime | None = None) -> dict[int, Totals]:
     comes from latency buckets and is within 5% of the real one."""
     window = Window.last(days, now or timezone.now())
     if window.rolled is None:
-        return _exact(window.checks(of))
-    return _summed(window.hours(of), window.checks(of))
+        return _exact(window.every_check(of))
+    return _summed(window.hours(of), window.every_check(of))
 
 
-def summarise(totals: Totals | None, coverage: Coverage) -> dict[str, Any]:
-    """Rounded for display. No checks: nulls, not zeros. Uptime leaves out the checks
-    run during maintenance, whose share is given next to it: null when every check
-    was. Hours without checks are not in uptime: coverage says how many there were."""
-    covered = {
-        "coverage_percent": percent_covered(coverage),
-        "hours_without_checks": coverage.counted - coverage.covered,
-    }
-    if totals is None:
-        return {
-            "uptime_percent": None,
-            "maintenance_percent": None,
-            "p95_latency_ms": None,
-            "checks": 0,
-            **covered,
-        }
-    judged = totals.checks - totals.maintenance_checks
-    up = judged - (totals.failures - totals.maintenance_failures)
+def summarise(totals: Totals | None, time: Time) -> dict[str, Any]:
+    """Rounded for display. Shares are of time, counts of checks, the p95 of checks.
+    Null, never zero, where there is nothing to take a share of."""
+    p95 = None if totals is None else totals.p95_latency_ms
+    made = totals.checks + totals.invalid_checks if totals else 0
     return {
-        "uptime_percent": round(up / judged * 100, 2) if judged else None,
-        "maintenance_percent": round(
-            totals.maintenance_checks / totals.checks * 100, 2
-        ),
-        "p95_latency_ms": round(totals.p95_latency_ms),
-        "checks": totals.checks,
-        **covered,
+        "uptime_percent": rounded(time.availability),
+        "maintenance_percent": rounded(time.maintenance),
+        "p95_latency_ms": None if p95 is None else round(p95),
+        "checks": totals.checks if totals else 0,
+        "coverage_percent": percent(time.coverage),
+        "unobserved_minutes": minutes_up_to(time.unobserved_ms),
+        "checks_due": time.checks_due,
+        "completion_percent": percent(time.completion(made)),
     }
 
 
-def percent_covered(coverage: Coverage) -> float | None:
-    if not coverage.counted:
-        return None
-    return round(coverage.covered / coverage.counted * 100, 2)
+def rounded(share: Fraction | None) -> float | None:
+    return None if share is None else round(float(share * 100), 2)
 
 
 def _raw_counts() -> dict[str, Aggregate]:
     return {
-        _read_as(name): Count("*") if which is None else Count("outcome", filter=which)
+        _read_as(name): Count("outcome", filter=which)
         for name, which in COUNTED_FIELDS.items()
     }
 
@@ -358,14 +362,17 @@ def _summed(hours: QuerySet[CheckHour], recent: QuerySet[Check]) -> dict[int, To
     ):
         row_counts = _counts_in(row)
         counts[row["monitor_id"]].update(row_counts)
-        buckets[row["monitor_id"]][row["bucket"]] += row_counts["checks"]
+        if row_counts["checks"]:
+            buckets[row["monitor_id"]][row["bucket"]] += row_counts["checks"]
 
     return {
         monitor_id: Totals(
-            **total, p95_latency_ms=latency.percentile(buckets[monitor_id], P95)
+            **total,
+            p95_latency_ms=latency.percentile(buckets[monitor_id], P95)
+            if buckets[monitor_id]
+            else None,
         )
         for monitor_id, total in counts.items()
-        if total["checks"]  # hours of invalid checks only: none judged
     }
 
 

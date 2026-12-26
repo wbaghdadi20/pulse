@@ -7,6 +7,8 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any
 
+from .uptime import Time, minutes_down_to, minutes_up_to
+
 INSUFFICIENT_COVERAGE = "insufficient_coverage"
 
 
@@ -20,26 +22,20 @@ def judge_team(
 
 
 def judge_monitor(
-    availability: Fraction | None,
-    target: Decimal | None,
-    low: bool,
-    *,
-    hours_covered: int,
-    hours_counted: int,
+    time: Time, target: Decimal | None, low: bool
 ) -> dict[str, Any] | None:
-    """As judge_team, with the budget in minutes of the hours it was observed."""
+    """As judge_team, with the budget in minutes of the time it was observed."""
     if target is None:
         return None
-    observed = hours_covered * 60
     budget = down = None
-    if availability is not None:
-        budget = _floored(_allowed(target) * observed)
-        down = _ceiled((1 - availability) * observed)
+    if time.judged_ms:
+        budget = minutes_down_to(_allowed(target) * time.judged_ms)
+        down = minutes_up_to(time.down_ms)
     return {
-        **_judged(availability, target, low),
+        **_judged(time.availability, target, low),
         "budget_minutes": budget,
         "down_minutes": down,
-        "unobserved_minutes": (hours_counted - hours_covered) * 60,
+        "unobserved_minutes": minutes_up_to(time.unobserved_ms),
     }
 
 
@@ -64,13 +60,5 @@ def _judged(
 
 
 def _allowed(target: Decimal) -> Fraction:
-    """The share of judged checks that may be down."""
+    """The share of judged time that may be down."""
     return (100 - Fraction(target)) / 100
-
-
-def _floored(value: Fraction) -> float:
-    return math.floor(value * 100) / 100
-
-
-def _ceiled(value: Fraction) -> float:
-    return math.ceil(value * 100) / 100

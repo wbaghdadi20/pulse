@@ -140,9 +140,9 @@ def test_days_whose_hours_were_gone_before_the_first_run_are_rows_of_no_data(
 
     daily.roll_up_days(now)
 
-    assert {
-        (r["checks"], r["hours_counted"], r["hours_covered"]) for r in stored()
-    } == {(0, 24, 0)}
+    assert {(r["checks"], r["eligible_ms"], r["judged_ms"]) for r in stored()} == {
+        (0, 24 * 3_600_000, 0)
+    }
 
 
 def test_days_before_the_first_monitor_are_skipped_not_waited_on():
@@ -194,9 +194,12 @@ def test_days_older_than_the_horizon_are_deleted_and_the_horizon_day_kept(settin
             maintenance_checks=0,
             maintenance_failures=0,
             maintenance_degraded=0,
-            hours_counted=24,
-            hours_maintenance=0,
-            hours_covered=0,
+            eligible_ms=86_400_000,
+            maintenance_ms=0,
+            judged_ms=0,
+            degraded_ms=0,
+            down_ms=0,
+            checks_due=1440,
         )
 
     assert daily.forget_days(NOW) == 1

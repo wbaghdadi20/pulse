@@ -7,20 +7,30 @@ from fractions import Fraction
 import pytest
 
 from monitors.targets import INSUFFICIENT_COVERAGE, judge_monitor, judge_team
+from monitors.uptime import Time
 
 TARGET = Decimal("99.900")
-# 30 days of 24 hours, every hour covered: 43,200 observed minutes.
-MONTH = {"hours_covered": 720, "hours_counted": 720}
+MINUTE_MS = 60_000
 
 
 def down(share: str) -> Fraction:
-    """The availability ratio with this percent of judged checks down."""
+    """The availability ratio with this percent of the observed time down."""
     return 1 - Fraction(share) / 100
+
+
+def month(share: str, observed_minutes: int = 43_200) -> Time:
+    """30 days, this percent of the time observed in them down."""
+    judged = observed_minutes * MINUTE_MS
+    return Time(
+        eligible_ms=43_200 * MINUTE_MS,
+        judged_ms=judged,
+        down_ms=int(judged * Fraction(share) / 100),
+    )
 
 
 def test_no_target_gives_no_object():
     assert judge_team(down("0.05"), None, low=False) is None
-    assert judge_monitor(down("0.05"), None, low=False, **MONTH) is None
+    assert judge_monitor(month("0.05"), None, low=False) is None
 
 
 def test_half_the_budget_used_is_met_with_half_left():
@@ -55,7 +65,7 @@ def test_exactly_at_the_target_is_met_with_nothing_left():
     )
 
 
-def test_one_check_below_the_target_is_missed():
+def test_just_below_the_target_is_missed():
     judged = judge_team(Fraction(998_999, 1_000_000), TARGET, low=False)
 
     assert judged is not None
@@ -78,7 +88,7 @@ def test_the_highest_target(ratio, met, used, left):
 
 
 def test_below_the_coverage_line_there_is_no_verdict_but_the_budget_is_shown():
-    judged = judge_monitor(down("0.05"), TARGET, low=True, **MONTH)
+    judged = judge_monitor(month("0.05"), TARGET, low=True)
 
     assert judged is not None
     assert (judged["met"], judged["reason"]) == (None, INSUFFICIENT_COVERAGE)
@@ -96,8 +106,8 @@ def test_a_missed_target_below_the_line_is_no_verdict_either():
     assert (judged["met"], judged["reason"]) == (None, INSUFFICIENT_COVERAGE)
 
 
-def test_with_no_judged_check_there_is_no_verdict_and_no_budget():
-    judged = judge_monitor(None, TARGET, low=True, hours_covered=0, hours_counted=10)
+def test_with_no_observed_time_there_is_no_verdict_and_no_budget():
+    judged = judge_monitor(Time(eligible_ms=600 * MINUTE_MS), TARGET, low=True)
 
     assert judged == {
         "availability_target": "99.900",
@@ -111,8 +121,8 @@ def test_with_no_judged_check_there_is_no_verdict_and_no_budget():
     }
 
 
-def test_a_monitors_minutes_come_from_its_observed_hours():
-    judged = judge_monitor(down("0.05"), TARGET, low=False, **MONTH)
+def test_a_monitors_minutes_come_from_its_observed_time():
+    judged = judge_monitor(month("0.05"), TARGET, low=False)
 
     assert judged == {
         "availability_target": "99.900",
@@ -126,10 +136,8 @@ def test_a_monitors_minutes_come_from_its_observed_hours():
     }
 
 
-def test_hours_without_checks_are_unobserved_minutes_outside_the_budget():
-    judged = judge_monitor(
-        down("0.05"), TARGET, low=True, hours_covered=612, hours_counted=720
-    )
+def test_unobserved_minutes_are_outside_the_budget():
+    judged = judge_monitor(month("0.05", 36_720), TARGET, low=True)
 
     assert judged is not None
     assert judged["unobserved_minutes"] == 6480
@@ -148,15 +156,12 @@ def test_used_is_rounded_up_and_left_down_and_they_add_up_to_100():
 
 
 def test_budget_minutes_are_rounded_down_and_down_minutes_up():
-    # 420 observed minutes: a 99.99 target allows 0.042 of them; 1 down of 9,000
-    # checks is 0.0466... of them.
-    judged = judge_monitor(
-        Fraction(8999, 9000),
-        Decimal("99.99"),
-        low=False,
-        hours_covered=7,
-        hours_counted=7,
+    # 420 observed minutes: a 99.99 target allows 0.042 of them; 2,800 ms is 0.0466...
+    time = Time(
+        eligible_ms=420 * MINUTE_MS + 1, judged_ms=420 * MINUTE_MS, down_ms=2800
     )
+    judged = judge_monitor(time, Decimal("99.99"), low=False)
 
     assert judged is not None
     assert (judged["budget_minutes"], judged["down_minutes"]) == (0.04, 0.05)
+    assert judged["unobserved_minutes"] == 0.01, "a millisecond shows"

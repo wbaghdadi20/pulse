@@ -17,13 +17,13 @@ from typing import Any, Literal
 from django.conf import settings
 from django.contrib.postgres.expressions import ArraySubquery
 from django.db import connection
-from django.db.models import OuterRef, Q, Sum, Value
+from django.db.models import Max, OuterRef, Q, Sum, Value
 from django.db.models.functions import Coalesce, Least
 
 from core.errors import InvalidInputError
 from teams.models import Team
 
-from . import daily, latency, targets
+from . import daily, latency, targets, uptime
 from .errors import DaysNotStoredYet
 from .models import (
     CheckDay,
@@ -33,6 +33,7 @@ from .models import (
     MonitorTeamPeriod,
     PurgedMonitor,
 )
+from .uptime import percent
 
 WINDOWS_DAYS = [7, 30, 90]
 DEFAULT_DAYS = 30
@@ -47,24 +48,23 @@ NEARLY_ALL = Fraction(9999, 10000)
 type TeamFilter = int | Literal["none"] | None
 
 NOTES = [
-    "Availability counts checks: the share of each monitor's judged checks that "
-    "were not down.",
+    "Each check counts for the time until the next one, at most its interval plus 10 "
+    "seconds. Availability is the share of that time that was not down.",
     "A team's and the organization's availability and slow share are the mean of "
     "their monitors', each monitor counting once whatever its interval.",
     "Each monitor is measured over its own lifetime: from its creation, to its "
     "deletion if it was deleted.",
-    "Degraded checks count as up; they make the slow share.",
-    "Checks during maintenance are left out of availability; the share of "
-    "monitor-hours in maintenance is given beside it.",
-    "Time without checks is never counted as up: coverage says how many "
-    "monitor-hours had a recent result.",
+    "Degraded time counts as up; its share of the time up is the slow share.",
+    "Time during maintenance is left out of availability; its share is given beside it.",
+    "Time no check stands for is unobserved: never up, never down. Coverage is the "
+    "share of eligible time that was observed.",
     "Incident time is in monitor-seconds: two monitors down for an hour make two "
     "hours.",
-    "A monitor's past stays with the team it was in then: checks by the hour, "
+    "A monitor's past stays with the team it was in then: time and checks by the hour, "
     "incidents by the moment they opened.",
     "Days and months are UTC.",
     "A target is met when availability is at or above it; below the coverage line, "
-    "or with no judged check, there is no verdict.",
+    "or with no observed time, there is no verdict.",
     "Targets are the ones set now: changing one changes the verdict of past periods.",
     "A monitor's budget minutes are the down share of its observed minutes, not "
     "incident time; a team's budget is a share of its mean availability.",
@@ -151,22 +151,24 @@ def period(days: int | None, month: str | None, now: datetime) -> Period:
 
 @dataclass
 class Figures:
-    """Counts summed over days, for one monitor in one team or in all."""
+    """Time and counts summed over days, for one monitor in one team or in all."""
 
+    time: uptime.Time = uptime.NO_TIME
+    # The newest day with some time estimated.
+    estimated_on: date | None = None
     checks: int = 0
     failures: int = 0
-    degraded: int = 0
     maintenance_checks: int = 0
     maintenance_failures: int = 0
-    maintenance_degraded: int = 0
     invalid_checks: int = 0
-    hours_counted: int = 0
-    hours_maintenance: int = 0
-    hours_covered: int = 0
     latency_buckets: Counter[int] = field(default_factory=Counter)
     error_counts: Counter[str] = field(default_factory=Counter)
 
     def add(self, other: Figures) -> None:
+        self.time += other.time
+        self.estimated_on = max(
+            filter(None, (self.estimated_on, other.estimated_on)), default=None
+        )
         for name in COUNTS:
             setattr(self, name, getattr(self, name) + getattr(other, name))
         self.latency_buckets.update(other.latency_buckets)
@@ -180,31 +182,13 @@ class Figures:
     def down(self) -> int:
         return self.failures - self.maintenance_failures
 
-    @property
-    def ratio(self) -> Fraction | None:
-        """Of the judged checks, those not down."""
-        return Fraction(self.judged - self.down, self.judged) if self.judged else None
-
-    @property
-    def slow(self) -> Fraction | None:
-        """Of the passing judged checks, those degraded."""
-        passing = self.judged - self.down
-        if not passing:
-            return None
-        return Fraction(self.degraded - self.maintenance_degraded, passing)
-
 
 COUNTS = [
     "checks",
     "failures",
-    "degraded",
     "maintenance_checks",
     "maintenance_failures",
-    "maintenance_degraded",
     "invalid_checks",
-    "hours_counted",
-    "hours_maintenance",
-    "hours_covered",
 ]
 
 ROLLED_MAPS = """
@@ -271,12 +255,19 @@ def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figur
     )
     summed = (
         rolled.values("monitor_id", "team_id")
-        .annotate(**{f"sum_{name}": Sum(name) for name in COUNTS})
-        .values_list("monitor_id", "team_id", *(f"sum_{name}" for name in COUNTS))
+        .annotate(
+            **{f"sum_{name}": Sum(name) for name in [*COUNTS, *uptime.TIME_FIELDS]},
+            estimated_on=Max("day", filter=Q(time_estimated=True)),
+        )
         .order_by()
     )
-    for monitor_id, team_id, *sums in summed:
-        found[(monitor_id, team_id)] = Figures(**dict(zip(COUNTS, sums, strict=True)))
+    for summed_up in summed:
+        row: dict[str, Any] = dict(summed_up)
+        found[(row["monitor_id"], row["team_id"])] = Figures(
+            time=uptime.Time(**{n: row[f"sum_{n}"] for n in uptime.TIME_FIELDS}),
+            estimated_on=row["estimated_on"],
+            **{name: row[f"sum_{name}"] for name in COUNTS},
+        )
     inner, params = (
         rolled.values("monitor_id", "team_id", "latency_buckets", "error_counts")
         .order_by()
@@ -299,6 +290,8 @@ def _figures(period: Period, team: TeamFilter, now: datetime) -> dict[Key, Figur
             if wanted(day.team_id):
                 found[(day.monitor_id, day.team_id)].add(
                     Figures(
+                        time=day.time,
+                        estimated_on=day.day if day.time_estimated else None,
                         **{name: getattr(day, name) for name in COUNTS},
                         latency_buckets=Counter(
                             {int(k): v for k, v in day.latency_buckets.items()}
@@ -399,28 +392,16 @@ def percent_text(ratio: Fraction | None) -> str | None:
     return f"{hundredths // 100}.{hundredths % 100:02}"
 
 
-def floored(share: Fraction | None) -> float | None:
-    """As a percent, floored to two decimals: never rounded up."""
-    return None if share is None else math.floor(share * 10000) / 100
-
-
 def _ratio(ratio: Fraction | None) -> float | None:
     return None if ratio is None else float(ratio)
-
-
-def _share(part: int, whole: int) -> Fraction | None:
-    return Fraction(part, whole) if whole else None
 
 
 def _mean(values: list[Fraction]) -> Fraction | None:
     return sum(values, Fraction(0)) / len(values) if values else None
 
 
-def _low(covered: int, counted: int) -> bool:
-    return (
-        not counted
-        or Fraction(covered, counted) * 100 < settings.PULSE_LOW_COVERAGE_PERCENT
-    )
+def _low(coverage: Fraction | None) -> bool:
+    return coverage is None or coverage * 100 < settings.PULSE_LOW_COVERAGE_PERCENT
 
 
 def _seconds(span: timedelta) -> int:
@@ -480,16 +461,15 @@ def _aggregate(
 ) -> tuple[dict[str, Any], Fraction | None]:
     """Its figures, and its exact availability: the mean a team's target judges."""
     ratios = {
-        pk: figures.ratio
+        pk: ratio
         for pk, figures in group.members.items()
-        if figures.ratio is not None
+        if (ratio := figures.time.availability) is not None
     }
     worst = min(ratios, key=lambda pk: (ratios[pk], pk), default=None)
     availability = _mean(list(ratios.values()))
-    counted = sum(each.hours_counted for each in group.members.values())
-    covered = sum(each.hours_covered for each in group.members.values())
-    maintenance = sum(each.hours_maintenance for each in group.members.values())
-    slow = [each.slow for each in group.members.values() if each.slow is not None]
+    times = [each.time for each in group.members.values()]
+    time = sum(times, uptime.NO_TIME)
+    slow = [each.slow for each in times if each.slow is not None]
     shown = {
         "monitors": len(group.members),
         "availability_ratio": _ratio(availability),
@@ -502,10 +482,10 @@ def _aggregate(
             "availability_ratio": _ratio(ratios[worst]),
             "availability_percent": percent_text(ratios[worst]),
         },
-        "slow_percent": floored(_mean(slow)),
-        "maintenance_percent": floored(_share(maintenance, counted + maintenance)),
-        "coverage_percent": floored(_share(covered, counted)),
-        "low_coverage": _low(covered, counted),
+        "slow_percent": percent(_mean(slow)),
+        "maintenance_percent": percent(time.maintenance),
+        "coverage_percent": percent(time.coverage),
+        "low_coverage": _low(time.coverage),
         "incidents": incident_figures(group.incidents, period),
     }
     return shown, availability
@@ -538,30 +518,30 @@ def _monitor(
     period: Period,
 ) -> dict[str, Any]:
     buckets = figures.latency_buckets
-    low = _low(figures.hours_covered, figures.hours_counted)
+    time = figures.time
+    low = _low(time.coverage)
     return {
         "id": pk,
         "name": about["name"] if about else None,
         "team": team,
         "deleted_at": about["deleted_at"] if about else None,
-        "availability_ratio": _ratio(figures.ratio),
-        "availability_percent": percent_text(figures.ratio),
+        "availability_ratio": _ratio(time.availability),
+        "availability_percent": percent_text(time.availability),
         "judged_checks": figures.judged,
         "down_checks": figures.down,
         "invalid_checks": figures.invalid_checks,
-        "slow_percent": floored(figures.slow),
-        "maintenance_percent": floored(
-            _share(
-                figures.hours_maintenance,
-                figures.hours_counted + figures.hours_maintenance,
-            )
-        ),
-        "coverage_percent": floored(
-            _share(figures.hours_covered, figures.hours_counted)
-        ),
+        "slow_percent": percent(time.slow),
+        "maintenance_percent": percent(time.maintenance),
+        "coverage_percent": percent(time.coverage),
         "low_coverage": low,
-        "hours_without_checks": figures.hours_counted - figures.hours_covered,
+        "observed_minutes": uptime.minutes_down_to(time.judged_ms),
+        "down_minutes": uptime.minutes_up_to(time.down_ms),
+        "unobserved_minutes": uptime.minutes_up_to(time.unobserved_ms),
         "checks": figures.checks,
+        "checks_due": time.checks_due,
+        "completion_percent": percent(
+            time.completion(figures.checks + figures.invalid_checks)
+        ),
         "p95_latency_ms": round(latency.percentile(buckets, 0.95)) if buckets else None,
         "top_errors": [
             {"error_type": name, "checks": count}
@@ -571,11 +551,7 @@ def _monitor(
         ],
         "incidents": incident_figures(incidents, period),
         "target": targets.judge_monitor(
-            figures.ratio,
-            about["availability_target"] if about else None,
-            low,
-            hours_covered=figures.hours_covered,
-            hours_counted=figures.hours_counted,
+            time, about["availability_target"] if about else None, low
         ),
     }
 
@@ -596,16 +572,15 @@ def _low_coverage_notes(
     below = f"coverage is below {settings.PULSE_LOW_COVERAGE_PERCENT}%"
     notes = []
     if organization["low_coverage"]:
-        notes.append(f"The organization: {below}, or it had no monitor-hour to judge.")
+        notes.append(f"The organization: {below}, or it had no time to observe.")
     notes += [
-        f"Team {team['name'] or team['id']}: {below}, or it had no monitor-hour "
-        "to judge."
+        f"Team {team['name'] or team['id']}: {below}, or it had no time to observe."
         for team in teams
         if team["low_coverage"]
     ]
     notes += [
-        f"Monitor {monitor['name'] or monitor['id']}: {below}, or it had no hour "
-        "outside maintenance."
+        f"Monitor {monitor['name'] or monitor['id']}: {below}, or it had no time "
+        "to observe."
         for monitor in monitors
         if monitor["low_coverage"]
     ]
@@ -680,6 +655,12 @@ def report(period: Period, team: TeamFilter, now: datetime) -> dict[str, Any]:
         notes.append(
             f"{len(without_team)} of the monitors were in no team for some or all of "
             "the period: they count in the organization's figures only."
+        )
+    estimated = [each.estimated_on for each in whole.values() if each.estimated_on]
+    if estimated:
+        notes.append(
+            f"Some time before {max(estimated) + daily.DAY} is estimated from hourly "
+            "counts: Pulse did not record how long each check stood for then."
         )
     if any(each["name"] is None for each in monitors):
         notes.append(PURGED_NOTE)

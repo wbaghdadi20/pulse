@@ -9,6 +9,7 @@ from django.utils import timezone
 from monitors import incident_rules, status_page
 from monitors.models import Check, Monitor
 from tests.conftest import create_monitor
+from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db
 
@@ -84,6 +85,7 @@ def test_an_incident_changes_the_etag(
 
 def test_a_new_check_that_moves_the_numbers_changes_the_etag(anon, monitor, settings):
     settings.PULSE_STATUS_CACHE_SECONDS = 0
+    alive_from(monitor, timezone.now() - timedelta(days=1))
     first = anon.get("/status")
     Check.objects.create(
         monitor=monitor,
@@ -190,6 +192,4 @@ def test_the_live_page_says_how_much_of_the_period_was_observed(anon):
     # == null, not === null: the release before's api sends no coverage at all
     assert "monitor.coverage_percent == null ||" in page
     assert "monitor.coverage_percent >= 100" in page
-    assert (
-        "of the period, ${monitor.hours_without_checks} ${hours} without checks" in page
-    )
+    assert "observed ${monitor.coverage_percent}% of the period`" in page

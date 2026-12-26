@@ -13,8 +13,8 @@ from django.db.models import Max, Q
 from monitors import incident_rules, retention, services, uptime, verdict
 from monitors.incidents import Action
 from monitors.models import Check, CheckHour, Incident, Monitor
-from monitors.uptime import Coverage
 from tests.conftest import create_monitor
+from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db
 
@@ -196,22 +196,21 @@ def test_a_window_of_invalid_checks_only_has_no_uptime(monitor, days):
     )
 
 
-def test_hours_of_invalid_checks_only_give_no_totals(monitor):
+def test_hours_of_invalid_checks_only_count_no_check_and_have_no_p95(monitor):
     add(monitor, NOW - timedelta(days=9), "invalid")
     retention.roll_up(NOW)
     retention.prune(NOW)
 
-    assert uptime.totals(Q(monitor=monitor), 30, NOW) == {}
+    assert uptime.totals(Q(monitor=monitor), 30, NOW) == {
+        monitor.pk: uptime.Totals(checks=0, invalid_checks=1, p95_latency_ms=None)
+    }
 
 
 # --- coverage -------------------------------------------------------------------------
 
 
 def made_two_days_ago() -> Monitor:
-    monitor = create_monitor(interval_s=60)
-    Monitor.objects.filter(pk=monitor.pk).update(created_at=NOW - timedelta(days=2))
-    monitor.refresh_from_db()
-    return monitor
+    return alive_from(create_monitor(interval_s=60), NOW - timedelta(days=2))
 
 
 def four_judged_hours_then_four_invalid(monitor: Monitor) -> None:
@@ -226,25 +225,22 @@ def four_judged_hours_then_four_invalid(monitor: Monitor) -> None:
             )
 
 
-def covered_last_day(monitor: Monitor) -> Coverage:
-    days = uptime.coverage(Q(pk=monitor.pk), NOW - timedelta(days=1), NOW)
-    return uptime.in_all(days.get(monitor.pk, {}))
+def last_day(monitor: Monitor) -> uptime.Time:
+    return uptime.in_all(uptime.time_per_day(Q(pk=monitor.pk), 1, NOW)[monitor.pk])
 
 
-def test_an_hour_of_invalid_checks_only_is_not_covered_nor_maintenance():
+@pytest.mark.parametrize("rolled", [False, True], ids=["raw", "rolled"])
+def test_the_time_of_an_invalid_check_is_unobserved_outside_maintenance(rolled):
     monitor = made_two_days_ago()
     four_judged_hours_then_four_invalid(monitor)
+    if rolled:
+        retention.roll_up(NOW)
 
-    assert covered_last_day(monitor) == Coverage(counted=24, maintenance=0, covered=4)
+    time = last_day(monitor)
 
-
-def test_a_summed_up_hour_of_invalid_checks_only_is_not_covered_nor_maintenance():
-    monitor = made_two_days_ago()
-    four_judged_hours_then_four_invalid(monitor)
-    retention.roll_up(NOW)
-
-    assert CheckHour.objects.filter(monitor=monitor).count() == 8
-    assert covered_last_day(monitor) == Coverage(counted=24, maintenance=0, covered=4)
+    # Each check stands for 70 s: 8 judged, 4 invalid, 4 more in maintenance.
+    assert (time.judged_ms, time.maintenance_ms) == (8 * 70_000, 4 * 70_000)
+    assert time.unobserved_ms == time.eligible_ms - time.judged_ms
 
 
 # --- the hourly roll-up ---------------------------------------------------------------

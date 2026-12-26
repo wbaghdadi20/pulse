@@ -127,8 +127,8 @@ def checks_aged(first: int, last: int) -> st.SearchStrategy[list[tuple[int, str,
 @given(
     # Some in the hour under way, which is not summed up yet.
     in_the_week=checks_aged(0, 7 * DAY - 1),
-    # The oldest raw checks are kept up to an hour past their seven days.
-    before_it=checks_aged(7 * DAY + 1, 29 * DAY),
+    # The week starts at the top of an hour, up to an hour earlier.
+    before_it=checks_aged(7 * DAY + HOUR, 29 * DAY),
 )
 @example(
     in_the_week=[(DAY + n, "up", ms) for n, ms in enumerate(ONE_TIMEOUT_IN_20)],

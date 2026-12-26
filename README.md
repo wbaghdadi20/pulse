@@ -1603,8 +1603,8 @@ second alert goes out, and the page shows `up`.
 
 `GET /t/<slug>/monitors/<id>/breakdown/` counts a monitor's checks over the last
 7, 30 or 90 days: by outcome, by status class and code, and by cause of failure,
-with the uptime, the share run during maintenance, the share of correct answers
-that were slow, and the p95 latency of every check and of correct answers only.
+with the uptime, the share of time in maintenance, the share of the time up that
+was slow, and the p95 latency of every check and of correct answers only.
 Every member of the organization may read it, as every monitor
 ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)); what it counts
 and why: [ADR 0038](docs/adr/0038-slow-responses-and-status-codes.md).
@@ -1627,8 +1627,10 @@ monitor checked every minute, it answers (each object on one line here):
     "outcomes": {"up": 42199, "degraded": 0, "down": 926, "invalid": 0},
     "uptime_percent": 97.85,
     "maintenance_percent": 1.08,
-    "coverage_percent": 100.0,
-    "hours_without_checks": 0,
+    "coverage_percent": 99.8,
+    "unobserved_minutes": 85.0,
+    "checks_due": 43227,
+    "completion_percent": 99.76,
     "slow_percent": 0.0,
     "status_classes": {"1xx": 0, "2xx": 40777, "3xx": 1422, "4xx": 74, "5xx": 425, "other": 73},
     "status_codes": [
@@ -1654,14 +1656,15 @@ monitor checked every minute, it answers (each object on one line here):
 - `up`, `degraded` and `down` add up to `checks`. `invalid` counts the checks
   that judged nothing, because Pulse's own network failed at the same time
   ([ADR 0057](docs/adr/0057-pulse-side-network-failures.md)): they are in no
-  other figure, as if no check had run. `uptime_percent` and
-  `maintenance_percent` are the uptime endpoint's over the same window.
-  `slow_percent` is the share of correct answers (`up` and `degraded`) that were
-  `degraded`: slower than the monitor's threshold (_Slow responses_), so 0 for a
-  monitor that has none.
-- `coverage_percent` and `hours_without_checks` say how much of the window Pulse
-  had a fresh result for (_Status page_, Coverage); with `per=day` each day has
-  its own, so a gap shows on the day it happened.
+  other count, and the time they stand for is unobserved. The percentages are
+  shares of time (_Status page_, How time counts): `uptime_percent` and
+  `maintenance_percent` are the uptime endpoint's over the same window, and
+  `slow_percent` is the share of the time up that was `degraded`: slower than the
+  monitor's threshold (_Slow responses_), so 0 for a monitor that has none.
+- `coverage_percent` and `unobserved_minutes` say how much of the window Pulse
+  has a result for; with `per=day` each day has its own, so a gap shows on the day
+  it happened. `checks_due` is how many checks the monitor's intervals asked for,
+  and `completion_percent` the share of them that ran, `invalid` ones included.
 - `status_classes` always has its six keys, summed from `status_codes`. `other`
   counts the codes from 600 to 999, which the standard does not define and which
   are always `down`. `status_codes` lists the codes received, whatever the
@@ -1675,11 +1678,13 @@ monitor checked every minute, it answers (each object on one line here):
 - `p95_latency_ms.passing` leaves the failures out: during an outage `all` is
   about the timeout, while `passing` still says how fast the service answers
   when it does.
+- Every window starts at the top of an hour (`from`): the last 7 days asked for at
+  12:40 start at 12:00, seven days ago.
 - A p95 is the nearest rank: the smallest latency that at least 95% of the checks
   did not exceed. Over 7 days the checks themselves are counted, and the p95s are
   exact: a time one of them took. Over 30 and 90 days, once the hourly roll-up has reached into the window, its rows are
   read with the checks not summed up yet ([docs/OPERATIONS.md, _Data retention_](docs/OPERATIONS.md#data-retention)): the counts are the
-  same, the window starts at the top of an hour (`from`), and the p95s are within
+  same, and the p95s are within
   5% of that latency, then rounded to a whole millisecond. Hours summed up before
   codes and causes were kept, which only development and load-test databases have, count in `checks`, `outcomes`, the percentages
   and `p95_latency_ms.all`, but have no codes, causes or `passing` latencies: there
@@ -1687,7 +1692,7 @@ monitor checked every minute, it answers (each object on one line here):
 
 With `per=day`, `per_day` lists every UTC day of the window, oldest first, each
 with its checks, outcomes, classes, the p95 of its correct answers and its own
-`coverage_percent` and `hours_without_checks`. The first
+`coverage_percent` and `unobserved_minutes`. The first
 and the last are parts of days: the first starts at `from`, the last ends now. A
 whole day with 0 checks is one Pulse did not check (the worker was stopped, or the
 monitor did not exist yet). Without `per=day`, `per_day` is `null`.
@@ -1706,7 +1711,7 @@ Its last entry, today's so far:
     "status_classes": {"1xx": 0, "2xx": 24, "3xx": 1, "4xx": 0, "5xx": 0, "other": 0},
     "p95_latency_ms": {"passing": 322},
     "coverage_percent": 100.0,
-    "hours_without_checks": 0
+    "unobserved_minutes": 0.0
 }
 ```
 
@@ -1752,8 +1757,8 @@ Each answers the monitor or the team, with `"availability_target": "99.900"`.
 ### The reliability report
 
 `GET /t/<slug>/reliability/` answers, for each monitor, each team and the whole
-organization, the share of checks that were up, how many were slow, how much time
-was in maintenance or had no recent result, and the incidents, over the last 7, 30
+organization, the share of time it was up and the share it was slow, how much time
+was in maintenance or unobserved, and the incidents, over the last 7, 30
 or 90 days or a calendar month. It is the hand count acksession used to make for
 its monthly reliability notes. Every member and every API key may read it; what it
 counts and why: [ADR 0055](docs/adr/0055-reliability-reporting.md).
@@ -1774,25 +1779,32 @@ curl -s "localhost:8100/t/my-team/reliability/?month=2026-11&team=3" -H "Authori
 
 What the figures mean:
 
-- **Availability counts checks.** Of a monitor's checks outside maintenance that
-  judged something (`judged_checks`), the share not `down`. `degraded` counts as
-  up; `slow_percent` is the share of the passing ones that were `degraded`.
-  `invalid` checks (ADR 0057) are in neither; they count in `invalid_checks`.
+- **Availability is a share of time** (_Status page_, How time counts;
+  [ADR 0065](docs/adr/0065-reports-by-time.md)). Each check counts for the time until
+  the next one, at most its interval plus 10 seconds. Of the time observed outside
+  maintenance (`observed_minutes`), the share not `down`. `degraded` counts as up;
+  `slow_percent` is the share of the time up that was `degraded`. `down_minutes` is
+  the time down.
 - `availability_ratio` is that share, from 0 to 1, never rounded.
   `availability_percent` is a string: floored to two decimals, `"99.99+"` above
-  99.99% and below 100%, and `"100.00"` only when no judged check was down. Every
-  other percent is floored to two decimals. A ratio is `null` with no judged check.
+  99.99% and below 100%, and `"100.00"` only when no time was down. Every
+  other percent is floored to two decimals. A ratio is `null` with no time observed.
+- `checks`, `judged_checks` (outside maintenance), `down_checks` and
+  `invalid_checks` ([ADR 0057](docs/adr/0057-pulse-side-network-failures.md)) are
+  counts of checks, for reference: no share is taken of them but
+  `completion_percent`, the share of `checks_due` that ran.
 - **A team's and the organization's availability is the mean of their
-  monitors'**, each monitor counting once whatever its interval, so a monitor
-  checked every 30 s does not outweigh one checked every 5 minutes. The slow
+  monitors'**, each monitor counting once however long it was monitored. The slow
   share is a mean of monitors too; `maintenance_percent` and `coverage_percent`
-  are pooled over monitor-hours. `worst_monitor` is the one with the lowest
-  availability.
-- **Time without checks is never up.** `coverage_percent` is the share of the
-  monitor-hours alive outside maintenance that had a recent result, as the uptime
-  endpoint judges it (_Status page_, Coverage), and `hours_without_checks` the
-  rest. `low_coverage` is true below `PULSE_LOW_COVERAGE_PERCENT` (90), or with no
-  hour to judge, and `notes` names each such monitor and team.
+  are taken of all their monitors' time together. `worst_monitor` is the one with
+  the lowest availability.
+- **Time nobody observed is never up.** `coverage_percent` is the share of the
+  time monitored outside maintenance that a result stands for, and
+  `unobserved_minutes` the rest. `low_coverage` is true below
+  `PULSE_LOW_COVERAGE_PERCENT` (90), or with no time to observe, and `notes` names
+  each such monitor and team.
+- **Hours summed up before Pulse recorded time are estimated** from their counts of
+  checks; `notes` then says up to which day.
 - **Each monitor over its own lifetime**: from its creation, to its deletion if it
   was deleted (with `deleted_at`). A deleted monitor still counts for the time it
   existed, after its purge too: its figures and incidents stay, its name and its
@@ -1803,7 +1815,7 @@ What the figures mean:
   incidents by the moment they opened; in the organization it counts once. `team`
   on a monitor is the last team it has figures in for the period. A team the
   monitor left keeps the incidents opened in it, and is listed for them even with
-  no monitor-hour in the period (`monitors` 0).
+  no time of a monitor in the period (`monitors` 0).
 - **Incidents** are given per kind. `count` is those open at any time in the
   period, `open` those still open at its end; `total_seconds` and
   `longest_seconds` their time inside it, in monitor-seconds (two monitors down
@@ -1813,19 +1825,19 @@ What the figures mean:
 - **Targets** (_Availability targets_): a team or a monitor with one has
   `target`, else `null`. `met` is true when the exact availability ratio is at or
   above the target, so exactly at it is met, and false below. Below the coverage
-  line, or with no judged check, there is no verdict: `met` is `null` and
+  line, or with no time observed, there is no verdict: `met` is `null` and
   `reason` is `"insufficient_coverage"`; a missed target there is no verdict
   either. The organization has no target.
-- **The error budget** is the share of judged checks the target allows down,
+- **The error budget** is the share of the observed time the target allows down,
   100 − target: 0.1% for 99.9. `budget_used_percent` is the share down as a
   percent of it, above 100 when overspent, and `budget_percent_left` is
   100 minus it, negative when overspent; used is rounded up and left down, so the
-  two add up to 100. A monitor's budget is also in minutes of the hours it was
-  observed (with a recent result, outside maintenance): `budget_minutes` is the
-  allowed share of them, rounded down, `down_minutes` the down share, rounded up,
-  and `unobserved_minutes` the hours without checks × 60, outside the budget. A
-  month of 30 days fully covered, with 0.05% of checks down against 99.9: met,
-  21.6 of 43.2 minutes, 50% used. These minutes are not incident time. A team's
+  two add up to 100. A monitor's budget is also in minutes of the time it was
+  observed: `budget_minutes` is the allowed share of them, rounded down,
+  `down_minutes` those down, rounded up, and `unobserved_minutes` those nobody
+  observed, outside the budget. A month of 30 days fully observed, down for 0.05%
+  of it against 99.9: met, 21.6 of 43.2 minutes, 50% used. These minutes are not
+  incident time, which runs from an incident's opening to its end. A team's
   budget is in percent only: its availability is the mean of its monitors', so it
   has no minutes that agree with its verdict; each monitor shows its own.
 - **The target set now judges every period**: targets have no history, so
@@ -2241,8 +2253,8 @@ commands refuse.
 ### Uptime query and its index
 
 `GET /t/<slug>/monitors/<id>/uptime/` runs a single aggregate query; no check rows are
-loaded into Python. A second read-only statement gives its coverage
-(`uptime.COVERAGE`, _Status page_), one row per day. The SQL and the plans below
+loaded into Python. A second read-only statement gives its time
+(`uptime.TIME`, _Status page_), one row per day. The SQL and the plans below
 were measured when the index was added (migration `monitors.0002`), when a check
 still had an `ok` column; that column is gone (`monitors.0020`), and today's query
 counts `outcome` instead and takes the p95 with `percentile_disc`, as `make explain`
@@ -2531,14 +2543,14 @@ A planned deploy is not an outage. `PATCH /t/<slug>/monitors/<id>/` with
 maintenance until then; `null` ends it now. While it lasts:
 
 - Checks still run and are saved, each marked `during_maintenance`, and uptime
-  leaves them out: `maintenance_percent` sits next to every `uptime_percent` (the
+  leaves their time out: `maintenance_percent` sits next to every `uptime_percent` (the
   uptime endpoint, the status page), so a long window cannot quietly flatter the
   figure. With every check of the 7, 30 or 90 days in maintenance, uptime is
   `null`, not 100.
 - No incident of either kind opens, and no alert is sent for one.
 - An outage that began before the window is still an outage: while an
   availability incident opened before the window is open, its checks are not
-  marked, so they count in uptime, and it resolves as usual once enough checks
+  marked, so their time counts in uptime, and it resolves as usual once enough checks
   pass, during the window too. A latency incident opened before the window resolves
   the same way, after enough fast checks; it does not change which checks are marked.
 - An incident opened by hand during the window, to announce the deploy, stays open
@@ -2720,8 +2732,8 @@ again: no rows either, and one check where there had been six.
 
 `GET /t/<slug>/status` is public: no login. For each of the organization's monitors
 with `is_public` set, whatever its team or contact, it returns `state`,
-`stale`, `not_checked_since`, `uptime_percent` (checks run during maintenance left out), `maintenance_percent`,
-`p95_latency_ms`, `coverage_percent` and `hours_without_checks` over the last 90 days, and its three latest incidents opened
+`stale`, `not_checked_since`, `uptime_percent` (time in maintenance left out), `maintenance_percent`,
+`p95_latency_ms`, `coverage_percent` and `unobserved_minutes` over the last 90 days, and its three latest incidents opened
 since it was last made public: an incident opened while it was private, whose
 cause a team member may have typed, is never listed, and still sets its `state`
 while it is open. It never returns a monitor's URL, team or contact, and a private monitor is
@@ -2768,18 +2780,27 @@ to 3,600 s keeps its next slot; the freshness limit always uses the current
 interval, so a monitor `unknown` under the old interval can be `up` again under
 the new one without a new check.
 
-**Coverage.** Uptime counts the checks Pulse made: hours with no check are not
-counted as up, they are counted apart. `coverage_percent` is the share of the
-window's whole UTC hours during which the monitor had a fresh result (an hour is
-covered when it, or an hour before it within the freshness limit, holds a check),
-and `hours_without_checks` the hours that had none. A monitor checked every minute
-for 4 hours and then not at all for 20 reads 100% up, 16.67% covered and 20 hours
-without checks over that day. One checked every 2 hours, or once a day, as
-configured, is fully covered. Hours whose checks all ran during maintenance are
-left out of both; hours before the monitor was created are not counted, and its
-creation hour and the current hour count only once covered. The uptime endpoint,
-the breakdown (each day too) and this page carry both fields
-([ADR 0047](docs/adr/0047-truthful-status.md)).
+**How time counts.** Each check stands for the time from its start until the next
+check starts, at most its interval plus 10 seconds (plus half the interval, below
+20 seconds), and never past the monitor's deletion. The time it stands for is up,
+slow or down as the check was, or in maintenance if it ran in a window. The interval
+is the one in force when the check ran, so changing it later moves no past figure.
+
+- `uptime_percent`: of the time observed outside maintenance, the share not down.
+- `maintenance_percent`: of the time monitored, the share in maintenance.
+- `coverage_percent`: of the time monitored outside maintenance, the share a result
+  stands for. The rest is `unobserved_minutes`: no check ran in time, or the check was
+  `invalid`. It is never counted as up. Coverage is rounded down, the minutes up, so
+  100 and 0 mean all of it.
+
+A monitor's time starts 10 seconds after its creation or restore, when its first
+check can have run, and stops at its deletion. A monitor checked every minute for 4
+hours and then not at all for 20 reads 100% up, 16.66% covered and 1,200 minutes
+unobserved over that day; one checked once a day, as configured, is fully covered.
+The uptime endpoint, the breakdown and the reliability report count the same way
+([ADR 0065](docs/adr/0065-reports-by-time.md), part 2). The uptime endpoint and the
+breakdown also give `checks_due` and `completion_percent`; the public page says how
+much was observed, not how many requests Pulse made.
 
 ```bash
 curl -s localhost:8100/t/my-team/status | python -m json.tool
@@ -2814,8 +2835,8 @@ the monitors that are not up, the worst first ("Of 4: 1 down, 1 degraded, 1 not
 checked recently"); a state it does not know is counted under its own name,
 uncoloured. An `unknown` monitor says "not checked recently, last check <time>"
 (or "not checked yet"), and a `stale` one "not checked since <time>". Under
-90 days of coverage it adds "observed <n>% of the period, <h> hours without
-checks" to the monitor's numbers.
+90 days of coverage it adds "observed <n>% of the period" to the monitor's
+numbers.
 
 Most of those requests cost almost nothing. `/t/<slug>/status` sends an `ETag`, the page
 sends it back as `If-None-Match`, and while nothing has changed the answer is

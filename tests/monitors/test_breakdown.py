@@ -26,22 +26,30 @@ from tests.conftest import (
     create_team,
     membership_of,
 )
+from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def monitor(monitor: Monitor) -> Monitor:
+    """Monitored since before every window here."""
+    return alive_from(monitor, datetime(2026, 8, 1, tzinfo=UTC))
+
 
 # Thursday 3 December 2026, 12:30 UTC: "now" for the hand-computed windows.
 NOW = datetime(2026, 12, 3, 12, 30, tzinfo=UTC)
 NO_CLASS = {"1xx": 0, "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, "other": 0}
-# The monitors here are created when the test runs, after NOW: no hour of the
-# window counts for coverage (tests at the end of this file cover it).
-NOT_CREATED_YET = {"coverage_percent": None, "hours_without_checks": 0}
 NO_CHECK = {
     "checks": 0,
     "outcomes": {"up": 0, "degraded": 0, "down": 0, "invalid": 0},
     "status_classes": NO_CLASS,
     "p95_latency_ms": {"passing": None},
-    **NOT_CREATED_YET,
+    "coverage_percent": 0.0,
+    "unobserved_minutes": 1440.0,
 }
+# A window's first day starts at 12:00, its last ends at 12:30.
+NO_CHECK_FROM_NOON = NO_CHECK | {"unobserved_minutes": 720.0}
 NO_ERRORS = {
     "timeout": 0,
     "connection_refused": 0,
@@ -103,7 +111,8 @@ def a_week_of_raw_checks(settings):
 
 @pytest.fixture
 def month_of_checks(monitor: Monitor) -> Monitor:
-    """Fifteen checks in four hours, then the hourly job as of NOW: the first two
+    """Fifteen checks in four hours, a minute apart at an interval of 30 s: each stands
+    for 40 s. Then the hourly job as of NOW: the first two
     hours are left as hourly rows only, the third is in both (read from its row over
     30 and 90 days, from its checks over 7), the fourth is not summed up yet."""
     # 24 October, 40 days back: in the 90-day window only.
@@ -146,15 +155,18 @@ def days_of(answer: dict[str, Any]) -> dict[date, dict[str, Any]]:
 def test_seven_days_are_the_raw_checks_counted_exactly(month_of_checks):
     assert read(month_of_checks, 7) == {
         "days": 7,
-        "from": NOW - timedelta(days=7),
+        "from": at(26, 11, 12, 0),  # the top of the window's first hour
         "to": NOW,
         "checks": 9,
         "outcomes": {"up": 5, "degraded": 1, "down": 3, "invalid": 0},
         # 8 outside maintenance, 3 of them down
         "uptime_percent": 62.5,
-        "maintenance_percent": 11.11,  # 1 of 9
-        **NOT_CREATED_YET,
-        "slow_percent": 16.67,  # 1 of the 6 correct answers
+        "maintenance_percent": 0.01,  # 40 s of 7 days and 30 minutes
+        "coverage_percent": 0.05,  # 320 s
+        "unobserved_minutes": 10_104.0,
+        "checks_due": 20_220,
+        "completion_percent": 0.04,
+        "slow_percent": 20.0,  # 1 of the 5 correct answers outside maintenance
         "status_classes": classes(**{"2xx": 5, "3xx": 1, "5xx": 1}),
         "status_codes": [
             {"code": 200, "name": "OK", "checks": 5},
@@ -179,9 +191,12 @@ def test_thirty_days_add_the_hours_and_the_checks_not_summed_up(month_of_checks)
         "outcomes": {"up": 6, "degraded": 1, "down": 6, "invalid": 0},
         # 11 outside maintenance, 5 of them down
         "uptime_percent": 54.55,
-        "maintenance_percent": 15.38,  # 2 of 13
-        **NOT_CREATED_YET,
-        "slow_percent": 14.29,  # 1 of 7
+        "maintenance_percent": 0.0,  # 80 s of 30 days and 30 minutes
+        "coverage_percent": 0.01,  # 440 s
+        "unobserved_minutes": 43_221.34,
+        "checks_due": 86_460,
+        "completion_percent": 0.01,
+        "slow_percent": 16.67,  # 1 of 6
         "status_classes": classes(**{"2xx": 6, "3xx": 1, "5xx": 3}),
         "status_codes": [
             {"code": 200, "name": "OK", "checks": 6},
@@ -211,9 +226,12 @@ def test_ninety_days_reach_the_oldest_hour_and_its_code_from_600_on(month_of_che
         "checks": 15,
         "outcomes": {"up": 7, "degraded": 1, "down": 7, "invalid": 0},
         "uptime_percent": 53.85,  # 7 of the 13 outside maintenance
-        "maintenance_percent": 13.33,  # 2 of 15
-        **NOT_CREATED_YET,
-        "slow_percent": 12.5,  # 1 of 8
+        "maintenance_percent": 0.0,
+        "coverage_percent": 0.0,
+        "unobserved_minutes": 129_620.0,
+        "checks_due": 259_260,
+        "completion_percent": 0.0,
+        "slow_percent": 14.29,  # 1 of 7
         "status_classes": classes(**{"2xx": 7, "3xx": 1, "5xx": 3, "other": 1}),
         "status_codes": [
             {"code": 200, "name": "OK", "checks": 7},
@@ -237,14 +255,21 @@ def test_per_day_over_seven_days_is_exact_and_lists_every_day(month_of_checks):
     answer = read(month_of_checks, 7, per_day=True)
 
     by_date = days_of(answer)
-    assert list(by_date) == [date(2026, 11, 26) + timedelta(days=n) for n in range(8)]
+    assert by_date.pop(date(2026, 11, 26)) == {
+        "date": date(2026, 11, 26),
+        **NO_CHECK_FROM_NOON,
+    }
+    assert list(by_date) == [
+        date(2026, 11, 26) + timedelta(days=n) for n in range(1, 8)
+    ]
     assert by_date.pop(date(2026, 12, 1)) == {
         "date": date(2026, 12, 1),
         "checks": 7,
         "outcomes": {"up": 4, "degraded": 1, "down": 2, "invalid": 0},
         "status_classes": classes(**{"2xx": 4, "3xx": 1, "5xx": 1}),
         "p95_latency_ms": {"passing": 900},  # the 5th of 80, 100, 100, 100, 900
-        **NOT_CREATED_YET,
+        "coverage_percent": 0.27,  # 240 s of a day less 40 s
+        "unobserved_minutes": 1435.34,
     }
     assert by_date.pop(date(2026, 12, 3)) == {
         "date": date(2026, 12, 3),
@@ -252,7 +277,8 @@ def test_per_day_over_seven_days_is_exact_and_lists_every_day(month_of_checks):
         "outcomes": {"up": 1, "degraded": 0, "down": 1, "invalid": 0},
         "status_classes": classes(**{"2xx": 1}),
         "p95_latency_ms": {"passing": 160},
-        **NOT_CREATED_YET,
+        "coverage_percent": 0.17,  # 80 s of 12 hours and 30 minutes
+        "unobserved_minutes": 748.67,
     }
     assert by_date == {day: {"date": day, **NO_CHECK} for day in by_date}
     assert answer | {"per_day": None} == read(month_of_checks, 7)
@@ -267,7 +293,8 @@ def pop_the_days_of_23_november_and_1_and_3_december(
         "outcomes": {"up": 1, "degraded": 0, "down": 3, "invalid": 0},
         "status_classes": classes(**{"2xx": 1, "5xx": 2}),
         "p95_latency_ms": {"passing": middle_of_bucket(120)},
-        **NOT_CREATED_YET,
+        "coverage_percent": 0.13,  # 120 s of a day less 40 s
+        "unobserved_minutes": 1437.34,
     }
     assert by_date.pop(date(2026, 12, 1)) == {
         "date": date(2026, 12, 1),
@@ -275,7 +302,8 @@ def pop_the_days_of_23_november_and_1_and_3_december(
         "outcomes": {"up": 4, "degraded": 1, "down": 2, "invalid": 0},
         "status_classes": classes(**{"2xx": 4, "3xx": 1, "5xx": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(900)},
-        **NOT_CREATED_YET,
+        "coverage_percent": 0.27,  # 240 s of a day less 40 s
+        "unobserved_minutes": 1435.34,
     }
     assert by_date.pop(date(2026, 12, 3)) == {
         "date": date(2026, 12, 3),
@@ -283,7 +311,8 @@ def pop_the_days_of_23_november_and_1_and_3_december(
         "outcomes": {"up": 1, "degraded": 0, "down": 1, "invalid": 0},
         "status_classes": classes(**{"2xx": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(160)},
-        **NOT_CREATED_YET,
+        "coverage_percent": 0.17,  # 80 s of 12 hours and 30 minutes
+        "unobserved_minutes": 748.67,
     }
 
 
@@ -291,7 +320,13 @@ def test_per_day_over_30_days_reads_each_days_hours(month_of_checks):
     answer = read(month_of_checks, 30, per_day=True)
 
     by_date = days_of(answer)
-    assert list(by_date) == [date(2026, 11, 3) + timedelta(days=n) for n in range(31)]
+    assert by_date.pop(date(2026, 11, 3)) == {
+        "date": date(2026, 11, 3),
+        **NO_CHECK_FROM_NOON,
+    }
+    assert list(by_date) == [
+        date(2026, 11, 3) + timedelta(days=n) for n in range(1, 31)
+    ]
     pop_the_days_of_23_november_and_1_and_3_december(by_date)
     assert by_date == {day: {"date": day, **NO_CHECK} for day in by_date}
     assert answer | {"per_day": None} == read(month_of_checks, 30)
@@ -301,14 +336,19 @@ def test_per_day_over_90_days_reaches_the_oldest_hour(month_of_checks):
     answer = read(month_of_checks, 90, per_day=True)
 
     by_date = days_of(answer)
-    assert list(by_date) == [date(2026, 9, 4) + timedelta(days=n) for n in range(91)]
+    assert by_date.pop(date(2026, 9, 4)) == {
+        "date": date(2026, 9, 4),
+        **NO_CHECK_FROM_NOON,
+    }
+    assert list(by_date) == [date(2026, 9, 4) + timedelta(days=n) for n in range(1, 91)]
     assert by_date.pop(date(2026, 10, 24)) == {
         "date": date(2026, 10, 24),
         "checks": 2,
         "outcomes": {"up": 1, "degraded": 0, "down": 1, "invalid": 0},
         "status_classes": classes(**{"2xx": 1, "other": 1}),
         "p95_latency_ms": {"passing": middle_of_bucket(100)},
-        **NOT_CREATED_YET,
+        "coverage_percent": 0.09,  # 80 s of a day
+        "unobserved_minutes": 1438.67,
     }
     pop_the_days_of_23_november_and_1_and_3_december(by_date)
     assert by_date == {day: {"date": day, **NO_CHECK} for day in by_date}
@@ -418,7 +458,7 @@ def test_a_check_where_the_summed_hours_end_is_counted_once(monitor):
     assert days_of(answer)[date(2026, 12, 3)]["checks"] == 2
 
 
-def test_from_the_hours_a_window_starts_at_the_top_of_its_first_hour(monitor):
+def test_a_window_starts_at_the_top_of_its_first_hour_summed_up_or_not(monitor):
     add(monitor, at(3, 11, 12, 10), "up", 200, 10)  # 30 days and 20 minutes back
     add(monitor, at(3, 11, 12, 40), "up", 200, 10)
     raw = read(monitor, 30)
@@ -429,9 +469,9 @@ def test_from_the_hours_a_window_starts_at_the_top_of_its_first_hour(monitor):
     summed_uptime = services.get_uptime(monitor, 30, now=NOW)
 
     assert (raw["from"], raw["checks"], raw_uptime["checks"]) == (
-        at(3, 11, 12, 30),
-        1,
-        1,
+        at(3, 11, 12, 0),
+        2,
+        2,
     )
     assert (summed["from"], summed["checks"], summed_uptime["checks"]) == (
         at(3, 11, 12, 0),
@@ -553,7 +593,8 @@ def test_a_503_back_soon_is_named_service_unavailable_and_back_soon_is_nowhere(
 
 
 @pytest.mark.parametrize("days", [7, 30])
-def test_a_window_with_no_check_answers_zeros_and_nulls(monitor, days):
+def test_a_window_before_the_monitor_answers_zeros_and_nulls(monitor, days):
+    alive_from(monitor, NOW)
     other = create_monitor(name="other")
     add(other, NOW - timedelta(days=3), "up", 200, 10)
     retention.roll_up(NOW)
@@ -567,7 +608,10 @@ def test_a_window_with_no_check_answers_zeros_and_nulls(monitor, days):
         "outcomes": {"up": 0, "degraded": 0, "down": 0, "invalid": 0},
         "uptime_percent": None,
         "maintenance_percent": None,
-        **NOT_CREATED_YET,
+        "coverage_percent": None,
+        "unobserved_minutes": 0.0,
+        "checks_due": 0,
+        "completion_percent": None,
         "slow_percent": None,
         "status_classes": classes(),
         "status_codes": [],
@@ -576,7 +620,13 @@ def test_a_window_with_no_check_answers_zeros_and_nulls(monitor, days):
         "p95_latency_ms": {"all": None, "passing": None},
     }
     assert answer["per_day"] == [
-        {"date": entry["date"], **NO_CHECK} for entry in answer["per_day"]
+        {
+            "date": entry["date"],
+            **NO_CHECK,
+            "coverage_percent": None,
+            "unobserved_minutes": 0.0,
+        }
+        for entry in answer["per_day"]
     ]
     assert len(answer["per_day"]) == days + 1
 
@@ -606,7 +656,7 @@ def test_hours_summed_up_before_codes_were_kept_count_checks_but_no_response(
     assert answer["errors"] == errors(dns=1)
 
 
-def test_slow_percent_is_the_share_of_correct_answers_that_were_slow(monitor):
+def test_slow_percent_is_the_share_of_the_time_up_that_was_slow(monitor):
     """SG-6: 90 up, 6 degraded, 4 down."""
     for n, outcome in enumerate(["up"] * 90 + ["degraded"] * 6 + ["down"] * 4):
         add(monitor, NOW - timedelta(minutes=n + 1), outcome, 200, 10)
@@ -782,29 +832,25 @@ def test_before_any_hour_is_summed_up_the_queries_are_fixed_too(
 # --- coverage -----------------------------------------------------------------------
 
 
-def test_each_day_shows_its_hours_without_checks_and_the_top_level_sums_them(db):
-    now = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
-    shop = create_monitor(interval_s=60)
-    Monitor.objects.filter(pk=shop.pk).update(created_at=now - timedelta(days=30))
+def test_each_day_shows_its_time_and_the_top_level_sums_them(db):
+    now = datetime(2026, 12, 10, 6, 0, tzinfo=UTC)
+    shop = alive_from(create_monitor(interval_s=3600), at(1, 12, 0, 0))
     for hour in range(24):
         if hour not in (2, 3, 4):
-            add(shop, at(8, 12, hour, 30), "up", 200, 100)
+            add(shop, at(8, 12, hour, 0), "up", 200, 100)
 
     answer = services.get_breakdown(shop, 7, per_day=True, now=now)
 
     by_date = days_of(answer)
-    assert (
-        by_date[date(2026, 12, 8)]["coverage_percent"],
-        by_date[date(2026, 12, 8)]["hours_without_checks"],
-    ) == (87.5, 3)
-    assert (
-        by_date[date(2026, 12, 9)]["coverage_percent"],
-        by_date[date(2026, 12, 9)]["hours_without_checks"],
-    ) == (0, 24)
-    # the current hour, not covered, does not count yet
-    assert (
-        by_date[date(2026, 12, 10)]["coverage_percent"],
-        by_date[date(2026, 12, 10)]["hours_without_checks"],
-    ) == (None, 0)
-    assert (answer["coverage_percent"], answer["hours_without_checks"]) == (12.5, 147)
+    # Three hours lost, less the ten seconds the check before them still stands for.
+    assert by_date[date(2026, 12, 8)]["coverage_percent"] == 87.51
+    assert by_date[date(2026, 12, 8)]["unobserved_minutes"] == 179.84
+    assert by_date[date(2026, 12, 9)]["coverage_percent"] == 0.01
+    assert by_date[date(2026, 12, 9)]["unobserved_minutes"] == 1439.84
+    assert by_date[date(2026, 12, 10)]["coverage_percent"] == 0
+    assert by_date[date(2026, 12, 10)]["unobserved_minutes"] == 360
+    assert answer["unobserved_minutes"] == pytest.approx(
+        7 * 1440 - 21 * 60 - 20 / 60, abs=0.01
+    )
+    assert (answer["checks"], answer["checks_due"]) == (21, 168)
     assert answer["uptime_percent"] == 100

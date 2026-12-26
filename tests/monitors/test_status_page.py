@@ -23,19 +23,26 @@ from tests.conftest import (
     mark_restored,
     membership_of,
 )
+from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db
 
 
+def monitored_for_100_days(monitor: Monitor) -> Monitor:
+    return alive_from(monitor, timezone.now() - timedelta(days=100))
+
+
 def make_monitor(name: str) -> Monitor:
-    return create_monitor(name=name, is_public=True)
+    return monitored_for_100_days(create_monitor(name=name, is_public=True))
 
 
 @pytest.fixture
 def monitor(db) -> Monitor:
     """Public, unlike the suite-wide `monitor`: a private one is never on the page.
     Checked just now: one never checked is `unknown`."""
-    return create_monitor(is_public=True, last_checked_at=timezone.now())
+    return monitored_for_100_days(
+        create_monitor(is_public=True, last_checked_at=timezone.now())
+    )
 
 
 def add_check(
@@ -96,9 +103,13 @@ def test_uptime_and_p95_cover_the_last_90_days(api, monitor):
     assert entry["p95_latency_ms"] == 300  # the 3rd of 3
 
 
-def test_checks_run_during_maintenance_are_left_out_of_uptime_and_shown(api, monitor):
-    for outcome in ("up", "up", "up", "down"):
-        add_check(monitor, outcome=outcome, latency_ms=10, age=timedelta(days=2))
+def test_time_in_maintenance_is_left_out_of_uptime_and_shown(api):
+    monitor = alive_from(
+        create_monitor(interval_s=86_400, is_public=True),
+        timezone.now() - timedelta(days=5),
+    )
+    for days, outcome in ((5, "up"), (4, "up"), (3, "up"), (2, "down")):
+        add_check(monitor, outcome=outcome, latency_ms=10, age=timedelta(days=days))
     add_check(
         monitor,
         outcome="down",
@@ -112,11 +123,12 @@ def test_checks_run_during_maintenance_are_left_out_of_uptime_and_shown(api, mon
     assert (entry["uptime_percent"], entry["maintenance_percent"]) == (75.0, 20.0)
 
 
-def test_a_monitor_never_checked_has_no_numbers(api, monitor):
+def test_a_monitor_never_checked_is_all_unobserved(api, monitor):
     entry = page_entry(api, monitor.name)
 
     assert entry["uptime_percent"] is None
-    assert entry["maintenance_percent"] is None
+    assert entry["maintenance_percent"] == 0.0
+    assert entry["coverage_percent"] == 0.0
     assert entry["p95_latency_ms"] is None
     assert entry["incidents"] == []
 
@@ -184,7 +196,7 @@ def test_the_page_does_not_leak_where_a_monitor_points(api, monitor):
         "maintenance_percent",
         "p95_latency_ms",
         "coverage_percent",
-        "hours_without_checks",
+        "unobserved_minutes",
         "incidents",
     }
 

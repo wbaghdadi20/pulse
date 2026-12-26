@@ -25,6 +25,7 @@ from tests.conftest import (
     membership_of,
 )
 from tests.monitors.simulation import SLOW_MS, Simulation
+from tests.monitors.test_daily_figures import alive_from
 
 pytestmark = pytest.mark.django_db
 
@@ -414,6 +415,7 @@ LATENCY = Incident.Kind.LATENCY
 @pytest.fixture
 def simulation(erp_login, simulate) -> Simulation:
     """erp-login, checked every minute until now."""
+    alive_from(erp_login, timezone.now() - timedelta(minutes=60))
     erp_login.interval_s = 60
     erp_login.save(update_fields=["interval_s"])
     simulated: Simulation = simulate(

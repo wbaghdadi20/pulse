@@ -1,163 +1,365 @@
-"""Coverage: how much of a window Pulse had a recent result for, beside uptime.
-Missing hours are reported, never counted as up."""
+"""Uptime and coverage by time (docs/adr/0065, part 2), as the uptime endpoint, the
+breakdown, the status page and the report give them. The rule itself:
+test_timeline.py."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from django.db.models import Q
 from django.utils import timezone
 
-from monitors import retention, services, state, status_page, uptime
-from monitors.models import Check, Monitor
-from monitors.uptime import Coverage
-from tests.conftest import create_monitor
+from monitors import (
+    estimates,
+    reliability,
+    retention,
+    services,
+    state,
+    status_page,
+    uptime,
+)
+from monitors.models import HOUR_MS, Check, CheckHour, Monitor
+from monitors.uptime import Time
+from tests.conftest import create_monitor, create_team
+from tests.monitors.test_daily_figures import (
+    alive_from,
+    deleted_at,
+    interval_changed_at,
+    moved,
+    restored_at,
+)
+from tests.monitors.test_timeline import TENTH, alive, at, every, one
 
 pytestmark = pytest.mark.django_db
 
-NOW = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
+MINUTE_MS = 60_000
 
 
-def made(created: datetime, **fields) -> Monitor:
-    monitor = create_monitor(**fields)
-    Monitor.objects.filter(pk=monitor.pk).update(created_at=created)
-    monitor.refresh_from_db()
+def in_window(monitor: Monitor, days: int, now: datetime) -> Time:
+    return uptime.in_all(uptime.time_per_day(Q(pk=monitor.pk), days, now)[monitor.pk])
+
+
+# --- the worked examples of ADR 0065 ----------------------------------------------------
+
+
+def an_outage_then_a_shorter_interval() -> Monitor:
+    monitor = alive(60, at("2026-11-01") - timedelta(seconds=10))
+    interval_changed_at(monitor, 10, at("2026-11-11"))
+    every(monitor, 60, "2026-11-01", "2026-11-10")
+    every(monitor, 60, "2026-11-10", TENTH + "02:00", "down")
+    every(monitor, 60, TENTH + "02:00", "2026-11-11")
+    every(monitor, 10, "2026-11-11", "2026-12-01")
     return monitor
 
 
-def checked(
-    monitor: Monitor, at: datetime, *, outcome: str = "up", maintenance: bool = False
-) -> None:
-    Check.objects.create(
+def twelve_hours_up_then_down_at_a_longer_interval() -> Monitor:
+    monitor = alive(60, at("2026-11-30") - timedelta(seconds=10))
+    interval_changed_at(monitor, 900, at("2026-11-30T12:00"))
+    every(monitor, 60, "2026-11-30", "2026-11-30T12:00")
+    every(monitor, 900, "2026-11-30T12:00", "2026-12-01", "down")
+    return monitor
+
+
+def one_check_in_sixty() -> Monitor:
+    monitor = alive(60, at("2026-11-30"))
+    every(monitor, 3600, "2026-11-30T00:00:10", "2026-12-01")
+    return monitor
+
+
+def deleted_for_twenty_days() -> Monitor:
+    monitor = alive(60, at("2026-11-01") - timedelta(seconds=10))
+    every(monitor, 60, "2026-11-01", TENTH + "12:00")
+    deleted_at(monitor, at(TENTH + "12:00"))
+    restored_at(monitor, at("2026-11-30T12:00"))
+    every(monitor, 60, "2026-11-30T12:00:05", "2026-12-01")
+    return Monitor.objects.get(pk=monitor.pk)
+
+
+EXAMPLES: list[tuple[Callable[[], Monitor], dict[str, Any]]] = [
+    (
+        an_outage_then_a_shorter_interval,
+        {
+            "uptime_percent": 99.72,
+            "coverage_percent": 100.0,
+            "unobserved_minutes": 0.0,
+            "checks": 187_200,
+            "checks_due": 187_200,
+            "completion_percent": 100.0,
+        },
+    ),
+    (
+        twelve_hours_up_then_down_at_a_longer_interval,
+        {
+            "uptime_percent": 50.0,
+            "coverage_percent": 100.0,
+            "unobserved_minutes": 0.0,
+            "checks": 768,
+            # One more at its creation, ten seconds before the first.
+            "checks_due": 769,
+            "completion_percent": 99.86,
+        },
+    ),
+    (
+        one_check_in_sixty,
+        {
+            "uptime_percent": 100.0,
+            "coverage_percent": 1.94,
+            "unobserved_minutes": 1411.84,
+            "checks": 24,
+            "checks_due": 1440,
+            "completion_percent": 1.66,
+        },
+    ),
+    (
+        deleted_for_twenty_days,
+        {
+            "uptime_percent": 100.0,
+            "coverage_percent": 100.0,
+            "unobserved_minutes": 0.0,
+            "checks": 14_400,
+            "checks_due": 14_400,
+            "completion_percent": 100.0,
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize("rolled", [False, True], ids=["raw", "rolled"])
+@pytest.mark.parametrize(
+    ("history", "expected"), EXAMPLES, ids=[each[0].__name__ for each in EXAMPLES]
+)
+def test_the_uptime_and_the_breakdown_give_the_worked_examples(
+    history, expected, rolled
+):
+    monitor = history()
+    now = at("2026-12-01")
+    if rolled:
+        retention.roll_up(now + retention.SETTLE)
+
+    answer = services.get_uptime(monitor, 30, now)
+    broken_down = services.get_breakdown(monitor, 30, now=now)
+
+    assert {name: answer[name] for name in expected} == expected
+    assert {name: broken_down[name] for name in expected} == expected
+
+
+# --- one answer everywhere --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rolled", [False, True], ids=["raw", "rolled"])
+def test_the_four_answers_agree_on_the_same_seven_days(rolled, monkeypatch):
+    """Seven whole days, asked for at the midnight that ends them: with an outage, slow
+    checks, maintenance, invalid and lost checks, an interval change and a move."""
+    now = at("2026-11-11")
+    erp, web = create_team("ERP"), create_team("Web")
+    monitor = alive_from(
+        create_monitor(interval_s=60, team=erp, is_public=True), at("2026-11-04")
+    )
+    interval_changed_at(monitor, 300, at("2026-11-07T09:30"))
+    moved(monitor, web.pk, at("2026-11-08T14:30"))
+    every(monitor, 60, "2026-11-04T00:00:10", "2026-11-05")
+    every(monitor, 60, "2026-11-05", "2026-11-05T03:00", "down")
+    every(monitor, 60, "2026-11-05T03:00", "2026-11-05T09:00", "degraded")
+    every(monitor, 60, "2026-11-05T09:00", "2026-11-05T11:00", maintenance=True)
+    every(monitor, 60, "2026-11-05T11:00", "2026-11-05T12:00", "invalid")
+    every(monitor, 60, "2026-11-06", "2026-11-07T09:30", lost=(7, 8, 9, 200))
+    every(monitor, 300, "2026-11-07T09:30", "2026-11-11", lost=(40,))
+    if rolled:
+        retention.roll_up(now + retention.SETTLE)
+    monkeypatch.setattr(reliability, "LIVE_DAYS", 7)
+    monkeypatch.setattr(status_page, "WINDOW_DAYS", 7)
+
+    seen = services.get_uptime(monitor, 7, now)
+    broken_down = services.get_breakdown(monitor, 7, per_day=True, now=now)
+    (public,) = status_page.build_status_page(now)["monitors"]
+    # The report's last seven days end with the 10th's last moment, not the 11th.
+    report = services.get_reliability(
+        days=7, team=None, now=now - timedelta(microseconds=1)
+    )
+    (reported,) = report["monitors"]
+
+    for shared in ("coverage_percent", "unobserved_minutes"):
+        assert seen[shared] == broken_down[shared] == public[shared] == reported[shared]
+    for shared in ("checks", "checks_due", "completion_percent"):
+        assert seen[shared] == broken_down[shared] == reported[shared]
+    for shared in ("uptime_percent", "maintenance_percent"):
+        assert seen[shared] == broken_down[shared] == public[shared]
+    assert seen["uptime_percent"] == round(reported["availability_ratio"] * 100, 2)
+    assert broken_down["slow_percent"] == pytest.approx(
+        reported["slow_percent"], abs=0.01
+    )
+    assert sum(
+        day["unobserved_minutes"] for day in broken_down["per_day"]
+    ) == pytest.approx(seen["unobserved_minutes"], abs=0.08)
+    assert reported["observed_minutes"] + reported[
+        "unobserved_minutes"
+    ] == pytest.approx(7 * 1440 - 120 - 10 / 60, abs=0.02)
+
+
+def deleted_and_restored(monitor: Monitor, moment: datetime) -> None:
+    deleted_at(monitor, moment)
+    restored_at(monitor, moment + 5 * HOUR)
+
+
+def checked_every_hour(monitor: Monitor, moment: datetime) -> None:
+    interval_changed_at(monitor, 3600, moment)
+
+
+@pytest.mark.parametrize(
+    "change", [checked_every_hour, deleted_at, deleted_and_restored]
+)
+def test_no_later_change_moves_the_figures_of_days_gone_by(change):
+    monitor = twelve_hours_up_then_down_at_a_longer_interval()
+    now = at("2026-12-01")
+
+    def report() -> Any:
+        found = services.get_reliability(
+            month="2026-11", team=None, now=now + 24 * HOUR
+        )
+        (reported,) = found["monitors"]
+        return {**reported, "deleted_at": None}
+
+    before = report()
+
+    change(monitor, now + HOUR)
+
+    assert report() == before
+
+
+# --- windows ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("days", [7, 30])
+def test_a_window_starts_at_the_top_of_its_first_hour_for_time_and_checks(days):
+    now = at("2026-12-01T12:40")
+    start = retention.start_of_hour(now - timedelta(days=days))
+    monitor = alive(60)
+    for offset in range(-120, 60):
+        one(monitor, f"{start + timedelta(minutes=offset):%Y-%m-%dT%H:%M}", "down")
+
+    answer = services.get_uptime(monitor, days, now)
+
+    assert (answer["checks"], answer["uptime_percent"]) == (60, 0.0)
+    assert answer["checks_due"] == days * 1440 + 40
+    assert services.get_breakdown(monitor, days, now=now)["from"] == start
+
+
+def test_a_new_monitor_before_its_first_check_has_nothing_to_share():
+    monitor = alive(60, at(TENTH + "10:58:30"))
+
+    just_made = services.get_uptime(monitor, 7, at(TENTH + "10:58:35"))
+    later = services.get_uptime(monitor, 7, at(TENTH + "10:59:40"))
+
+    assert just_made["uptime_percent"] is None
+    assert just_made["maintenance_percent"] is None
+    assert just_made["coverage_percent"] is None
+    assert just_made["unobserved_minutes"] == 0.0
+    assert (later["uptime_percent"], later["coverage_percent"]) == (None, 0.0)
+    assert later["unobserved_minutes"] == 1.0
+
+
+def test_all_in_maintenance_leaves_nothing_to_judge():
+    monitor = alive(60, at(TENTH + "10:00"))
+    every(monitor, 60, TENTH + "10:00:10", TENTH + "11:00", "down", maintenance=True)
+
+    answer = services.get_uptime(monitor, 7, at(TENTH + "11:00"))
+
+    assert (answer["uptime_percent"], answer["coverage_percent"]) == (None, None)
+    assert (answer["maintenance_percent"], answer["checks"]) == (100.0, 60)
+
+
+def test_coverage_is_100_only_when_all_of_the_time_was_observed():
+    monitor = alive(60, at("2026-11-01") - timedelta(seconds=10))
+    every(monitor, 60, "2026-11-01", "2026-12-01", lost=(700,))
+
+    answer = services.get_uptime(monitor, 30, at("2026-12-01"))
+
+    assert answer["coverage_percent"] == 99.99
+    assert answer["unobserved_minutes"] == 0.84  # 50 s, rounded up
+
+
+def test_checks_more_than_were_due_are_100_percent_of_them():
+    monitor = alive(3600, at(TENTH + "10:00"))
+    every(monitor, 60, TENTH + "10:01", TENTH + "11:00")
+
+    answer = services.get_uptime(monitor, 7, at(TENTH + "11:00"))
+
+    assert (answer["checks_due"], answer["completion_percent"]) == (1, 100.0)
+
+
+# --- hours of the release before, until the hourly job measures them ------------------
+
+
+def test_an_hour_not_measured_yet_is_shared_by_its_checks():
+    monitor = alive(60, at(TENTH + "10:30"))
+    CheckHour.objects.create(
         monitor=monitor,
-        checked_at=at,
-        outcome=outcome,
-        status_code=200 if outcome != "down" else 500,
-        latency_ms=10,
-        during_maintenance=maintenance,
+        hour=at(TENTH + "10:00"),
+        checks=16,
+        failures=5,
+        degraded=2,
+        maintenance_checks=4,
+        maintenance_failures=1,
+        invalid_checks=4,
+        latency_buckets={"48": 16},
+    )
+    now = at(TENTH + "11:00")
+    half_an_hour = 30 * MINUTE_MS - 10_000
+
+    not_yet = in_window(monitor, 1, now)
+    estimates.fill()
+
+    assert not_yet == Time(
+        eligible_ms=half_an_hour - half_an_hour * 4 // 20,
+        maintenance_ms=half_an_hour * 4 // 20,
+        judged_ms=half_an_hour * 16 // 20 - half_an_hour * 4 // 20,
+        degraded_ms=half_an_hour * 2 // 20,
+        down_ms=half_an_hour * 4 // 20,
+        checks_due=30,
+    )
+    assert in_window(monitor, 1, now) == not_yet
+
+
+def test_a_share_never_covers_more_than_the_monitor_was_monitored_for():
+    """Deleted and restored within the hour: only its estimate knows of the gap."""
+    monitor = alive(60, at(TENTH + "09:00"))
+    deleted_at(monitor, at(TENTH + "10:10"))
+    restored_at(monitor, at(TENTH + "10:40"))
+    for hour in ("09:00", "10:00"):
+        CheckHour.objects.create(
+            monitor=monitor,
+            hour=at(TENTH + hour),
+            checks=30,
+            failures=0,
+            latency_buckets={"48": 30},
+        )
+
+    answer = services.get_uptime(
+        Monitor.objects.get(pk=monitor.pk), 7, at(TENTH + "11:00")
     )
 
-
-def over(monitor: Monitor, window: uptime.Window, now: datetime = NOW) -> Coverage:
-    days = uptime.coverage(Q(pk=monitor.pk), window.start, now).get(monitor.pk, {})
-    return sum(days.values(), Coverage(0, 0, 0))
+    assert (answer["coverage_percent"], answer["unobserved_minutes"]) == (100.0, 0.0)
 
 
-def last_day(now: datetime = NOW) -> uptime.Window:
-    return uptime.Window(now - timedelta(days=1))
+# --- who is read, and at what cost ------------------------------------------------------
 
 
-def four_good_hours_then_twenty_silent(**fields) -> Monitor:
-    monitor = made(NOW - timedelta(days=2), interval_s=60, **fields)
-    for hour in range(4):
-        for minute in range(0, 60, 15):
-            checked(
-                monitor,
-                NOW - timedelta(days=1) + hour * HOUR + minute * timedelta(minutes=1),
-            )
-    return monitor
-
-
-def test_four_good_hours_and_twenty_silent_ones_are_not_a_full_day(db):
-    monitor = four_good_hours_then_twenty_silent()
-
-    coverage = over(monitor, last_day())
-    summary = uptime.summarise(
-        uptime.totals(Q(monitor=monitor), 1, NOW).get(monitor.pk), coverage
+def test_time_is_read_for_the_monitors_asked_for_only():
+    mine, other = (
+        alive_from(create_monitor(name=name), at("2026-11-01")) for name in ("a", "b")
     )
+    for monitor in (mine, other):
+        one(monitor, TENTH + "10:00")
 
-    assert coverage == Coverage(counted=24, maintenance=0, covered=4)
-    assert summary["uptime_percent"] == 100
-    assert (summary["coverage_percent"], summary["hours_without_checks"]) == (16.67, 20)
+    read = uptime.time_per_day(Q(pk=mine.pk), 7, at(TENTH + "11:00"))
 
-
-def test_the_uptime_endpoint_counts_every_silent_hour_since_creation(db):
-    monitor = four_good_hours_then_twenty_silent()
-
-    answer = services.get_uptime(monitor, 7, NOW)
-
-    # Created two days ago, on the hour: that hour and the current one are not
-    # covered, so they do not count yet; the other 47 do.
-    assert answer["uptime_percent"] == 100
-    assert (answer["coverage_percent"], answer["hours_without_checks"]) == (8.51, 43)
-
-
-def test_a_daily_monitor_checked_once_a_day_is_fully_covered(db):
-    monitor = made(NOW - timedelta(days=10), interval_s=86_400)
-    for day in range(1, 9):
-        checked(monitor, NOW - day * timedelta(days=1) + 12 * HOUR)
-
-    coverage = over(monitor, uptime.Window(NOW - timedelta(days=7)))
-
-    assert coverage.covered == coverage.counted == 7 * 24 + 1
-
-
-def test_an_hourly_monitor_drifting_across_hour_boundaries_is_fully_covered(db):
-    now = datetime(2026, 12, 10, 12, 30, tzinfo=UTC)
-    monitor = made(now - 2 * HOUR, interval_s=3_600)
-    checked(monitor, datetime(2026, 12, 10, 10, 59, 58, tzinfo=UTC))
-    checked(monitor, datetime(2026, 12, 10, 12, 0, 5, tzinfo=UTC))
-
-    assert over(monitor, last_day(now), now) == Coverage(3, 0, 3)
-
-
-def test_an_hour_wholly_in_maintenance_leaves_both_sides(db):
-    monitor = made(NOW - timedelta(days=2), interval_s=60)
-    wholly = NOW - 10 * HOUR
-    checked(monitor, wholly + timedelta(minutes=5), maintenance=True)
-    checked(monitor, wholly + timedelta(minutes=35), maintenance=True)
-    partly = NOW - 5 * HOUR
-    checked(monitor, partly + timedelta(minutes=5), maintenance=True)
-    checked(monitor, partly + timedelta(minutes=35))
-
-    assert over(monitor, last_day()) == Coverage(counted=23, maintenance=1, covered=1)
-
-
-def test_the_creation_and_current_hours_count_only_once_covered(db):
-    now = NOW + 30 * timedelta(minutes=1)
-    new = made(now - timedelta(minutes=20), interval_s=60)
-
-    assert over(new, last_day(now), now) == Coverage(0, 0, 0)
-    summary = uptime.summarise(None, Coverage(0, 0, 0))
-    assert (summary["coverage_percent"], summary["hours_without_checks"]) == (None, 0)
-
-    checked(new, now - timedelta(minutes=5))
-    assert over(new, last_day(now), now) == Coverage(1, 0, 1)
-
-
-def test_a_monitor_never_checked_for_a_whole_day_is_not_covered_at_all(db):
-    monitor = made(NOW - timedelta(days=2), interval_s=60)
-
-    summary = uptime.summarise(None, over(monitor, last_day()))
-
-    assert summary["uptime_percent"] is None
-    assert (summary["coverage_percent"], summary["hours_without_checks"]) == (0, 24)
-
-
-def test_hours_summed_up_and_raw_checks_give_the_same_coverage(db):
-    monitor = made(NOW - timedelta(days=3), interval_s=60)
-    for hours_ago in (30, 29, 20, 3, 2):
-        checked(monitor, NOW - hours_ago * HOUR + timedelta(minutes=10))
-    window = uptime.Window(NOW - timedelta(days=2))
-    from_raw = over(monitor, window)
-
-    retention.roll_up(NOW - 2 * HOUR)  # sums every hour up to 2 hours ago
-
-    assert retention.rolled_up_until() is not None
-    assert over(monitor, window) == from_raw == Coverage(48, 0, 5)
-
-
-def test_coverage_reads_only_the_monitors_asked_for(db):
-    mine = four_good_hours_then_twenty_silent(name="mine")
-    other = made(NOW - timedelta(days=2), name="other", interval_s=60)
-    for hour in range(24):
-        checked(other, NOW - timedelta(days=1) + hour * HOUR)
-
-    assert set(uptime.coverage(Q(pk=mine.pk), last_day().start, NOW)) == {mine.pk}
+    assert set(read) == {mine.pk}
 
 
 @pytest.mark.parametrize("interval_s", [10, 30, 60, 61, 1_200, 1_201, 3_600, 86_400])
-def test_the_sql_form_of_the_freshness_limit_is_the_same_rule(db, interval_s):
+def test_the_sql_form_of_the_freshness_limit_is_the_same_rule(interval_s):
     monitor = create_monitor(interval_s=interval_s, timeout_s=5)
 
     limit_s = (
@@ -174,46 +376,59 @@ def test_the_sql_form_of_the_freshness_limit_is_the_same_rule(db, interval_s):
 def test_the_uptime_endpoint_takes_the_same_queries_whatever_the_hours_checked(
     api, monitor, django_assert_num_queries, hours
 ):
-    Monitor.objects.filter(pk=monitor.pk).update(
-        created_at=timezone.now() - timedelta(days=30)
+    now = timezone.now()
+    alive_from(monitor, now - timedelta(days=40))
+    Check.objects.bulk_create(
+        Check(
+            monitor=monitor, checked_at=now - hour * HOUR, outcome="up", latency_ms=10
+        )
+        for hour in range(1, hours + 1)
     )
-    for hour in range(1, hours + 1):
-        checked(monitor, timezone.now() - hour * HOUR)
 
     # SET search_path, the caller, the monitor, how far the roll-up got, the
-    # checks, coverage
+    # checks, the time
     with django_assert_num_queries(6):
         response = api.get(f"/monitors/{monitor.pk}/uptime/?days=30")
 
     assert response.status_code == 200
-    assert response.json()["hours_without_checks"] == 30 * 24 - 1 - hours
+    assert response.json()["checks"] == hours
 
 
-def test_the_status_page_shows_each_public_monitors_coverage(db):
-    shop = four_good_hours_then_twenty_silent(name="shop", is_public=True)
+def test_the_status_page_shows_each_public_monitors_time():
+    shop = alive_from(
+        create_monitor(name="shop", interval_s=60, is_public=True), at("2026-11-09")
+    )
+    every(shop, 60, "2026-11-09T00:00:10", "2026-11-09T12:00", "down")
+    every(shop, 60, "2026-11-09T12:00:10", "2026-11-10")
 
-    (entry,) = status_page.build_status_page(NOW)["monitors"]
+    (entry,) = status_page.build_status_page(at("2026-11-11"))["monitors"]
 
     assert entry["id"] == shop.pk
-    assert entry["uptime_percent"] == 100
-    assert (entry["coverage_percent"], entry["hours_without_checks"]) == (8.51, 43)
+    # The first half starts after the grace; the second stands ten seconds longer.
+    assert entry["uptime_percent"] == 50.01
+    assert entry["coverage_percent"] == 50.0
+    # the second day, less what its last check of the first still stands for
+    assert entry["unobserved_minutes"] == 1439.67
+    assert "checks_due" not in entry and "completion_percent" not in entry
 
 
-def test_a_private_monitors_coverage_is_never_read_for_the_page(db, monkeypatch):
-    four_good_hours_then_twenty_silent(name="shop", is_public=True)
-    four_good_hours_then_twenty_silent(name="private")
+def test_a_private_monitors_time_is_never_read_for_the_page(monkeypatch):
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    shop = create_monitor(name="shop", is_public=True)
+    create_monitor(name="private")
+    Monitor.objects.update(created_at=now - timedelta(days=2))
     asked = []
-    read = uptime.coverage
+    read = uptime.time_per_day
 
-    def spy(of, since, now):
-        found = read(of, since, now)
+    def spy(of, days, at):
+        found = read(of, days, at)
         asked.append(set(found))
         return found
 
-    monkeypatch.setattr(uptime, "coverage", spy)
+    monkeypatch.setattr(uptime, "time_per_day", spy)
 
-    page = status_page.build_status_page(NOW)
+    page = status_page.build_status_page(now)
 
-    shop = Monitor.objects.get(name="shop")
     assert asked == [{shop.pk}]
     assert [entry["id"] for entry in page["monitors"]] == [shop.pk]
+    assert page["monitors"][0]["unobserved_minutes"] < 2 * 24 * HOUR_MS

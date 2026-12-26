@@ -54,13 +54,21 @@ class DayFigures:
     maintenance_failures: int
     maintenance_degraded: int
     invalid_checks: int
-    hours_counted: int
-    hours_maintenance: int
-    hours_covered: int
+    eligible_ms: int
+    maintenance_ms: int
+    judged_ms: int
+    degraded_ms: int
+    down_ms: int
+    checks_due: int
+    time_estimated: bool
     latency_buckets: dict[str, int]
     passing_latency_buckets: dict[str, int]
     status_counts: dict[str, int]
     error_counts: dict[str, int]
+
+    @property
+    def time(self) -> uptime.Time:
+        return uptime.Time(**{n: getattr(self, n) for n in uptime.TIME_FIELDS})
 
     @classmethod
     def of_row(cls, row: Sequence[Any]) -> Self:
@@ -73,41 +81,40 @@ class DayFigures:
 
 COLUMNS = ", ".join(each.name for each in fields(DayFigures))
 
-# After uptime.JUDGED_HOURS, which judges each hour each monitor was alive in.
-# Each hour goes to the team of the monitor's newest period started at or before
-# it; an hour before the first period (the creation's) to the first one. Counts
-# come from check_hours before the roll-up's end and from raw checks after, as
-# uptime.Window reads them, joined to the hours they fall in: none outside the
+# After uptime.TIME, by the hour. Each hour goes to the team of the monitor's newest
+# period started at or before it; an hour before the first period (the creation's) to
+# the first one. Counts come from check_hours before the roll-up's end and from raw
+# checks after, as the time does, joined to the hours they fall in: none outside the
 # monitor's life. An hour's four jsonb counts are unpacked and added up per key.
 # team_key is the team id or 0, so that joins and groups never meet a null.
 DAILY = f"""
-    WITH {{judged}},
-    periods AS (
-        SELECT monitor_id, coalesce(team_id, 0) AS team_key,
-               CASE WHEN row_number() OVER by_since = 1
-                    THEN '-infinity'::timestamptz ELSE since END AS starts,
-               coalesce(lead(since) OVER by_since, 'infinity'::timestamptz) AS ends
-        FROM monitor_team_periods
-        WHERE monitor_id IN (SELECT id FROM picked)
-        WINDOW by_since AS (PARTITION BY monitor_id ORDER BY since, id)
-    ),
+    WITH {{time}},
     slots AS (
-        SELECT judged.*, (judged.hour AT TIME ZONE 'UTC')::date AS day,
-               coalesce(periods.team_key, 0) AS team_key
-        FROM judged
-        LEFT JOIN periods
-          ON periods.monitor_id = judged.monitor_id
-         AND judged.hour >= periods.starts AND judged.hour < periods.ends
-        WHERE judged.in_window
+        SELECT time.*, time.starts AS hour,
+               (time.starts AT TIME ZONE 'UTC')::date AS day,
+               coalesce(
+                   (SELECT coalesce(team_id, 0) FROM monitor_team_periods
+                    WHERE monitor_id = time.monitor_id AND since <= time.starts
+                    ORDER BY since DESC, id DESC LIMIT 1),
+                   (SELECT coalesce(team_id, 0) FROM monitor_team_periods
+                    WHERE monitor_id = time.monitor_id
+                    ORDER BY since, id LIMIT 1),
+                   0
+               ) AS team_key
+        FROM time
     ),
     summed AS (
-        SELECT check_hours.*
+        SELECT hours.*
         FROM picked
-        JOIN check_hours ON check_hours.monitor_id = picked.id
-        WHERE check_hours.hour >= %s
-          AND check_hours.hour < least(
-              (SELECT until FROM rolled), picked.last_hour + interval '1 hour'
-          )
+        CROSS JOIN LATERAL (
+            SELECT * FROM check_hours
+            WHERE check_hours.monitor_id = picked.id
+              AND check_hours.hour >= %(start)s::timestamptz
+              AND check_hours.hour < least(
+                  (SELECT raw_from FROM cut), %(until)s::timestamptz
+              )
+            OFFSET 0
+        ) AS hours
     ),
     raw AS MATERIALIZED (
         SELECT picked.id AS monitor_id,
@@ -120,8 +127,8 @@ DAILY = f"""
                    checks.status_code, checks.error_type, checks.latency_ms
             FROM checks
             WHERE checks.monitor_id = picked.id
-              AND checks.checked_at >= greatest(%s, (SELECT until FROM rolled))
-              AND checks.checked_at < picked.last_hour + interval '1 hour'
+              AND checks.checked_at >= (SELECT raw_from FROM cut)
+              AND checks.checked_at < %(until)s::timestamptz
             OFFSET 0
         ) AS recent
     ),
@@ -167,8 +174,15 @@ DAILY = f"""
         WHERE kinds.key IS NOT NULL AND raw.outcome IN {JUDGED}
         GROUP BY 1, 2, 3, 4
     ),
-    hours_per_day AS (
-        SELECT monitor_id, day, team_key, {uptime.JUDGED_COUNTS}
+    time_per_day AS (
+        SELECT monitor_id, day, team_key,
+               sum(eligible_ms)::int AS eligible_ms,
+               sum(maintenance_ms)::int AS maintenance_ms,
+               sum(judged_ms)::int AS judged_ms,
+               sum(degraded_ms)::int AS degraded_ms,
+               sum(down_ms)::int AS down_ms,
+               sum(checks_due)::int AS checks_due,
+               bool_or(time_estimated) AS time_estimated
         FROM slots
         GROUP BY 1, 2, 3
     ),
@@ -200,17 +214,17 @@ DAILY = f"""
         ) AS per_key
         GROUP BY 1, 2, 3
     )
-    SELECT hours.monitor_id, hours.day, nullif(hours.team_key, 0),
+    SELECT times.monitor_id, times.day, nullif(times.team_key, 0),
            coalesce(sums.checks, 0), coalesce(sums.failures, 0),
            coalesce(sums.degraded, 0), coalesce(sums.maintenance_checks, 0),
            coalesce(sums.maintenance_failures, 0),
            coalesce(sums.maintenance_degraded, 0),
            coalesce(sums.invalid_checks, 0),
-           hours.counted, hours.maintenance, hours.covered,
+           times.eligible_ms, times.maintenance_ms, times.judged_ms, times.degraded_ms,
+           times.down_ms, times.checks_due, times.time_estimated,
            coalesce(maps.latency, jsonb_build_object()), coalesce(maps.passing, jsonb_build_object()),
            coalesce(maps.codes, jsonb_build_object()), coalesce(maps.causes, jsonb_build_object())
-    FROM hours_per_day AS hours (monitor_id, day, team_key, counted, maintenance,
-                                 covered)
+    FROM time_per_day AS times
     LEFT JOIN counts_per_day AS sums USING (monitor_id, day, team_key)
     LEFT JOIN maps_per_day AS maps USING (monitor_id, day, team_key)
     ORDER BY 1, 2, 3
@@ -221,16 +235,15 @@ def start_of(day: date) -> datetime:
     return datetime.combine(day, time(), tzinfo=UTC)
 
 
-def statement(first: date, last: date, now: datetime) -> tuple[str, list[Any]]:
+def statement(first: date, last: date, now: datetime) -> tuple[str, dict[str, Any]]:
     """DAILY over the days from `first` to `last`, of every monitor alive in them,
-    deleted ones included; up to `now`, whose hour is provisional."""
+    deleted ones included; up to `now`."""
     start, end = start_of(first), start_of(last) + DAY
     alive = Monitor.all_objects.filter(
         Q(deleted_at__isnull=True) | Q(deleted_at__gte=start), created_at__lt=end
     )
-    last_hour = min(end - retention.HOUR, retention.start_of_hour(now))
-    judged, params = uptime.judged_hours(alive, start, last_hour, now)
-    return DAILY.format(judged=judged), [*params, start, start]
+    by_hour, params = uptime.time_statement(alive, start, min(end, now), "hour")
+    return DAILY.format(time=by_hour), params
 
 
 def figures(first: date, last: date, now: datetime | None = None) -> list[DayFigures]:

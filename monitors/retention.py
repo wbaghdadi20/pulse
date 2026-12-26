@@ -222,7 +222,7 @@ def rolled_up_until() -> datetime | None:
 
 
 def newest_hour() -> QuerySet[CheckHour, datetime]:
-    """rolled_up_until() is the hour after this one; uptime.coverage() reads it
+    """rolled_up_until() is the hour after this one; uptime.TIME reads it
     inside its own statement."""
     return CheckHour.objects.order_by("-hour").values_list("hour", flat=True)[:1]
 
