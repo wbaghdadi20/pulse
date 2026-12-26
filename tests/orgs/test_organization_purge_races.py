@@ -24,7 +24,12 @@ from core.db import database_clock
 from monitors import status_page
 from monitors.models import Monitor
 from orgs import middleware, purge, services
-from orgs.errors import OrganizationGone, OrganizationsBusy, SlugTaken
+from orgs.errors import (
+    OrganizationGone,
+    OrganizationsBusy,
+    RestoreRefused,
+    SlugTaken,
+)
 from orgs.models import Membership, OperatorEvent, Organization
 from orgs.policy import SecondFactor
 from orgs.tenancy import in_public
@@ -191,6 +196,103 @@ def test_a_purge_while_it_is_restored_leaves_it_with_its_schema(doomed):
     doomed.refresh_from_db()
     assert (doomed.deleted_at, doomed.purged_at) == (None, None)
     assert has_schema(doomed.schema_name)
+
+
+def operator_restoring(org: Organization) -> Callable[[], str]:
+    """The operator's restore, of the deletion the row shows now."""
+    org.refresh_from_db()
+    assert org.deleted_at is not None
+    deleted_at = org.deleted_at
+
+    def restore() -> str:
+        try:
+            services.restore_by_operator(
+                org.public_id,
+                deleted_at=deleted_at,
+                reason="support request 4711",
+                operator="Ops Dan",
+                ran_by="dan",
+            )
+        except RestoreRefused as exc:
+            return str(exc.outcome)
+        except OrganizationsBusy:
+            return "busy"
+        return "restored"
+
+    return restore
+
+
+def operator_outcomes(org: Organization) -> list[str]:
+    """What the operator log keeps of each confirmed restore."""
+    return [
+        event.changes.get("outcome", "restored")
+        for event in OperatorEvent.objects.filter(
+            organization_id=org.pk, action__startswith="organization.restore"
+        ).order_by("id")
+    ]
+
+
+def test_an_operators_restore_that_waited_for_the_purge_finds_it_purged(doomed):
+    answer = while_the_first_holds(
+        lambda: purge.purge_organization(doomed.pk), operator_restoring(doomed)
+    )
+
+    assert answer == "purged"
+    assert operator_outcomes(doomed) == ["purged"]
+    assert not has_schema(doomed.schema_name)
+
+
+def test_an_operator_who_waits_too_long_for_the_purge_is_told_so(doomed, settings):
+    settings.PULSE_SIGNUP_LOCK_TIMEOUT_MS = 200
+
+    answer = while_the_first_holds(
+        lambda: purge.purge_organization(doomed.pk),
+        operator_restoring(doomed),
+        second_waits=False,
+    )
+
+    assert answer == "busy"
+    assert operator_outcomes(doomed) == ["busy"]
+
+
+def test_a_purge_while_an_operator_restores_it_leaves_it_with_its_schema(doomed):
+    mark_deleted(doomed)
+    soon = database_clock() + timedelta(seconds=0.5)
+    Organization.objects.filter(pk=doomed.pk).update(purge_after=soon)
+
+    def restore_then_outlive_the_grace() -> None:
+        assert operator_restoring(doomed)() == "restored"
+        time.sleep(0.6)
+
+    summary = while_the_first_holds(
+        restore_then_outlive_the_grace, purge.run, second_waits=False
+    )
+
+    assert (summary.purged["organization"], summary.failed) == (0, [])
+    doomed.refresh_from_db()
+    assert (doomed.deleted_at, doomed.purged_at) == (None, None)
+    assert has_schema(doomed.schema_name)
+
+
+def test_an_operators_restore_during_a_migration_of_its_tables_changes_nothing(
+    doomed, settings
+):
+    """Its row is free, its tables are not: the restore began, and all of it goes."""
+    settings.PULSE_SIGNUP_LOCK_TIMEOUT_MS = 200
+    mark_deleted(doomed)
+
+    def alter_a_table() -> None:
+        with doomed, connection.cursor() as cursor:
+            cursor.execute("LOCK TABLE deliveries IN ACCESS EXCLUSIVE MODE")
+
+    answer = while_the_first_holds(
+        alter_a_table, operator_restoring(doomed), second_waits=False
+    )
+
+    assert answer == "busy"
+    doomed.refresh_from_db()
+    assert doomed.deleted_at is not None
+    assert operator_outcomes(doomed) == ["busy"]
 
 
 # --- migrate_all -----------------------------------------------------------------------

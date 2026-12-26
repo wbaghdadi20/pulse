@@ -226,10 +226,12 @@ orgs/management/commands/purge_dry_run.py
 orgs/slug_holds.py
 orgs/slugs.py
 orgs/management/commands/hold_slug.py
+orgs/management/commands/restore_organization.py
 core/management/commands/flush_redis.py
 tests/orgs/test_slug_holds.py
 tests/orgs/test_purge_job.py
 tests/orgs/test_organization_purge_columns.py
+tests/orgs/test_operator_restore.py
 tests/orgs/test_organization_deletion.py
 tests/orgs/test_organization_deletion_race.py
 tests/monitors/test_purge*.py

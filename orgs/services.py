@@ -2,9 +2,11 @@
 template.py."""
 
 import logging
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from django.conf import settings
@@ -31,6 +33,8 @@ from .errors import (
     InvalidSlug,
     OrganizationGone,
     OrganizationsBusy,
+    RestoreRefusal,
+    RestoreRefused,
     RoleNotAllowed,
     SchemaNameTaken,
     SlugTaken,
@@ -232,40 +236,204 @@ def restore_organization(
         if not recent_password:
             raise ReauthRequired
         deletion = _deletion_of(org)
-        before = {
-            "deleted_at": org.deleted_at,
-            "purge_after": org.purge_after,
-            "delete_reason": org.delete_reason,
-        }
-        stopped = org.deleted_at
-        org.deleted_at = org.purge_after = org.deleted_by_id = org.delete_reason = None
-        org.save(update_fields=DELETION)
-        with in_schema(org.schema_name):
-            intervals.resume(stopped, database_clock())
-            skipped = deliveries.skip_left_by_deletion()
-            audit.record(
-                actor,
-                Audited.ORGANIZATION_RESTORED,
-                Target.organization(),
-                before,
-                {**dict.fromkeys(before), "deliveries_skipped": len(skipped)},
-            )
-            status_page.invalidate()
+        skipped = _bring_back(org, actor)
         operator_log.record(
             "api",
             OperatorAction.ORGANIZATION_RESTORED,
             organization=org,
             changes={**deletion, "restored_by_user_id": user.pk},
         )
-    members.log_change(
-        "organization_restored",
-        user.pk,
-        f"organization {org.slug}, {len(skipped)} deliveries skipped",
-        org,
-        deliveries_skipped=len(skipped),
-    )
+    _log_restored(org, user.pk, skipped)
     caller.organization = org
     return caller
+
+
+@dataclass(frozen=True)
+class RestorePlan:
+    """What an operator's restore would bring back, to check against the request."""
+
+    organization: Organization
+    members: int
+    # For the operator's terminal only: never logged nor recorded.
+    owner_email: str
+    deliveries_waiting: int
+
+
+def plan_operator_restore(
+    public_id: uuid.UUID, *, deleted_at: datetime | None = None
+) -> RestorePlan:
+    """Reads only and takes no lock: restore_by_operator judges it all again."""
+    with in_public():
+        found = lookup.find(public_id=public_id)
+        org, owner = _restorable_by_operator(public_id, found, deleted_at)
+        assert owner.user is not None  # active() leaves out the others
+        with in_schema(org.schema_name):
+            waiting = deliveries.left_by_deletion()
+        return RestorePlan(
+            organization=org,
+            members=members.members_of(org).count(),
+            owner_email=owner.user.email,
+            deliveries_waiting=waiting,
+        )
+
+
+def restore_by_operator(
+    public_id: uuid.UUID,
+    *,
+    deleted_at: datetime,
+    reason: str,
+    operator: str,
+    ran_by: str,
+) -> tuple[Organization, int]:
+    """The organization back as its owner's restore brings it back, on a request
+    the operator checked outside Pulse, and how many deliveries were skipped.
+    `deleted_at` names the deletion to undo: a later one is not. No role, second
+    factor or password: an operator is not a member. A refusal changes nothing and
+    has its own operator event (docs/adr/0061, amended 2026-12-26)."""
+    with in_public():
+        try:
+            with transaction.atomic(), bounded_lock_waits():
+                found = lookup.find(public_id=public_id)
+                if found is not None:
+                    found = members.lock_organization_if_any(found.pk)
+                org, _ = _restorable_by_operator(public_id, found, deleted_at)
+                deletion = _deletion_of(org)
+                skipped = _bring_back(org, audit.SYSTEM, restored_by="operator")
+                operator_log.record(
+                    operator,
+                    OperatorAction.ORGANIZATION_RESTORED,
+                    organization=org,
+                    changes={
+                        **deletion,
+                        "restore_reason": reason,
+                        "deliveries_skipped": skipped,
+                    },
+                    ran_by=ran_by,
+                )
+        except Exception as exc:
+            _record_not_restored(exc, public_id, reason, operator, ran_by)
+            raise
+    _log_restored(org, None, skipped)
+    return org, skipped
+
+
+def _record_not_restored(
+    exc: Exception, public_id: uuid.UUID, reason: str, operator: str, ran_by: str
+) -> None:
+    """In a transaction of its own: the restore's rolled back. An error nobody
+    expected is named by its class only, its message can hold a row's values. If this
+    fails too, the log says so and the caller still raises `exc`."""
+    changes = {"public_id": str(public_id), "restore_reason": reason}
+    if isinstance(exc, RestoreRefused):
+        changes["outcome"] = exc.outcome
+    elif isinstance(exc, OrganizationsBusy):
+        changes["outcome"] = RestoreRefusal.BUSY
+    else:
+        changes["outcome"] = RestoreRefusal.FAILED
+        changes["error"] = type(exc.__cause__ or exc).__name__
+    try:
+        with transaction.atomic():
+            operator_log.record(
+                operator,
+                OperatorAction.ORGANIZATION_RESTORE_REFUSED,
+                organization=lookup.find(public_id=public_id),
+                changes=changes,
+                ran_by=ran_by,
+            )
+    except Exception:
+        log.exception("operator restore not recorded", extra=changes)
+
+
+def _restorable_by_operator(
+    public_id: uuid.UUID, org: Organization | None, deleted_at: datetime | None
+) -> tuple[Organization, Membership]:
+    """The organization and its owner, or RestoreRefused saying what to do. Holds
+    until the end of the transaction only for a row its caller locked."""
+    if org is None:
+        raise RestoreRefused(RestoreRefusal.UNKNOWN, f"No organization {public_id}.")
+    if org.deleted_at is None or org.purge_after is None:
+        raise RestoreRefused(
+            RestoreRefusal.NOT_DELETED, f"{org} is not deleted: nothing changed."
+        )
+    if org.purged_at is not None:
+        raise RestoreRefused(
+            RestoreRefusal.PURGED,
+            f"{org} was purged at {_utc(org.purged_at)}: its data is gone from this "
+            "database (DEBUGGING.md).",
+        )
+    if deleted_at is not None and deleted_at != org.deleted_at:
+        raise RestoreRefused(
+            RestoreRefusal.OTHER_DELETION,
+            f"{org} was deleted at another time, {_utc(org.deleted_at)}: run the "
+            "plan again and check that deletion against the request.",
+        )
+    if org.purge_after <= database_clock():
+        raise RestoreRefused(
+            RestoreRefusal.GRACE_OVER,
+            f"{org} is past its purge_after, {_utc(org.purge_after)}: it cannot be "
+            "restored any more.",
+        )
+    if not _has_schema(org):
+        raise RestoreRefused(
+            RestoreRefusal.SCHEMA_MISSING,
+            f"{org}: its schema {org.schema_name} is missing (DEBUGGING.md).",
+        )
+    owner = members.members_of(org).filter(role=Membership.Role.OWNER).first()
+    if owner is None:
+        raise RestoreRefused(
+            RestoreRefusal.NO_OWNER,
+            f"{org} has no owner with an account: restored, nobody could run it.",
+        )
+    return org, owner
+
+
+def _utc(at: datetime) -> str:
+    """In full: an operator copies a deletion's time back to confirm it."""
+    return at.astimezone(UTC).isoformat()
+
+
+def _has_schema(org: Organization) -> bool:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT to_regnamespace(%s) IS NOT NULL", [org.schema_name])
+        found: bool = cursor.fetchone()[0]
+    return found
+
+
+def _bring_back(org: Organization, by: audit.Acting, **recorded: str) -> int:
+    """Everything a restore does once its caller locked the row and decided who may:
+    the one definition of what comes back (docs/adr/0061, Part 3). `recorded` joins
+    the audit entry. How many deliveries were skipped."""
+    assert org.deleted_at is not None
+    before = {
+        "deleted_at": org.deleted_at,
+        "purge_after": org.purge_after,
+        "delete_reason": org.delete_reason,
+    }
+    stopped = org.deleted_at
+    org.deleted_at = org.purge_after = org.deleted_by_id = org.delete_reason = None
+    org.save(update_fields=DELETION)
+    with in_schema(org.schema_name):
+        intervals.resume(stopped, database_clock())
+        skipped = len(deliveries.skip_left_by_deletion())
+        audit.record(
+            by,
+            Audited.ORGANIZATION_RESTORED,
+            Target.organization(),
+            before,
+            {**dict.fromkeys(before), "deliveries_skipped": skipped, **recorded},
+        )
+        status_page.invalidate()
+    return skipped
+
+
+def _log_restored(org: Organization, user_id: int | None, skipped: int) -> None:
+    members.log_change(
+        "organization_restored",
+        user_id,
+        f"organization {org.slug}, {skipped} deliveries skipped",
+        org,
+        deliveries_skipped=skipped,
+    )
 
 
 def _restorer(
