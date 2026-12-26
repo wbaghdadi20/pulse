@@ -167,7 +167,7 @@ def payload_for(alert: Alert) -> dict[str, Any]:
 
 def render(notification: Notification, now: datetime) -> Message:
     """An incident's message as it stands at this attempt: an opening sent after its
-    incident ended says how it ended. The webhook's body is the stored payload and
+    incident ended says how it ended. The webhook's fields are the stored payload and
     the incident's state now."""
     body = notification.payload["body"]
     incident = (
@@ -183,7 +183,8 @@ def render(notification: Notification, now: datetime) -> Message:
     name = one_line(incident.monitor.name)
     line = _line(event, state, slug, name, incident, notification.payload)
     return Message(
-        body=body | {"incident_state": state},
+        # No fallback destination exists yet (docs/adr/0054).
+        body=body | {"incident_state": state, "fallback": False},
         line=line,
         subject=f"[Pulse] {slug}: {name} {_headline(event, state, incident)}",
         text="\n".join([line, "", *_facts(slug, incident)]),

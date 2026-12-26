@@ -1335,9 +1335,10 @@ sent and retried on its own by the `deliveries` container
 holds back another.
 
 - **What a webhook receives.** A `POST` of the JSON body, with `Content-Type:
-  application/json`, `webhook-id: <the delivery's id>` and `X-Pulse-Signature:
-  <hex HMAC-SHA256 of the raw body with the destination's secret>`. Check the
-  signature over the bytes received, before parsing them.
+  application/json`, `webhook-id: <the delivery's id>`, `X-Pulse-Timestamp: <unix
+  seconds>`, the attempt's time, and `X-Pulse-Signature: v1=<hex>`, the HMAC-SHA256
+  of `<timestamp>.<raw body>` with the destination's secret. Every attempt is
+  signed again with its own time. How to check it: _Receiving alerts_.
 - **What Slack receives.** `{"text": "<the line>"}` at the destination's URL,
   with `&`, `<` and `>` escaped, so a monitor named `<!channel>` notifies nobody,
   and with no link: a dot inside a word (a full-width or ideographic one too) shows
@@ -2474,20 +2475,23 @@ then: an opening retried after the incident ended says how it ended.
 Webhook body, for example:
 
 ```json
-{"organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07", "organization": "acme",
- "alert_id": 52, "event": "incident.resolved", "monitor": "flaky",
+{"version": 1, "event_id": "5f0f7a52-3c1e-4d0b-8a57-9d3f2b6c1e84",
+ "event": "incident.resolved", "organization_id": "0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07",
+ "organization": "acme", "occurred_at": "2026-11-10T03:19:22Z",
+ "delivery_id": "c2a9e6d4-71b8-4f35-b0de-64f1a7c95d20", "attempt": 1,
+ "alert_id": 52, "monitor": "flaky",
  "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
  "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
  "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39,
- "closed_reason": "recovered", "incident_state": "resolved"}
+ "closed_reason": "recovered", "incident_state": "resolved", "fallback": false}
 ```
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
 is what Pulse wrote when it opened the incident. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow; for an intermittent fault, how
-long until it was steady again, not how long it was down. Its name stays until the
-payload gets a version. `closed_reason` says how the incident ended: `null` while it was
+long until it was steady again, not how long it was down. Its name stays until
+`version` 2. `closed_reason` says how the incident ended: `null` while it was
 open when the alert was made, `recovered` once it recovered. `incident_state` is
 the incident as it is at this attempt (`open`, `resolved` or `closed`). Values may
 be added: a receiver treats one it does not know as an ending.
@@ -2508,12 +2512,102 @@ the alert; the slug of a purged organization can be given to a new one once its
 hold is over ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), so a receiver never tells organizations apart by it.
 `alert_id`, `monitor_id` and `incident_id` are counted per organization.
 
-**Receiving alerts: dropping repeats.** Drop a repeat by its `webhook-id`, the
-delivery's id: a random UUID, the same on every attempt of one delivery and never
-given to another. Keep the ids at least 7 days (`PULSE_DELIVERY_MAX_AGE_HOURS`'s
-upper bound is 168). The `(organization_id, alert_id)` pair of earlier releases
-still names one alert, but one alert sent to two of your destinations is two
-deliveries.
+#### Receiving alerts
+
+For whoever writes a webhook's receiver. Check each request before you act on it:
+
+1. Read `X-Pulse-Timestamp` and `X-Pulse-Signature`.
+2. Compute the HMAC-SHA256, with the destination's secret, of the timestamp as it
+   came, a dot, and the raw bytes of the body, before any parsing.
+3. Compare it, in constant time, with each `v1=` value of the signature header: a
+   comma-separated list, one value today. Accept if any matches, and ignore values
+   that do not start with `v1=`.
+4. Refuse a timestamp more than 5 minutes from your clock, in either direction.
+   Keep the clock synchronized (NTP). A genuine request can be 65 s old when it
+   leaves Pulse, so never use less than that plus your clock's error
+   ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Signed time and version_).
+5. Drop a repeat by the body's `delivery_id`, which is also the `webhook-id` header.
+   Trust the body's: the header is not signed. Answer a repeat 200. Remember the id
+   together with the alert, only once it is stored: if you remember it first and then
+   fail to store the alert, you drop Pulse's retry and the alert is lost.
+
+Steps 1 to 4 in Python (`headers` ignores case, as every web framework's do):
+
+```python
+import hashlib
+import hmac
+import json
+import time
+
+WINDOW_S = 300
+
+
+def received(headers, raw_body, secret):
+    """The alert, or ValueError for a request Pulse did not sign or signed too long ago."""
+    timestamp = headers.get("X-Pulse-Timestamp", "")
+    signatures = headers.get("X-Pulse-Signature", "").split(",")
+    signed = timestamp.encode() + b"." + raw_body
+    expected = "v1=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    if not any(
+        hmac.compare_digest(expected.encode(), given.strip().encode())
+        for given in signatures
+    ):
+        raise ValueError("bad signature")
+    if abs(time.time() - int(timestamp)) > WINDOW_S:
+        raise ValueError("stale timestamp")
+    return json.loads(raw_body)
+```
+
+**The window and the ids do different jobs.** The window stops someone who captured
+a request from sending it again later. The ids stop Pulse's own repeats, which are
+signed afresh and can come days later: keep them at least 7 days, the longest Pulse
+goes on by itself (`PULSE_DELIVERY_MAX_AGE_HOURS`, 168 at most). A person can send a
+`failed` delivery again even later (_The delivery log_): if acting twice would do
+harm, keep the ids for good.
+
+**Which id names what:**
+
+| Field | Names | Use it to |
+| ----- | ----- | --------- |
+| `delivery_id` | one event for one destination: the same on every attempt | drop repeats |
+| `event_id` | the event: the same at every destination told of it | match one event received by two of your destinations |
+| `attempt` | this request of the delivery, from 1 | see that it was tried before |
+| `organization_id` | the organization, for good | tell organizations apart |
+| `alert_id`, `monitor_id`, `incident_id` | counted per organization | read and support only |
+
+A receiver shared by several organizations also checks that `organization_id` is the
+one whose secret matched: anyone who holds one organization's secret can sign a body
+that names another.
+
+**`occurred_at` and `fallback`.** `occurred_at` is when the event happened, not when it
+was sent: when the incident opened or ended, the same on every attempt; in a `ping`,
+the time of the test. The time a request was sent is `X-Pulse-Timestamp`. `fallback`,
+in an alert, is always `false` today: it is there for alerts sent by a fallback route,
+which Pulse does not have yet.
+
+**Events.** `incident.opened`, then `incident.resolved` (it recovered) or
+`incident.closed` (it ended without recovering: its monitor was deleted); each says
+in `incident_state` how the incident stands at this attempt, so a late `opened` can
+already say `resolved`. `ping` is a test of the destination, with `destination_id`
+and `sent_at` in place of the incident's fields; its `event_id` and `delivery_id`
+are both the test's id.
+
+**What may change.** `version` is 1. New events and new fields can appear without a
+new version: ignore an `event` or a field you do not know, and answer it 200. A
+change that would break a receiver ships as `version` 2, announced in the release
+notes.
+
+**What to answer.** 200 once you have stored it. Refuse a bad signature or a stale
+timestamp with 401: Pulse retries it, signed again, for
+`PULSE_DELIVERY_RETRY_MINUTES`. Which answers stop the retries: _Sending to a
+destination_, _Answers_.
+
+**Changing the secret.** A webhook keeps its secret for as long as it exists. To
+replace it, make a second destination with the same URL, accept both secrets in the
+receiver, then delete the first once it has no open incident (its endings would not
+come). An event sent while both exist comes from each, with the same `event_id` and
+two `delivery_id`s. After a leak, stop accepting the old secret at once: what is
+still sent with it is refused and retried in vain.
 
 ### Maintenance windows
 

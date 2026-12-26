@@ -3,8 +3,6 @@ that `ping_destination` makes in the worker, through the type's own sending, and
 writes on the destination. Creating a destination pings it once. The receiver is the
 fake one of conftest.py; the ping's task is run in place from what was published."""
 
-import hashlib
-import hmac
 import json
 import logging
 import uuid
@@ -23,7 +21,6 @@ from core import ratelimit
 from core.models import OutgoingMail
 from notifications import deliveries, ping, tasks
 from notifications.models import Delivery, Destination, DestinationStatus
-from notifications.secrets import credentials_of
 from orgs.models import Membership
 from tests.conftest import (
     as_the_worker,
@@ -32,7 +29,7 @@ from tests.conftest import (
     create_api_key,
     membership_of,
 )
-from tests.notifications.conftest import webhook
+from tests.notifications.conftest import secret_of, verifies, webhook
 from tests.notifications.test_channels import (
     SLACK_HOST,
     email_destination,
@@ -91,19 +88,18 @@ def test_a_webhook_ping_is_signed_and_names_its_organization_and_destination(
     body = json.loads(request.content)
     assert body == {
         "version": 1,
+        "event_id": ping_id,
         "event": "ping",
-        "delivery_id": ping_id,
         "organization_id": str(acme.public_id),
         "organization": "acme",
+        "occurred_at": body["sent_at"],
+        "delivery_id": ping_id,
+        "attempt": 1,
         "destination_id": hook.pk,
         "sent_at": body["sent_at"],
     }
     assert request.headers["webhook-id"] == ping_id
-    credentials = credentials_of(hook)
-    assert credentials is not None
-    secret = credentials["secret"]
-    expected = hmac.new(secret.encode(), request.content, hashlib.sha256).hexdigest()
-    assert request.headers["X-Pulse-Signature"] == expected
+    assert verifies(request, secret_of(hook))
     assert destination_id == hook.pk
     assert Delivery.objects.count() == 0
 

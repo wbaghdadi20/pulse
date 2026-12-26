@@ -1799,7 +1799,8 @@ and the `deliveries` worker claims it as any delivery, so the address is judged
 again at its attempt, a destination switched off or deleted meanwhile stops it, and
 a monitor's purge (`content_purged_at`) is checked under the retry's locks and again
 right before the request. It reaches only the destination the delivery already
-went to, with the same body and `webhook-id`. At most 60 retries an organization a
+went to, about the same event and with the same `webhook-id`; a webhook's body has the
+next `attempt` and is signed again, with a new time. At most 60 retries an organization a
 clock hour, counted in Redis under a key that carries the schema (Redis down:
 `503`). Another organization's delivery id answers the unknown id's `404`
 (`tests/notifications/test_retry.py`). Its audit entry keeps the ended cycle's
@@ -1973,7 +1974,7 @@ A restore must not hand an organization's data or access to someone else
 | Reset mail shares the installation's mail minute with alerts | only accounts get mail, 3 an hour each by default: requests for 20 accounts from 12 client addresses fill the default 60 a minute, and alerts wait for the next minute ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)) |
 | Whoever reads the account's mailbox can reset its password | for 30 minutes after each request, as with any mailed link; the notice mail tells the owner, and every session ends so they notice too |
 | Reset requests are counted in fixed windows | up to twice `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` (6 by default) for an email across an hour's edge, and twice the address limit across a minute's |
-| A captured webhook request can be replayed | the signature covers the body only: `webhook-id` and the time it was sent are not signed, so someone who captured one request can send it again under a new `webhook-id`, and dropping repeats by that id does not catch it. Signed time and ids come with "Signed time and payload version" ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Not done here_) |
+| A captured webhook request can be replayed for a few minutes | the time and the body are signed, so a receiver refuses it once the time is outside its window (5 minutes in the README's guide), and before that drops it by the signed `delivery_id`. Pulse cannot make a receiver check either: one that skips the window accepts a replay for ever ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Signed time and version_) |
 | A receiver may get one notification twice | delivery is at least once: a worker killed after sending and before recording, or a lease taken over, sends again with the same `webhook-id`, by which receivers drop repeats ([ADR 0054](docs/adr/0054-delivery-per-destination.md)) |
 | One installation key opens every organization's sealed secrets | whoever holds `PULSE_SECRETS_KEY` and a dump reads every webhook URL, webhook secret and Slack URL; a key per organization comes with a key management service ([ADR 0046](docs/adr/0046-destinations.md), _When to revisit_) |
 | Losing every copy of `PULSE_SECRETS_KEY` loses the destinations' secrets | Pulse starts with a new key, but each webhook and Slack destination is entered again, and webhook receivers get new secrets (docs/CONFIGURATION.md, _The secrets key_) |

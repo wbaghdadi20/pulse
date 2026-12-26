@@ -411,12 +411,87 @@ release, so the previous image still starts on a rollback, and to create each
 organization's destinations: until it has one, an opening goes nowhere. The next
 release drops the three columns and the stub (the contract half).
 
+## Signed time and version
+
+Added 2026-12-26. A signature over the body alone says who made it, not when: a
+captured "resolved" sent again during a real outage still verified, for ever. And no
+body said which format it had.
+
+**What is signed.** Each webhook attempt carries `X-Pulse-Timestamp`, unix seconds, and
+`X-Pulse-Signature: v1=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with the
+destination's secret (`notifications/signing.py`).
+
+| Option | Gives | Costs |
+|---|---|---|
+| The body alone, as before | Nothing to change | A captured request works for ever |
+| The time inside the body only | One header | The receiver parses a body before it knows who sent it |
+| **HMAC over the time and the body (chosen)** | Widely known (Stripe's scheme), a few lines in any language | The receiver holds the secret that signs |
+| Ed25519 | A receiver's leak forges nothing | Keys to publish and rotate; fewer receivers can check it |
+
+- **The receiver enforces the window.** Only it knows its clock and its tolerance. The
+  README's guide and the catcher use 300 s ("Why 300 s and 7 days", below).
+- **Every attempt is signed again**, so a retry an hour later is not stale.
+- **The time is the attempt's**, read once from the database's clock at the claim, not
+  read again at the signature. The whole attempt ends within its hard limit, 2T + 5 s, so
+  the time is at most that old when the request leaves: 15 s with the default
+  `PULSE_DELIVERY_TIMEOUT_S` (5), 65 s with the longest (30). One exception: when the
+  destination's type cannot be read as the message is queued, the message carries a
+  mail's limit, 135 s at most, still well inside 300 s.
+- **The header is a list**: a second `v1=` value can follow when secrets rotate.
+
+**Why 300 s and 7 days.** Both are advice to receivers; Pulse enforces neither.
+
+- *The window has a floor*: the age a genuine request can have, 65 s at most, plus the
+  difference between the database's clock and the receiver's. 300 s leaves 235 s for the
+  clocks. Below 65 s, a slow attempt could be refused as a replay.
+- *It has no sharp ceiling*: inside it, a replay is still dropped by `delivery_id`, as long
+  as the receiver keeps ids for longer than the window. A shorter window protects only a
+  receiver that keeps no ids.
+- *300 s is also what others use*: the default of [Stripe's libraries](https://docs.stripe.com/webhooks),
+  [Slack's advice](https://docs.slack.dev/authentication/verifying-requests-from-slack) and the
+  [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) reference library. None of
+  them says why, so the floor above is the reason here, not their choice.
+- *Assumed, not measured*: that receivers' clocks are within 235 s of Pulse's. To check it:
+  a receiver logs its clock minus `X-Pulse-Timestamp`; in Pulse, a wrong clock shows as 401
+  on every attempt and `receiver_auth_refused` in the delivery log.
+- *Ids for 7 days cover every repeat Pulse makes by itself*: no attempt starts once a
+  delivery is older than `PULSE_DELIVERY_MAX_AGE_HOURS`, 168 at most. At the limit of 600
+  attempts an hour for an organization, that is at most 100,800 ids of 36 characters, about
+  3.6 MB, and it does not grow with the months.
+- *They do not cover a retry by hand made later*: its age counts from the retry (ADR 0063).
+  It is a `failed` or `expired` delivery, which the receiver has handled only if its answer
+  was lost. One that must never act twice keeps the ids for good.
+
+**What the body says.** Pulse's own fields are the same for every event: `version` (1),
+`event_id`, `event`, `organization_id`, `organization`, `occurred_at`, `delivery_id` and
+`attempt`. They are added at each attempt over the producer's fields, and win on a name
+both have. The stored payload of an alert keeps its `event` and organization: after a
+rollback, the previous release sends it as it is. A test of a destination has them too,
+its id as both `event_id` and `delivery_id`. An alert also says `fallback`, false until
+fallback routes exist.
+
+Repeats are dropped by the body's `delivery_id`. It equals `webhook-id`, but that header
+is not signed: inside the window, a captured request under another `webhook-id` would
+pass a receiver that reads only the header.
+
+**The change breaks receivers of releases up to 0.3**, which compare the whole header with
+the body's digest.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **Replace the format in one release, announced as breaking (chosen)** | One format; no request that can be replayed for ever once a receiver has moved | Each receiver takes both formats before the upgrade, or refuses alerts until it is changed (the upgrade notes give the order) |
+| The new format under other header names, the old one beside it for a notice period | No receiver breaks | Every request still carries a signature that can be replayed for ever; two formats to explain; a later release breaks whoever did not move |
+| A format per destination | Each receiver moves alone | A column, a field and a setting to carry for one change |
+
+The release drill (ADR 0041) runs the previous release against this commit's catcher, so
+there, and only there, the catcher also takes a body-only signature
+(`CATCHER_BODY_SIGNATURES`). It goes once the previous release signs the time.
+
 ## Not done here
 
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
   next release.
-- Timestamped signatures and the body's ids
-  ("Signed time and payload version"); routes; the fallback; purging deliveries.
+- Two signatures while a secret rotates; routes; the fallback; purging deliveries.
   Ping, the delivery log and manual retry are ADR 0063's.
 
 ## Consequences
@@ -453,6 +528,14 @@ release drops the three columns and the stub (the contract half).
   2 s later.
 - Order holds within one ordering key and destination only.
 - "Sent" means the receiver or relay accepted it; a later bounce is not seen.
+- Pulse cannot tell whether a receiver checks the signed time: one that does not
+  accepts a captured request for ever.
+- A receiver that forgets ids after 7 days takes a later retry by hand as new, even if it
+  had handled the delivery and only its answer was lost.
+- A receiver whose clock is more than its window off refuses every webhook (401, retried
+  until the window ends, then `receiver_auth_refused`).
+- The body's format is held by tests (`tests/monitors/test_alerts.py`), not by CI's
+  comparison with the last release (ADR 0041).
 - An ending can reach a receiver that did not keep its opening (an attempt it
   answered with an error still counts as told).
 - A destination's 409 counts open incidents at the request: one opening right
@@ -472,6 +555,13 @@ release drops the three columns and the stub (the contract half).
 
 ## When to revisit
 
+- A receiver may not hold a secret that can sign (a customer's rule, or one endpoint
+  shared by several parties): Ed25519 as a second signature scheme, `v2`.
+- `PULSE_DELIVERY_TIMEOUT_S` may go above 30, or an attempt gains a network step: the
+  window's floor (2T + 5 s) moves, and the guide's 300 s with it.
+- Receivers report genuine requests refused as stale: their clocks differ by more than
+  assumed; measure the difference before changing the window.
+- A field must change or go: the body's `version` 2, announced as ADR 0041 says.
 - The delivery log shows deliveries that failed at the end of the window and were
   sent by a manual retry within the next hour more than a few times a month: a
   longer window, or one per destination.
