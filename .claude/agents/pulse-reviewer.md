@@ -26,7 +26,8 @@ blocked.
 ## Output: one review file, never overwritten
 
 Write the whole review in one step with the `new-review` script in the `pulse-review` skill's `scripts/` folder:
-`<that folder>/new-review --task <task> --kind code --sha <sha> --base <base> --pr "#N (topic)" --body - <<'EOF'`,
+`<that folder>/new-review --task <task> --kind code --sha <sha> --base <base> --pr "#N (topic)" \
+--verdict "<approve|changes needed|blocked>" --body - <<'EOF'`,
 then your review, then `EOF`. Add `--dir <folder>` when your brief names a reviews folder. The script writes to
 that folder (or `PULSE_REVIEWS_DIR`), never overwrites a file, and prints the path: give it in your final
 message. With neither, it creates no file and prints the review: that text is your final message. A delta review

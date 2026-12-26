@@ -283,7 +283,7 @@ def main() -> int:
             print(
                 f"New review: new-review --task <task> --kind {kind} --sha {head[:12]} "
                 f"--base={shlex.quote(base_ref)}{supersedes} --files {files} "
-                "--body - <<'EOF'"
+                "--verdict '<approve|changes needed|blocked>' --body - <<'EOF'"
             )
     if dashed:
         print(
