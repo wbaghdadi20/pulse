@@ -270,7 +270,8 @@ its grace), even with `PULSE_RAW_CHECK_DAYS=1`.
 hour without time that lies after the start of the interval history and after the last
 hour that lost checks: one whose rows count more checks than are left. So an hour's
 counts are never replaced by those of the few checks a delete left (ADR 0024). At the
-next upgrade every hour of a rollback shorter than `PULSE_RAW_CHECK_DAYS` is measured.
+next upgrade every hour of a rollback shorter than `PULSE_RAW_CHECK_DAYS` less a day is
+measured whole.
 
 **Estimating the others.** `monitors/estimates.py`, in the same transaction, after
 the roll-up. Each row it fills has `time_estimated` true: **no verdict may rest on
@@ -286,16 +287,20 @@ one** (the parts that read the time must carry the mark into the day).
 
 **Reading few periods.** Each change of an interval adds a period, and the rate limits
 let one organization's API keys make 864,000 a day (600 requests a minute). The rule
-reads only the periods from a day before the first hour summed up, by the index, and
-finds each check's period in one pass over both, sorted.
+reads only the periods from a day before the first hour summed up, by the index. Each
+check gets its period's values in one pass over both, sorted, never by a join: whatever a
+join's condition, Postgres can choose to compare every check with every period when it
+expects few of them. One monitor's changes in the last day, beside 500 monitors with 20
+periods each:
 
-| One monitor, one hour summed up | Takes |
-| --- | --- |
-| 860,000 changes over 400 days | 0.08 s |
-| 100,000 changes in the last day | 0.5 s |
-| 860,000 changes in the last day, about the most the limits allow | 4.6 s |
+| Changes | Hours summed up | Takes | With a join |
+| --- | --- | --- | --- |
+| 1 | 24 | 5.6 to 7 s | 4.3 to 7 s |
+| 100,000 | 1 | 1.4 s | 3.8 s |
+| 100,000 | 24 | 9 s | 83 s |
+| 860,000, about the most the limits allow | 1 | 8 to 9 s | 8 to 28 s |
 
-Comparing each check with each period took 17 s for 860,000, and grew with the history.
+860,000 changes spread over 400 days take 0.1 s: older ones are not read.
 
 **The migration** (`monitors` 0041) is an expand step. v0.2.0 goes on writing its
 columns, and the four times stay null. `ck_check_hour_time` holds them together:
@@ -322,8 +327,9 @@ million), on a shared development machine:
 - In an overload, late checks leave unknown time, so an outage at that moment weighs a
   little less.
 - An estimated hour shows no lost check.
-- After a rollback longer than the raw checks are kept, the first hours measured can
-  miss the end of a slot whose check is gone: that time is unknown.
+- After a rollback longer than the raw checks are kept less one day (six days by
+  default), the first hours measured can miss the end of a slow monitor's slot: v0.2.0
+  does not keep the day of checks before the first hour to sum up. That time is unknown.
 - The estimate still compares each hour with each period of its monitor. That matters
   only after such a rollback, for a monitor changed very many times during it.
 - When no hour of an organization has had a check for longer than
