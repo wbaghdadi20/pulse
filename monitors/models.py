@@ -387,6 +387,13 @@ class CheckHour(models.Model):
         indexes = [
             # "How far has the roll-up got" is the newest hour of any monitor.
             models.Index(fields=["hour"], name="check_hours_hour_idx"),
+            # The rows v0.2.0 wrote without their time: none, once estimated, so the
+            # hourly job learns that from one page. To be removed with the nulls.
+            models.Index(
+                fields=["hour"],
+                condition=Q(judged_ms__isnull=True),
+                name="check_hours_without_time_idx",
+            ),
         ]
 
     def __str__(self) -> str:
