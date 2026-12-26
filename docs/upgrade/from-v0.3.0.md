@@ -13,6 +13,10 @@
   week, which is better served by an [API key](../../README.md#api-keys). `refresh_expires_in` still counts
   down to the 30 days. After a rollback, v0.3.0 accepts such a session again until its 30 days end, unless it was
   revoked meanwhile.
+- **10 wrong passwords in a row on `POST /reauth` end the session** they were typed in
+  ([ADR 0030](../adr/0030-sessions.md)): the 10th answers 403 as before, the next request 401, and the person logs in
+  again. `GET /me/activity` has a new `action`, `reauth_session_ended`: a client that rejects values it does not
+  know must accept it.
 
 ## Deprecated
 

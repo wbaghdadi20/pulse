@@ -797,7 +797,7 @@ paths:
 
         Once you have set up a second factor, send `code` too: the 6 digits your app shows, or a recovery code, which then stops working. A right code also proves the second factor for this session, which actions only owners and admins take need. The password is checked first: a wrong one answers `invalid_password` whatever the code.
 
-        Limited per address with `/login`, and per session: after too many wrong passwords on this session in a minute, 429 until the minute ends, even with the right one. Wrong passwords on `/login` do not count here. Each wrong password is a `reauth_failed` account event. Wrong codes are counted per account for the hour, with those of every other route, and each is an `mfa_code_failed` account event.
+        Limited per address with `/login`, and per session: after too many wrong passwords on this session in a minute, 429 until the minute ends, even with the right one. The 10th wrong password in a row ends the session: it answers as any wrong one, and the next request 401; log in again. A right password starts that count again. Wrong passwords on `/login` do not count here. Each wrong password is a `reauth_failed` account event. Wrong codes are counted per account for the hour, with those of every other route, and each is an `mfa_code_failed` account event.
       summary: 'Confirm your password: a token for sensitive actions'
       tags:
       - accounts
@@ -1397,9 +1397,10 @@ paths:
         the address it came from and its request id. Only yours. A daily task deletes
         events more than 90 days old. A `login_failed` you did not make means someone
         is guessing your password; a `reauth_failed`, that someone holding one of
-        your sessions is; a `login` you did not make, that someone has it: find that
-        session in `GET /me/sessions` and end it, after `POST /reauth` if your password
-        was typed more than 5 minutes ago. Follow `next` until it is null.'
+        your sessions is, until a `reauth_session_ended` ends that session; a `login`
+        you did not make, that someone has it: find that session in `GET /me/sessions`
+        and end it, after `POST /reauth` if your password was typed more than 5 minutes
+        ago. Follow `next` until it is null.'
       summary: Your account's activity
       parameters:
       - in: query
@@ -12004,7 +12005,8 @@ components:
           description: '`login`, `login_failed` (a wrong password on `/login`), `logout`
             (one session or all), `refresh_reused` (a refresh token sent twice: the
             session was ended), `reauth` (the password confirmed), `reauth_failed`
-            (a wrong password on `/reauth`, from one of your sessions), `recovery_issued`
+            (a wrong password on `/reauth`, from one of your sessions), `reauth_session_ended`
+            (10 wrong ones in a row there: the session was ended), `recovery_issued`
             (the server''s operator gave someone a recovery proof for your email),
             `recovery_login` (a login with that proof, after its `login`), `password_reset`
             (a new password set with a mailed link: every session ended), `mfa_enrolled`
@@ -12067,6 +12069,7 @@ components:
       - refresh_reused
       - reauth
       - reauth_failed
+      - reauth_session_ended
       - recovery_issued
       - recovery_login
       - password_reset
