@@ -1506,8 +1506,11 @@ Redis that exist for one run. Its `compose` job makes an `.env` from
 `.env.production.example` with secrets generated for the run, and never prints it
 or `docker compose config`, which would. The release logs in to ghcr.io with the workflow's
 own `GITHUB_TOKEN`, and only its `build` and `promote` jobs have `packages: write`:
-they run no code of the repository beyond the two Dockerfiles' builds, and no
-test or scanner. Every action is pinned by commit, so a moved tag cannot run in
+they run no code of the repository beyond the two Dockerfiles' builds and
+`.github/promote_images.py` (standard library only, from a checkout that keeps no
+token), and no test or scanner. That script never moves a version's tag: it reads
+both images' tags first and refuses, with nothing changed, when one names another
+digest or cannot be read. Every action is pinned by commit, so a moved tag cannot run in
 those jobs. The release's `ci` job, which calls `ci.yml`, has `packages: read`:
 its `ci`, `backup`, `compose` and `compat` jobs pull the release's candidates by
 digest (a tag could be moved between the test and the promotion, so a reference

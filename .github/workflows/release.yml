@@ -64,8 +64,6 @@ jobs:
       contents: read
       packages: write
     outputs:
-      pulse_name: ${{ steps.names.outputs.pulse }}
-      backup_name: ${{ steps.names.outputs.backup }}
       pulse: ${{ steps.names.outputs.pulse }}@${{ steps.pulse.outputs.digest }}
       backup: ${{ steps.names.outputs.backup }}@${{ steps.backup.outputs.digest }}
     steps:
@@ -128,17 +126,33 @@ jobs:
       image: ${{ needs.build.outputs.pulse }}
       backup_image: ${{ needs.build.outputs.backup }}
 
-  # Tags the digests ci tested; it builds nothing. Run again alone, it gives the
-  # same result: the tags already name those digests.
+  # Tags the digests ci tested; it builds nothing. Both images are judged before any
+  # tag is written: a version's tag never moves, and `latest` moves to a newer full
+  # release only. Run again alone, it completes or finds the same tags (README,
+  # Releases, Cutting one, step 3).
   promote:
     needs: [version, build, ci]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    # A registry that hangs would hold every other release for GitHub's 6 hours.
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      # The script reads "no such tag" from this version's words; a rehearsal does not
+      # run it. Before moving it, compare what it prints for a missing tag.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.38.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -146,51 +160,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # v0.3.0 becomes the tags v0.3.0 and latest. A pre-release such as
-      # v0.3.0-rc.1 gets its own tag only: latest stays on the last full release.
-      - id: pulse-meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ${{ needs.build.outputs.pulse_name }}
-          tags: type=semver,pattern=v{{version}}
-
-      - id: backup-meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ${{ needs.build.outputs.backup_name }}
-          tags: type=semver,pattern=v{{version}}
-
-      # The summary holds the digests the release notes list (README, Releases,
-      # Cutting one).
+      # Its summary holds the digests the release notes list.
       - name: Tag the tested digests
         env:
+          TAG: ${{ github.ref_name }}
           PULSE: ${{ needs.build.outputs.pulse }}
           BACKUP: ${{ needs.build.outputs.backup }}
-          PULSE_TAGS: ${{ steps.pulse-meta.outputs.tags }}
-          BACKUP_TAGS: ${{ steps.backup-meta.outputs.tags }}
-        run: |
-          promote() {
-            reference=$1 tags=$2
-            arguments=()
-            for tag in $tags; do arguments+=(--tag "$tag"); done
-            test "${#arguments[@]}" -gt 0
-            docker buildx imagetools create "${arguments[@]}" "$reference"
-            for tag in $tags; do
-              digest=$(docker buildx imagetools inspect "$tag" --format '{{ .Manifest.Digest }}')
-              echo "$tag $digest"
-              test "$digest" = "${reference#*@}"
-            done
-          }
-          promote "$PULSE" "$PULSE_TAGS"
-          promote "$BACKUP" "$BACKUP_TAGS"
-          {
-            echo "## Images"
-            echo
-            echo "| Image | Tags | Digest |"
-            echo "|---|---|---|"
-            echo "| \`${PULSE%@*}\` | $(echo $PULSE_TAGS | sed 's/[^ ]*://g') | \`${PULSE#*@}\` |"
-            echo "| \`${BACKUP%@*}\` | $(echo $BACKUP_TAGS | sed 's/[^ ]*://g') | \`${BACKUP#*@}\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: python .github/promote_images.py
 
   # The release page: the upgrade notes reviewed on main, the digests promote has
   # just tagged and the changelog, with those digests attached as release-images.txt

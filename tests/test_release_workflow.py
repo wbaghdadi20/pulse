@@ -137,29 +137,26 @@ def test_the_build_pushes_both_images_by_digest_with_an_sbom_and_provenance():
         )
 
 
-def test_promote_tags_the_tested_digests_never_a_tag_with_the_semver_rule():
+def test_promote_hands_the_tested_digests_to_the_script_that_judges_every_tag():
+    """What it does with them: tests/test_promote_images.py."""
     job = release()["jobs"]["promote"]
-    run = "\n".join(step.get("run", "") for step in job["steps"])
-    env = {
-        key: value
-        for step in job["steps"]
-        for key, value in step.get("env", {}).items()
-    }
-    metadata = steps_using(job, "docker/metadata-action")
+    (tag,) = [step for step in job["steps"] if "run" in step]
+    (checkout,) = steps_using(job, "actions/checkout")
 
-    assert "docker buildx imagetools create" in run
-    assert {
-        "${{ needs.build.outputs.pulse }}",
-        "${{ needs.build.outputs.backup }}",
-    } <= set(env.values())
+    assert tag["run"] == "python .github/promote_images.py"
+    assert tag["env"] == {
+        "TAG": "${{ github.ref_name }}",
+        "PULSE": "${{ needs.build.outputs.pulse }}",
+        "BACKUP": "${{ needs.build.outputs.backup }}",
+    }
+    assert "continue-on-error" not in tag
+    # A registry that hangs must not hold the release group for GitHub's 6 hours.
+    assert job["timeout-minutes"] == 15
+    # "No tag" is read from this version's words.
+    (buildx,) = steps_using(job, "docker/setup-buildx-action")
+    assert buildx["with"] == {"version": "v0.38.1"}
+    assert checkout["with"]["persist-credentials"] is False
     assert steps_using(job, "docker/build-push-action") == []
-    # The rule that leaves `latest` where it is on a pre-release such as v0.3.0-rc.1.
-    assert len(metadata) == 2
-    for step in metadata:
-        assert step["with"]["tags"] == "type=semver,pattern=v{{version}}"
-    assert "GITHUB_STEP_SUMMARY" in run
-    assert "docker buildx imagetools inspect" in run
-    assert 'test "$digest" = "${reference#*@}"' in run
 
 
 def test_promote_runs_only_for_a_pushed_tag():
