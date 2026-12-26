@@ -2,7 +2,7 @@ amqp==5.4.2
 anyio==4.16.0
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
-asgiref==3.13.0
+asgiref==3.14.0
 attrs==26.1.0
 billiard==4.3.2
 celery==5.7.0
@@ -36,8 +36,8 @@ PyJWT==2.15.1
 pyotp==2.12.5
 python-dateutil==2.9.0.post0
 python-json-logger==4.2.0
-PyYAML==6.0.4
-redis==8.2.0
+PyYAML==6.0.5
+redis==8.2.1
 referencing==0.37.0
 rpds-py==2026.9.1
 six==1.17.0
