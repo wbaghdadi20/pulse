@@ -214,7 +214,7 @@ def post(
             reason=Reason.BLOCKED_ADDRESS,
             error="blocked_address",
         )
-    except socket.gaierror:
+    except socket.gaierror, httpx.InvalidURL:
         return unanswered("name_not_resolved")
     except httpx.TimeoutException:
         return unanswered("timeout")
@@ -438,7 +438,7 @@ def _judged(url: str) -> None:
             f"Ensure this field has no more than {MAX_URL_LENGTH} characters.", "url"
         )
     try:
-        parsed = httpx.URL(url)
+        parsed = ssrf.parsed(url)
     except httpx.InvalidURL:
         raise InvalidInputError(INVALID_URL, "url") from None
     if parsed.scheme not in ("http", "https") or not parsed.host or parsed.userinfo:

@@ -17,6 +17,7 @@ from django.apps import AppConfig
 from django.conf import settings
 from django.core.checks import CheckMessage, Error, Info, Warning, register
 
+from core import ssrf
 from core.mail import sender_address
 from core.startup import SETTINGS_TAG
 from monitors.models import MAX_INTERVAL_S
@@ -91,7 +92,7 @@ def check_destination_settings(
     errors: list[Error] = []
     base = settings.PULSE_SLACK_WEBHOOK_BASE
     try:
-        url = httpx.URL(base)
+        url = ssrf.parsed(base)
     except httpx.InvalidURL:
         url = None
     if (

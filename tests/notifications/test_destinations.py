@@ -352,6 +352,7 @@ def test_a_slack_url_shows_its_team_and_channel_never_its_token(
         "https://user:pw@hooks.example.com/",
         "http://nowhere.example/",
         "http://catcher:8000/hooks/x",
+        "https://xn--99999999999.example/x",
     ],
 )
 @pytest.mark.parametrize("how", ["create", "change"])

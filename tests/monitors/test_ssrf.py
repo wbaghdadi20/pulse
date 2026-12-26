@@ -47,6 +47,8 @@ FORBIDDEN = [
     "fd00::1",
     "ff02::1",
 ]
+# Starts like an encoded international name and does not decode.
+MALFORMED_IDN = "https://xn--99999999999.example/"
 PUBLIC = ["93.184.216.34", "8.8.8.8", "1.1.1.1", "2606:4700::1111"]
 
 # --- which addresses ------------------------------------------------------------
@@ -274,17 +276,30 @@ def test_a_monitor_for_a_name_that_does_not_resolve_yet_is_created(api, dns):
 @pytest_db
 @pytest.mark.parametrize(
     "url",
-    ["http://[not-an-address]/", "http://example.com/\x7f"],
-    ids=["brackets without an IPv6 address", "a control character"],
+    ["http://[not-an-address]/", "http://example.com/\x7f", MALFORMED_IDN],
+    ids=["brackets without an IPv6 address", "a control character", "malformed IDN"],
 )
-def test_a_url_that_cannot_be_parsed_is_a_400(api, url):
-    response = create(api, url)
+def test_a_url_that_cannot_be_parsed_is_a_400(api, monitor, url):
+    edit = reverse("monitor-detail", args=[monitor.pk])
 
-    assert response.status_code == 400
-    assert set(response.json()) == {"url"}
+    for response in (create(api, url), api.patch(edit, {"url": url}, format="json")):
+        assert response.status_code == 400
+        assert set(response.json()) == {"url"}
 
 
 # --- on every check -------------------------------------------------------------
+
+
+@pytest_db
+def test_a_saved_url_whose_host_no_longer_decodes_is_a_failed_check(monitor):
+    """Accepted when it was saved: a later idna refuses more names."""
+    Monitor.objects.filter(pk=monitor.pk).update(url=MALFORMED_IDN)
+    monitor.refresh_from_db()
+
+    result = services.check_monitor(monitor)
+
+    assert (result["outcome"], result["error_type"]) == ("down", "error")
+    assert Check.objects.get().error_type == Check.ErrorType.ERROR
 
 
 class Target:

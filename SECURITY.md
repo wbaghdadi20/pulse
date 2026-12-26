@@ -617,6 +617,9 @@ How it decides:
 1. The host is resolved with `socket.getaddrinfo`. Spellings such as `127.1`,
    `0x7f.0.0.1` and `2130706433` all come out as `127.0.0.1`; the URL text is
    never inspected.
+   A URL whose host cannot be read, a malformed `xn--` name included, is a 400; one
+   already saved is a failed check (`error`), and an alert to one an attempt that
+   failed with `name_not_resolved`.
 2. Every address is judged. It is forbidden if it is private, loopback,
    link-local, reserved or multicast (the ticket's five), or not globally routable.
 3. If any address is forbidden, the host is refused, unless its name is in
