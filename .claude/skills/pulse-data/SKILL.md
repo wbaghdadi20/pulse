@@ -43,8 +43,7 @@ applied migration, and never add to that list to make a new migration pass.
    the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
    `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
    one row follows this order, or its ADR says why it cannot deadlock. Deleting a monitor locks the monitor, then
-   its open incidents, then the pending
-   deliveries of its opening notifications (`notifications.deliveries.skip_pending`, `FOR NO KEY UPDATE`), each in
+   its open interval period (the trigger), its open incidents, then the pending deliveries of its opening notifications (`notifications.deliveries.skip_pending`, `FOR NO KEY UPDATE`), each in
    id order, with no organization or team lock; deleting a
    team locks its deleted monitors after the team row; restoring one locks only its row (ADR 0048); purging one locks it (`SKIP LOCKED`), then its
    notifications' deliveries `FOR NO KEY UPDATE` in id order, then their attempts (ADR 0059). Deliveries
@@ -52,8 +51,10 @@ applied migration, and never add to that list to make a new migration pass.
    (`FOR SHARE` to claim and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
    to change or delete it; ADR 0063), then delivery rows (a manual retry: every row of its order, in id order), then
    attempt rows.
-   Deleting an organization locks only its row; restoring one locks its row, then, in its schema, the waiting
-   delivery rows in id order, with neither the claim lock nor a destination row (ADR 0061). Purging one takes its row
+   Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live
+   monitors in id order (`FOR NO KEY UPDATE`), their open interval periods (ADR 0065: a period is locked only after its
+   monitor), then the waiting delivery rows in id order, with neither the claim lock nor a destination row
+   (ADR 0061). Purging one takes its row
    `FOR UPDATE SKIP LOCKED`, then tries `pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)` (left to the next run if
    `migrate_all` holds it), then `DROP SCHEMA` waits for every lock on its tables; then invites, memberships, the row
    (ADR 0059 Part 4). Dropping an unclaimed organization: its row, then the same try (`orgs.purge.drop_schema`;

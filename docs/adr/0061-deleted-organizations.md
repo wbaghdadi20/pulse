@@ -390,6 +390,9 @@ from either request.
   restore (a monitor restore resets its window, ADR 0048; an organization's does
   not), and an incident open at the deletion stays open until checks resolve it.
 - The days an organization was deleted show as not observed in its daily figures.
+  Since 2026-12-25 its restore makes them a gap in each monitor's interval history
+  (`monitors.intervals.resume`), so figures that read it can leave them out
+  ([ADR 0065](0065-reports-by-time.md)).
 - A deleted organization holds its slug through its purge and the hold after it
   (ADR 0059, Part 4).
 - A status request that read the row just before a restore committed keeps the

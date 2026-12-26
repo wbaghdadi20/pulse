@@ -1958,6 +1958,8 @@ daily figures, [docs/OPERATIONS.md, _Data retention_](docs/OPERATIONS.md#data-re
 (one row per outage; `resolved_at` is empty while it's open), `alerts`, `monitor_team_periods` (which team each monitor was in, and when: written
 by a trigger on `monitors` whenever a monitor is created or its team changes,
 whoever writes it, [ADR 0055](docs/adr/0055-reliability-reporting.md)),
+`monitor_interval_periods` (when each monitor was monitored, and at which interval,
+written the same way, [ADR 0065](docs/adr/0065-reports-by-time.md)),
 `purged_monitors` and `incident_summaries` (what the purge keeps of a monitor and
 its incidents for the reliability report, [docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), `api_keys`,
 `audit_events` ([docs/OPERATIONS.md, _What is recorded_](docs/OPERATIONS.md#what-is-recorded)), and its `destinations`, `notifications`,
@@ -2269,6 +2271,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
 | A membership's role is `owner`, `admin` or `member`, and an organization has one owner at most | `ck_membership_role` (check), `uq_membership_one_owner` (partial unique index on `organization_id` `WHERE role = 'owner'`) | 500, a bug: invites and role changes give `admin` or `member` only, and sign-up makes the one owner |
 | One current team per monitor, and a period never ends before it starts | `uq_monitor_team_open` (partial unique index on `monitor_id` `WHERE until IS NULL`), `ck_monitor_team_period` (check); only the trigger writes the table | 500, a bug |
+| A monitor's interval periods never overlap (so at most one is open), and a period never ends before it starts | `ex_monitor_interval_overlap` (exclusion constraint on the monitor and its times), `ck_monitor_interval_period` (check); only the trigger and an organization's restore write the table | 500, a bug |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
 | An incident's kind is `availability` or `latency` | `ck_incident_kind` (check), also the serializer's choices | 500, a bug      |
 | Team names are unique in an organization, ignoring case | `uq_team_name` (unique index on `lower(name)`, in each organization's schema) | 409             |
