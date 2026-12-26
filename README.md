@@ -1374,8 +1374,9 @@ exists.
 
 - **Filters.** `monitor_id`, `team_id` (monitors that are in that team when the incident
   opens, those added to it later too), `contact_id` (a membership: monitors whose contact
-  that person is), `incident_kind` (`availability` or `latency`), each `null` for any, and
-  `min_severity` (`info`, for any, `warning` or `critical`). An alert must match them
+  that person is), `incident_kind` (`availability` or `latency`), each `null` for any,
+  `min_severity` (`info`, for any, `warning` or `critical`) and `tag_ids` (monitors that
+  have any of these tags, at most 100, _Tags_; `[]` for any). An alert must match them
   all; several routes to one destination say "or", and it is told once.
 - **Severity** belongs to the monitor: `severity`, `critical` unless set, by whoever
   may change the monitor. An incident keeps the one its monitor had when it opened.
@@ -1401,6 +1402,11 @@ exists.
   team.
 - At most 200 (`max_organization_routes`), then `409` `limit_reached`. Every change is
   in the audit log.
+
+A route on a tag follows the monitors that have it: one tagged later is routed from its
+next incident, one whose tag is taken off is not. An incident already open keeps those
+it told and the backups it chose. `GET /t/<slug>/monitors/<id>/routing/` and `routed`
+show what a change of tags does. A `PATCH` with `tag_ids` replaces the route's list.
 
 Everything to one destination, the critical alerts to another as well (the second
 destination's `id` in place of `7`):

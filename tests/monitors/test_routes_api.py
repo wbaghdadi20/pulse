@@ -7,7 +7,9 @@ test_routing.py."""
 from typing import Any
 
 import pytest
+from django.db import transaction
 from django.utils import timezone
+from rest_framework.fields import Field
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -60,6 +62,7 @@ NO_SUCH_DESTINATION = {
 }
 NO_SUCH_MONITOR = {"monitor_id": ["No monitor of this organization has this id."]}
 NO_SUCH_TEAM = {"team_id": ["No team of this organization has this id."]}
+NO_SUCH_TAG = {"tag_ids": ["No tag of this organization has one of these ids."]}
 
 
 def person(email: str, role: Membership.Role = Membership.Role.ADMIN) -> Membership:
@@ -116,6 +119,10 @@ def told(incident: Incident) -> list[str]:
     return sorted(rows.values_list("destination__name", flat=True))
 
 
+def tags_named(*names: str) -> list[int]:
+    return [Tag.objects.create(name=name).pk for name in names]
+
+
 def entries() -> list[AuditEvent]:
     return list(AuditEvent.objects.filter(target_type="route").order_by("id"))
 
@@ -135,6 +142,7 @@ def test_a_route_without_filters_takes_everything_and_is_a_default(admin, genera
         "monitor_id": None,
         "team_id": None,
         "contact_id": None,
+        "tag_ids": [],
         "incident_kind": None,
         "min_severity": "info",
         "enabled": True,
@@ -149,6 +157,7 @@ def test_a_route_without_filters_takes_everything_and_is_a_default(admin, genera
 def test_a_route_with_every_filter(admin, general, monitor):
     carol = person("carol@example.com", Membership.Role.MEMBER)
     erp = create_team("ERP")
+    staging, payments = tags_named("staging", "payments")
 
     response = create(
         admin,
@@ -156,6 +165,7 @@ def test_a_route_with_every_filter(admin, general, monitor):
         monitor_id=monitor.pk,
         team_id=erp.pk,
         contact_id=carol.pk,
+        tag_ids=[payments, staging, payments],
         incident_kind="latency",
         min_severity="critical",
         enabled=False,
@@ -166,6 +176,7 @@ def test_a_route_with_every_filter(admin, general, monitor):
     assert (shown["monitor_id"], shown["contact_id"]) == (monitor.pk, carol.pk)
     assert shown["team_id"] == erp.pk
     assert route_contact_problems() == []
+    assert shown["tag_ids"] == [staging, payments]
     assert (shown["incident_kind"], shown["min_severity"]) == ("latency", "critical")
     assert (shown["enabled"], shown["is_default"]) == (False, False)
 
@@ -205,9 +216,9 @@ def test_a_deleted_route_is_gone_and_sends_nothing(admin, general, monitor):
 
 
 def test_a_route_with_tags_can_be_deleted(admin, general):
-    """No endpoint writes a tag on a route yet; the core and the audit log know them."""
-    route = create_route(general)
-    RouteTag.objects.create(route=route, tag=Tag.objects.create(name="erp"))
+    route = AlertRoute.objects.get(
+        pk=create(admin, general, tag_ids=tags_named("erp")).json()["id"]
+    )
 
     assert admin.get(f"/routes/{route.pk}/").json()["is_default"] is False
     assert admin.delete(f"/routes/{route.pk}/").status_code == 204
@@ -233,8 +244,10 @@ def test_the_list_and_the_detail_take_as_many_queries_however_many_routes(
     create_route(general)
     with django_assert_max_num_queries(30) as one:
         assert len(admin.get("/routes/?limit=30").json()["results"]) == 1
+    tag = Tag.objects.create(name="erp")
     for number in range(20):
-        create_route(create_destination(f"d{number}", routed=False))
+        route = create_route(create_destination(f"d{number}", routed=False))
+        RouteTag.objects.create(route=route, tag=tag)
 
     with django_assert_max_num_queries(len(one)):
         assert len(admin.get("/routes/?limit=30").json()["results"]) == 21
@@ -704,6 +717,153 @@ def test_the_last_default_goes_like_any_other_and_the_monitor_is_still_checked(
     assert Monitor.objects.get(pk=monitor.pk).next_check_at is not None
 
 
+# --- tags as a filter ---------------------------------------------------------------------
+
+
+def tag(client: TenantClient, monitor: Monitor, tag_id: int) -> None:
+    response = client.put(f"/monitors/{monitor.pk}/tags/{tag_id}/")
+    assert response.status_code == 204, response.content
+
+
+def told_of_the_next(monitor: Monitor) -> list[str]:
+    """The destinations told that an incident of the monitor opened."""
+    incident = incident_rules.open_incident_for(monitor)
+    names = told(incident)
+    incident_rules.resolve_incident(incident)
+    return names
+
+
+def test_a_route_with_a_tag_follows_the_monitors_that_have_it(admin, general, monitor):
+    (payments,) = tags_named("payments")
+    create(admin, general, tag_ids=[payments])
+    assert told_of_the_next(monitor) == []
+
+    tag(admin, monitor, payments)
+    assert told_of_the_next(monitor) == ["general"]
+    admin.patch(f"/tags/{payments}/", {"name": "billing"}, format="json")
+    assert told_of_the_next(monitor) == ["general"]
+
+    admin.delete(f"/monitors/{monitor.pk}/tags/{payments}/")
+    assert told_of_the_next(monitor) == []
+
+
+def test_any_of_a_routes_tags_is_enough_and_its_other_filters_still_hold(
+    admin, general, monitor
+):
+    erp, payments, staging = tags_named("erp", "payments", "staging")
+    create(admin, general, tag_ids=[erp, payments])
+    pager = create_destination("pager", routed=False)
+    create(admin, pager, tag_ids=[payments], min_severity="critical")
+    archive = create_destination("archive", routed=False)
+    create(admin, archive, tag_ids=[staging])
+    tag(admin, monitor, payments)
+
+    assert told_of_the_next(monitor) == ["general", "pager"]
+    admin.patch(f"/monitors/{monitor.pk}/", {"severity": "warning"}, format="json")
+    assert told_of_the_next(monitor) == ["general"]
+
+
+def test_the_tags_sent_replace_those_of_the_route_and_none_is_no_filter(
+    admin, general, monitor
+):
+    erp, payments = tags_named("erp", "payments")
+    made = create(admin, general, tag_ids=[erp]).json()
+    route = AlertRoute.objects.get(pk=made["id"])
+
+    assert change(admin, route, tag_ids=[payments]).json()["tag_ids"] == [payments]
+    kept = change(admin, route, min_severity="warning").json()
+    assert (kept["tag_ids"], kept["is_default"]) == ([payments], False)
+    change(admin, route, min_severity="info")
+
+    widened = change(admin, route, tag_ids=[]).json()
+    assert (widened["tag_ids"], widened["is_default"]) == ([], True)
+    assert told_of_the_next(monitor) == ["general"]
+
+
+@pytest.mark.parametrize("unknown", ["none", "globex's", "beyond any id"])
+def test_a_tag_that_cannot_be_named_is_a_400_on_it(admin, general, globex, unknown):
+    (erp,) = tags_named("erp")
+    with globex:
+        theirs = max(tags_named(*(f"t{number}" for number in range(5))))
+    wrong = {"none": erp + 1_000_000, "globex's": theirs, "beyond any id": 2**63}
+    if unknown == "globex's":
+        assert not Tag.objects.filter(pk=theirs).exists()
+    route = create_route(general, min_severity=Severity.WARNING)
+
+    for response in (
+        create(admin, general, tag_ids=[erp, wrong[unknown]]),
+        change(admin, route, tag_ids=[erp, wrong[unknown]], min_severity="info"),
+    ):
+        assert (response.status_code, response.json()) == (400, NO_SUCH_TAG)
+
+    assert AlertRoute.objects.get().min_severity == Severity.WARNING
+    assert not RouteTag.objects.exists()
+
+
+@pytest.mark.parametrize("value", [None, 4, "4", ["erp"], [None], {"id": 4}])
+def test_tag_ids_that_are_no_list_of_ids_are_a_400_on_them(admin, general, value):
+    response = create(admin, general, tag_ids=value)
+
+    assert (response.status_code, list(response.json())) == (400, ["tag_ids"])
+
+
+def test_a_route_takes_100_tags_and_a_longer_list_is_refused_unread(admin, general):
+    ids = tags_named(*(f"t{number}" for number in range(100)))
+    route = AlertRoute.objects.get(pk=create(admin, general, tag_ids=ids).json()["id"])
+    assert RouteTag.objects.filter(route=route).count() == 100
+
+    too_many = {"tag_ids": ["Ensure this field has no more than 100 elements."]}
+    for refused in (
+        create(admin, general, tag_ids=[*ids, 1]),
+        change(admin, route, tag_ids=list(range(100_000))),
+    ):
+        assert (refused.status_code, refused.json()) == (400, too_many)
+
+
+def test_the_tags_of_a_long_list_are_counted_before_any_is_looked_at(
+    admin, general, monkeypatch
+):
+    """64 KiB hold 21,000 items that are no ids: each cost a message of its own."""
+    looked_at = []
+    original = Field.validate_empty_values
+
+    def counted(field, data):
+        looked_at.append(field)
+        return original(field, data)
+
+    monkeypatch.setattr(Field, "validate_empty_values", counted)
+
+    assert create(admin, general, tag_ids=[[]] * 21_000).status_code == 400
+    assert len(looked_at) < 50
+
+
+def test_a_tag_of_a_route_is_deleted_once_the_route_leaves_it(admin, general):
+    (payments,) = tags_named("payments")
+    route = AlertRoute.objects.get(
+        pk=create(admin, general, tag_ids=[payments]).json()["id"]
+    )
+
+    refused = admin.delete(f"/tags/{payments}/")
+    assert (refused.status_code, refused.json()["routes"]) == (409, [route.pk])
+
+    change(admin, route, tag_ids=[], enabled=False)
+    assert admin.delete(f"/tags/{payments}/").status_code == 204
+
+
+def test_a_route_switched_off_by_a_purge_keeps_its_tags(admin, general, monitor):
+    (payments,) = tags_named("payments")
+    made = create(admin, general, monitor_id=monitor.pk, tag_ids=[payments]).json()
+    with transaction.atomic():
+        routes.monitor_leaving(monitor)
+    route = AlertRoute.objects.get(pk=made["id"])
+
+    refused = change(admin, route, enabled=True, tag_ids=[payments])
+    assert refused.status_code == 400
+    enabled = change(admin, route, enabled=True, monitor_id=None).json()
+
+    assert (enabled["tag_ids"], enabled["is_default"]) == ([payments], False)
+
+
 @pytest.mark.parametrize(
     "narrowed",
     [
@@ -842,6 +1002,21 @@ def test_each_change_of_a_route_writes_one_entry(admin, general):
     assert created.changes["destination_id"] == {"after": general.pk}
     assert updated.changes == {"min_severity": {"before": 20, "after": 30}}
     assert deleted.changes["min_severity"] == {"before": 30}
+
+
+def test_a_routes_tags_are_recorded_before_and_after(admin, general):
+    erp, payments = tags_named("erp", "payments")
+    made = create(admin, general, tag_ids=[erp]).json()
+    route = AlertRoute.objects.get(pk=made["id"])
+    change(admin, route, tag_ids=[payments, erp])
+    change(admin, route, tag_ids=[erp, payments, erp])
+    admin.delete(f"/routes/{route.pk}/")
+
+    assert [(e.action, e.changes["tag_ids"]) for e in entries()] == [
+        ("route.created", {"after": [erp]}),
+        ("route.updated", {"before": [erp], "after": [erp, payments]}),
+        ("route.deleted", {"before": [erp, payments]}),
+    ]
 
 
 def test_the_first_destinations_route_is_recorded_as_its_makers(admin):

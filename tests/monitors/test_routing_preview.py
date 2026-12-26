@@ -21,6 +21,7 @@ from monitors import (
     report_time,
     routes,
     services,
+    tags,
 )
 from monitors.models import (
     Alert,
@@ -702,6 +703,63 @@ def any_organization(r: random.Random) -> list[Monitor]:
     return monitors
 
 
+def preview_is_the_opening(monitors: list[Monitor], admin: Actor, dan: Actor) -> None:
+    """For every monitor and kind of incident, and for `?routed=`."""
+    covered = set()
+    for monitor in monitors:
+        for shown, seen in zip(
+            preview.who_is_told(monitor, admin),
+            preview.who_is_told(monitor, dan),
+            strict=True,
+        ):
+            told, alert = opened(monitor, shown.incident_kind)
+            shared = [
+                pk
+                for pk in told
+                if Destination.objects.get(pk=pk).scope != Scope.PERSONAL
+            ]
+            named = [each.destination.pk for each in seen.destinations]
+            assert [each.destination.pk for each in shown.destinations] == told
+            assert (shown.coverage == "none") == (not shared)
+            assert (shown.coverage == "primary") == (shown.reason is None)
+            assert shown.reason == alert.routing_reason
+            assert [
+                each.destination.pk for each in shown.destinations if each.fallback
+            ] == (shared if shown.coverage == "fallback" else [])
+            assert {each.destination.pk for each in shown.standby} == {
+                backup["destination"]
+                for backup in alert.backups or []
+                if Destination.objects.get(pk=backup["destination"]).usable
+            }
+            assert set(named) <= set(told)
+            assert len(named) + seen.personal_not_shown == len(told)
+            assert replace(seen, destinations=[], personal_not_shown=0) == replace(
+                shown, destinations=[], personal_not_shown=0
+            ), "nobody is shown less than another but for the personal ones"
+            if shared and shown.incident_kind == IncidentKind.AVAILABILITY:
+                covered.add(monitor.pk)
+
+    for routed in (True, False):
+        rows = services.list_monitors(admin, routed=routed)
+        assert {row.pk for row in rows} == {
+            monitor.pk for monitor in monitors if (monitor.pk in covered) == routed
+        }
+
+
+def change_tags(r: random.Random, monitors: list[Monitor], admin: Actor) -> None:
+    """As the API does, on every monitor and every route of the organization."""
+    every = list(Tag.objects.all())
+    for monitor in monitors:
+        had = set(
+            MonitorTag.objects.filter(monitor=monitor).values_list("tag", flat=True)
+        )
+        for tag in r.sample(every, r.choice([0, 1, 2])):
+            (tags.detach if tag.pk in had else tags.attach)(admin, monitor, tag.pk)
+    for route in routes.list_routes():
+        named = [tag.pk for tag in r.sample(every, r.choice([0, 1, 1, 2]))]
+        routes.change_route(admin, route.pk, {"tag_ids": named})
+
+
 @hypothesis_settings(deadline=None, max_examples=60)
 @given(seed=st.integers(0, 2**32))
 def test_the_preview_is_what_a_real_opening_does(seed):
@@ -709,49 +767,13 @@ def test_the_preview_is_what_a_real_opening_does(seed):
         r = random.Random(seed)
         monitors = any_organization(r)
         admin = Actor.of(person("admin@example.com"), SecondFactor.PROVEN)
-        outsider = Actor.of(
+        dan = Actor.of(
             person("dan@example.com", Membership.Role.MEMBER), SecondFactor.PROVEN
         )
 
-        covered = set()
-        for monitor in monitors:
-            for shown, seen in zip(
-                preview.who_is_told(monitor, admin),
-                preview.who_is_told(monitor, outsider),
-                strict=True,
-            ):
-                told, alert = opened(monitor, shown.incident_kind)
-                shared = [
-                    pk
-                    for pk in told
-                    if Destination.objects.get(pk=pk).scope != Scope.PERSONAL
-                ]
-                named = [each.destination.pk for each in seen.destinations]
-                assert [each.destination.pk for each in shown.destinations] == told
-                assert (shown.coverage == "none") == (not shared)
-                assert (shown.coverage == "primary") == (shown.reason is None)
-                assert shown.reason == alert.routing_reason
-                assert [
-                    each.destination.pk for each in shown.destinations if each.fallback
-                ] == (shared if shown.coverage == "fallback" else [])
-                assert {each.destination.pk for each in shown.standby} == {
-                    backup["destination"]
-                    for backup in alert.backups or []
-                    if Destination.objects.get(pk=backup["destination"]).usable
-                }
-                assert set(named) <= set(told)
-                assert len(named) + seen.personal_not_shown == len(told)
-                assert replace(seen, destinations=[], personal_not_shown=0) == replace(
-                    shown, destinations=[], personal_not_shown=0
-                ), "nobody is shown less than another but for the personal ones"
-                if shared and shown.incident_kind == IncidentKind.AVAILABILITY:
-                    covered.add(monitor.pk)
-
-        for routed in (True, False):
-            rows = services.list_monitors(admin, routed=routed)
-            assert {row.pk for row in rows} == {
-                monitor.pk for monitor in monitors if (monitor.pk in covered) == routed
-            }
+        preview_is_the_opening(monitors, admin, dan)
+        change_tags(r, monitors, admin)
+        preview_is_the_opening(monitors, admin, dan)
         transaction.set_rollback(True)
 
 

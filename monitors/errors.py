@@ -68,6 +68,15 @@ class RouteNotFound(NotFoundError):
         self.pk = pk
 
 
+class UnknownTag(InvalidInputError):
+    """A tag named in a body: another organization's and an unknown id read the same."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No tag of this organization has one of these ids.", field="tag_ids"
+        )
+
+
 class UnknownMonitor(InvalidInputError):
     """A monitor named in a body: another organization's, a deleted one's and an
     unknown id read the same."""

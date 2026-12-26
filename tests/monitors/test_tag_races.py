@@ -13,9 +13,16 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from core.db import delete_at_once
-from monitors import purge, routes, tags
-from monitors.models import AlertRoute, Monitor, MonitorTag, RouteTag, Tag
-from notifications.models import Destination, Scope
+from monitors import incident_rules, purge, routes, tags
+from monitors.models import (
+    AlertRoute,
+    Incident,
+    Monitor,
+    MonitorTag,
+    RouteTag,
+    Tag,
+)
+from notifications.models import Delivery, Destination, Scope
 from orgs import limits
 from orgs.limits import Limits
 from orgs.models import Membership, Organization
@@ -119,6 +126,36 @@ def test_two_who_put_the_same_tag_on_both_succeed(scene: Scene):  # noqa: F811
 
     assert answer.status_code == 204
     assert MonitorTag.objects.count() == 1
+
+
+@pytest.mark.parametrize("change", [tags.attach, tags.detach])
+@pytest.mark.parametrize("opening_first", [False, True], ids=["change", "opening"])
+def test_an_opening_and_a_change_of_tags_take_turns_at_the_monitor(
+    scene: Scene,  # noqa: F811
+    change,
+    opening_first,
+):
+    """Whichever has the monitor first: the opening goes by the tags of its own turn."""
+    actor, _ = owner_of(scene)
+    tag = Tag.objects.create(name="payments")
+    AlertRoute.objects.all().delete()
+    route = create_route(create_destination("payments", routed=False))
+    RouteTag.objects.create(route=route, tag=tag)
+    if change is tags.detach:
+        MonitorTag.objects.create(monitor=scene.monitor, tag=tag)
+
+    def changes() -> None:
+        change(actor, scene.monitor, tag.pk)
+
+    def opens() -> None:
+        incident_rules.open_incident_for(scene.monitor)
+
+    first, second = (opens, changes) if opening_first else (changes, opens)
+    while_the_first_holds(first, scene.in_org(second))
+
+    tagged = (change is tags.detach) == opening_first
+    assert Delivery.objects.count() == tagged
+    assert Incident.objects.count() == 1
 
 
 @pytest.mark.parametrize("deleted_first", [True, False])

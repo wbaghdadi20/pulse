@@ -5,10 +5,14 @@ from typing import Any
 from rest_framework import serializers
 from rest_framework.fields import empty
 
+from core.serializers import CountedListField
 from notifications.models import Destination
 
 from .models import AlertRoute, IncidentKind, RouteDisabled, RouteLayer
 from .serializers import SeverityField
+
+# The most that matching was measured with (docs/adr/0070, "Limits").
+MAX_TAGS_OF_A_ROUTE = 100
 
 
 class ChoiceOrNullField(serializers.ChoiceField):
@@ -48,6 +52,12 @@ class RouteSerializer(serializers.ModelSerializer[AlertRoute]):
         help_text="Whose it is: `organization` for every route here.",
     )
     destination = RouteDestinationSerializer(read_only=True)
+    tag_ids = serializers.ListField(
+        child=serializers.IntegerField(),
+        read_only=True,
+        help_text="Only monitors that have any of these tags when the incident "
+        "opens; empty for any monitor.",
+    )
     incident_kind = ChoiceOrNullField(
         choices=IncidentKind.choices,
         read_only=True,
@@ -78,6 +88,7 @@ class RouteSerializer(serializers.ModelSerializer[AlertRoute]):
             "monitor_id",
             "team_id",
             "contact_id",
+            "tag_ids",
             "incident_kind",
             "min_severity",
             "enabled",
@@ -132,6 +143,14 @@ class RouteWriteSerializer(serializers.Serializer[Any]):
         allow_null=True,
         help_text="Only monitors whose contact, when the incident opens, is this "
         "active membership (`GET /t/<slug>/members/`); null for any.",
+    )
+    tag_ids = CountedListField(
+        child=serializers.IntegerField(),
+        required=False,
+        max_length=MAX_TAGS_OF_A_ROUTE,
+        help_text="Only monitors that have any of these tags (`GET "
+        "/t/<slug>/tags/`) when the incident opens. The list replaces the route's; "
+        "empty for any monitor.",
     )
     incident_kind = ChoiceOrNullField(
         choices=IncidentKind.choices,

@@ -1,5 +1,5 @@
-"""What /health, /ready and /ready/pipeline answer. They document the dicts the
-views build; they shape nothing."""
+"""What serializers of several apps share, and what /health, /ready and /ready/pipeline
+answer: those document the dicts the views build; they shape nothing."""
 
 from typing import Any
 
@@ -21,6 +21,17 @@ class WholeOnPatch:
     @partial.setter
     def partial(self, value: bool) -> None:
         pass
+
+
+class CountedListField(serializers.ListField):
+    """A list with a `max_length`, counted first. DRF counts the items after it has
+    checked each, with a message for each wrong one."""
+
+    def to_internal_value(self, data: Any) -> list[Any]:
+        limit = self.max_length
+        if limit is not None and isinstance(data, list) and len(data) > limit:
+            self.fail("max_length", max_length=limit)
+        return super().to_internal_value(data)
 
 
 class HealthSerializer(serializers.Serializer[Any]):

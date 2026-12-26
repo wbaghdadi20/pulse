@@ -4,9 +4,9 @@
   severity, what a purge does to a route; then the organization's routes and a monitor's
   severity through the API, the default route and its warning; then the
   preview of who would be told; then the fallback; then routes by team; then tags, on
-  monitors. Not built: tags as a filter through the API, personal and monitors' own
-  routes, and making a fallback route or setting `alert_mode` through the API: until then
-  nobody can have a fallback.
+  monitors and as a filter of routes. Not built: personal and monitors' own routes, and
+  making a fallback route or setting `alert_mode` through the API: until then nobody can
+  have a fallback.
   Changed 2026-12-27, before the merge: filters are judged before a destination's state,
   and a destination's purge leaves the routes to it enabled; a fallback tells only the
   backups chosen when the incident opened.
@@ -117,7 +117,8 @@ The warning says so; locking every deletion for it is not worth it.
 
 Under the organization's lock, a change locks the monitor it names (`FOR KEY SHARE`, so
 a purge skips it until the next night), then its destination (`FOR SHARE`, so a deletion
-waits), then the route. A deleted or unknown one is a `400` on its field, the same for
+waits), then the route. Its tags need no lock of their own: the deletion of a tag takes
+the organization's too. A deleted or unknown one is a `400` on its field, the same for
 another organization's.
 
 | Option | Gives | Costs |
@@ -493,6 +494,15 @@ has to be asked first. On monitors the tag simply goes, deleted monitors include
 `tag.deleted` says from how many: listing them would make an entry as large as the
 organization.
 
+**On a route**, `tag_ids` is the whole list: a change replaces it, and an empty one is no
+filter. The monitors that have any of the tags match. A route that a purge disabled
+keeps its tags.
+
+| Option for a change of a route's tags | Gives | Costs |
+| --- | --- | --- |
+| **The whole list in the `PATCH`** (chosen) | one request and one audit entry, as for the other filters | of two admins who change it at once, the last one wins |
+| A `PUT` and a `DELETE` per tag, as on a monitor | two changes at once both stay | taking the last tag off by itself widens the route to every monitor |
+
 Locks: a change of a tag takes the organization's row, then the tag `FOR UPDATE`. Tagging
 a monitor takes the monitor `FOR NO KEY UPDATE`, for the count and for the team it is in
 now, then the tag `FOR KEY SHARE`: a deletion waits, and takes the new link too. Without
@@ -501,7 +511,28 @@ A tag's deletion and a monitor's purge both delete rows of `monitor_tags` before
 touch `route_tags`: in opposite orders they deadlock when a route of the monitor's own
 has the tag.
 
-A page of monitors reads their tags in its own query, whatever their number.
+Tags are read when an incident opens. A tag put on or taken off a monitor, or a route's
+`tag_ids` changed, while an incident is open adds nobody and takes nobody away: the next
+incident follows it (_The fallback_).
+
+What tags cost, with 5,000 monitors and 200 routes, Postgres 16, a shared machine at a load of
+10 to 13 on 16 threads. Medians of 7 (30 for one opening, 15 for the page, 5 for the
+filter), the lowest and highest of four runs, two each before and after this change. The
+decision read tags before it, so those columns take all four:
+
+| Tags on each monitor, on each route | One opening decided | All monitors matched | `?routed=false`, the whole request |
+| --- | --- | --- | --- |
+| None, no route matching | 3 ms | 199 to 206 ms | 238 to 313 ms |
+| 5 and 2, no route matching | 3 to 4 ms | 281 to 317 ms | 364 to 409 ms |
+| 20 and 80, no route matching | 6 to 10 ms | 380 to 487 ms | 445 to 625 ms |
+| None, all matching | 3 to 4 ms | 308 to 402 ms | 318 to 404 ms |
+| 20 and 100 (the limits), all matching | 7 to 12 ms | 410 to 568 ms | 419 to 579 ms |
+
+At the limits, 5,000 monitors take the filter to about its free half second, and past it on
+a busy machine: it then needs one of the places above. The query that reads a page of
+monitors reads their tags too, however many. A page of 100 takes 24 ms without tags (20 to
+23 before), 27 to 30 with 5 on each (25 to 29) and 36 to 39 with 20 (26 to 43): no more
+than the noise.
 
 ## Options
 
@@ -697,14 +728,15 @@ step waits at most 5 s for its lock, then `migrate_all` stops and can be run aga
 
 ## Limits
 
-Defaults in `orgs/limits.py`, per organization later. All are product policy, not safety
-rules: they may differ per organization. Each is enforced by the change that lets people
-create the thing: destinations, routes and tags of the organization are, counted under its
-lock when one is made or restored, and the tags of a monitor under the monitor's; `409`
-`limit_reached`. An organization already over one keeps what it has. A
-deleted destination does not count, one switched off does; a disabled route counts.
+Defaults in `orgs/limits.py`, per organization later. All but the length of `tag_ids`
+are product policy, not safety rules: they may differ per organization. Each is enforced
+by the change that lets people create the thing: destinations, routes and tags of the
+organization are, counted under its lock when one is made or restored, and the tags of a
+monitor under the monitor's; `409` `limit_reached`. An organization already over one
+keeps what it has. A deleted destination does not count, one switched off does; a
+disabled route counts.
 
-What is a safety rule, and never negotiable, is in the database: one delivery per
+The other safety rules, never negotiable, are in the database: one delivery per
 destination and event (`uq_delivery_notification_destination`), at most one opening and
 one ending per incident (`uq_alert_incident_kind`).
 
@@ -719,7 +751,8 @@ time, without bound.
 | Organization routes | 200 | Measured above at 200 |
 | Routes per person, and per monitor | 10, 10 | Assumed: two per destination. An event reads at most 200 + 10 + 10 |
 | Tags | 100 | Measured above with every route carrying 100 |
-| Tags per monitor (`tags_per_monitor`) | 20 | A page of 100 monitors then carries 2,000, about 70 KB. Assumed enough: a monitor has a few dimensions (service, environment, customer). Check the largest count in `monitor_tags` |
+| Tags in one `tag_ids` of a route | 100, for every organization | A safety rule, checked before any lookup and before any item is looked at (`CountedListField`): the list was unbounded, and 250,000 ids held the organization's lock for 0.75 s before their `400`; DRF alone counts last, and 64 KiB of items that are no ids took 153 ms and made 1.6 MB of messages (0.1 ms now). 100 is what was measured above, and all the tags an organization may have by default |
+| Tags per monitor (`tags_per_monitor`) | 20 | A page of 100 monitors then carries 2,000: 50 KB more, measured with names of 3 letters; 145 KB, computed, with the longest names. Assumed enough: a monitor has a few dimensions (service, environment, customer). Check the largest count in `monitor_tags` |
 | Fallback decisions per opening | 1 | `fallback_at`, set by one conditional `UPDATE` |
 | Fallback decisions per organization and sweep (`BATCH`) | 20 | A turn is then under a second, below. An organization with more openings unheard at once waits for its next turn, a sweep or more later, for each 20, unless a worker's next attempt decides first. Check with `fallbacks_swept` |
 | Age of the sweep at which no further turn begins (`DECIDE_FOR_S`) | 30 s | Half its hard limit of 60 s. The longest turn computed is 0.8 s, so the other half is for turns many times slower and for a slow queueing before them |
@@ -763,6 +796,9 @@ What they add up to:
 - Whoever may change a monitor may lower its severity, and so take it out of a
   critical-only route. They could already change its URL or put it in maintenance.
   `monitor.updated` records it.
+- So may the lead of its team, or a key with that role, by taking a tag off it: a route
+  on that tag no longer matches. `routed` and the preview show it; nobody is told.
+  `monitor.updated` records the tags before and after.
 - Nothing bounds an organization's monitors yet, so nor the work of `?routed=`. Its time is
   bounded: with enough monitors it is refused while Pulse is busy.
 - **A purged destination's emptied row stays, with its name**, while a route names it:
@@ -775,6 +811,8 @@ What they add up to:
   until the monitor moves there, and nothing says so.
 - The monitor list has no filter by tag.
 - A deleted tag is not restored, and neither are its places on monitors.
+- After a rollback, the audit entry of a route that the previous release's purge deletes
+  does not name its tags: the triggers that write it know none.
 - A route changes who hears of the next opening only. Who was told an opening still
   hears its ending, even with the route deleted.
 - An `incidents` row from before this release, or written by the previous one, is
@@ -817,7 +855,8 @@ What they add up to:
 - An organization asks for several levels, or for somebody to be told when nobody
   reacts: that is escalation, a design of its own.
 - `limit_reached` for `tags_per_monitor` or `max_tags`: raise it for that organization,
-  after measuring a page of monitors and an opening with that many.
+  after measuring a page of monitors and an opening with that many. Above 100 tags, one
+  route can still name only 100 (`MAX_TAGS_OF_A_ROUTE`): raise it with them.
 - An organization asks for tags in its own alphabet: allow more letters, normalized
   (NFKC) and compared without case by the database.
 - One release after this one: drop the triggers, their functions and
