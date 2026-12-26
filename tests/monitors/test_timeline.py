@@ -606,8 +606,12 @@ WHERE id <> %s
 
 def rows_read(node: dict[str, Any]) -> int:
     """By every step of a plan, the rows it threw away included. Not from checks: there
-    are too few here for Postgres to use their index."""
-    if node.get("Relation Name") == "checks":
+    are too few here for Postgres to use their index. Nor from an index into a bitmap:
+    the heap scan above it has the same rows, less those deleted in this transaction."""
+    if (
+        node.get("Relation Name") == "checks"
+        or node["Node Type"] == "Bitmap Index Scan"
+    ):
         return 0
     here = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
     here += node.get("Rows Removed by Join Filter", 0)
