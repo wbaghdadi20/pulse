@@ -323,7 +323,7 @@ def test_counts_are_per_destination_and_per_organization(
     assert api.post(f"/destinations/{hook.pk}/ping/").status_code == 202
     assert api.post(f"/destinations/{other.pk}/ping/").status_code == 202
     with globex:
-        theirs = webhook("Theirs", "theirs.example")
+        theirs = webhook("Theirs", "theirs.example", routed=False)
         Destination.objects.filter(pk=theirs.pk).update(id=hook.pk)
     admin = User.objects.create_user("admin@globex.test")
     membership_of(admin, globex, role=Membership.Role.ADMIN)
@@ -448,7 +448,7 @@ def test_run_as_the_worker_in_globex_it_pings_globexs_only(
     acme, globex, hook, receiver
 ):
     with globex:
-        theirs = webhook("Theirs", "globex.example")
+        theirs = webhook("Theirs", "globex.example", routed=False)
         Destination.objects.filter(pk=theirs.pk).update(id=hook.pk + 500)
         theirs_pk = hook.pk + 500
 

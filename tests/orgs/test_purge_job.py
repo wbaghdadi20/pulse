@@ -234,7 +234,7 @@ def test_the_dry_run_says_a_delivery_in_flight_holds_it(acme):
 def test_each_organization_purges_its_own_destination(acme, globex):
     for org in (acme, globex):
         with org:
-            destination = create_destination(deleted=True)
+            destination = create_destination(deleted=True, routed=False)
             Destination.objects.filter(pk=destination.pk).update(
                 id=SAME_ID, purge_after=database_clock() - timedelta(minutes=1)
             )

@@ -40,6 +40,8 @@ class Action(StrEnum):
     DESTINATION_RESTORED = "destination.restored"
     DESTINATION_PURGED = "destination.purged"
     DELIVERY_RETRIED = "delivery.retried"
+    ROUTE_UPDATED = "route.updated"
+    ROUTE_DELETED = "route.deleted"
 
 
 ONLY_WHEN_CHANGED = frozenset(
@@ -54,5 +56,6 @@ ONLY_WHEN_CHANGED = frozenset(
         Action.MONITOR_CONTACT_SET,
         Action.MONITOR_CONTACT_CLEARED,
         Action.DESTINATION_UPDATED,
+        Action.ROUTE_UPDATED,
     }
 )

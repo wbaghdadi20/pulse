@@ -227,6 +227,9 @@ set inactive (`target_purged`). Routes and tags do not exist yet; ticket 49 adds
 that statement to the monitor and destination steps, in their transaction. No
 empty hook is built ahead of it.
 
+Built 2026-12-26 with the routes, [ADR 0070](0070-alert-routes.md), "What a purge does to
+a route": a route also keeps an emptied destination's row, as a delivery does.
+
 ### Decision
 
 The options marked chosen. `orgs.tasks.purge_deleted` (beat `purge-deleted`)
@@ -305,7 +308,7 @@ one monitor with a week of checks every 30 s (20,160), 91 days of hourly rows
   monitor's and the destination's entries (asked of the owner).
 - More than a few restores asked for after `purge_after` in a quarter: a longer
   grace period, or a way back.
-- Ticket 49 (routes) or 37 (secret rotation) is built: its rule or columns join
+- Ticket 37 (secret rotation) is built: its rule or columns join
   the steps.
 
 ## Amended 2026-12-16: delivery history after a purge

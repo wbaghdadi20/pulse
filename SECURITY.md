@@ -1757,8 +1757,10 @@ say how many secrets do not open with the configured keys. A deleted destination
 keeps its sealed credentials until the purge (after 30 days by default), and a restore
 makes them usable again: a leaked webhook URL is revoked at its service. One
 past `purge_after` loses its sealed credentials and its configuration from its
-row at the purge: deleted, or emptied and kept by name while a delivery names it
-([ADR 0059](docs/adr/0059-purge.md)); dumps taken before keep them sealed. Its
+row at the purge: deleted, or emptied and kept by name while a delivery or a route
+names it ([ADR 0059](docs/adr/0059-purge.md)), after a rollback too: triggers keep the
+routes from refusing the previous version's purge
+([ADR 0070](docs/adr/0070-alert-routes.md)); dumps taken before keep them sealed. Its
 deliveries stay, their error text and their attempts' shown targets cleared; the
 notifications they belong to are left whole, since other destinations share them.
 Its audit entries keep its configuration (_What is still open_).

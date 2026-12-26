@@ -31,6 +31,13 @@ MAX_AVAILABILITY_TARGET = Decimal("99.999")
 # The foreign key of Monitor.team, by the name Django gave it. A new organization's
 # schema keeps it: the clone adds foreign keys under the template's names.
 TEAM_FOREIGN_KEY = "monitors_team_id_ae0fe8c0_fk_teams_id"
+# The same, of AlertRoute: what a race with a deletion violates.
+ROUTE_DESTINATION_FOREIGN_KEY = (
+    "alert_routes_destination_id_16eb552c_fk_destinations_id"
+)
+ROUTE_MONITOR_FOREIGN_KEY = "alert_routes_monitor_id_7151a43d_fk_monitors_id"
+ROUTE_TEAM_FOREIGN_KEY = "alert_routes_team_id_1c0c3a33_fk_teams_id"
+TAG_NAME_MAX_LENGTH = 50
 EXPECTABLE_CODES = range(200, 600)
 MAX_EXPECTED_CODES = 20
 # The next check of a deleted monitor: never due, so no release claims it, the
@@ -49,6 +56,22 @@ class StatusClass(models.TextChoices):
 
 def any_2xx() -> list[str]:
     return [StatusClass.SUCCESS.value]
+
+
+class Severity(models.IntegerChoices):
+    """How much an incident of a monitor matters. Stored as a number, so that a route
+    can ask for "at least"; shown by its label."""
+
+    INFO = 10, "info"
+    WARNING = 20, "warning"
+    CRITICAL = 30, "critical"
+
+
+class AlertMode(models.TextChoices):
+    """Whether the organization's routes apply beside the monitor's own (docs/adr/0070)."""
+
+    ADDITIVE = "additive"
+    OVERRIDE = "override"
 
 
 def _one_dimension(field: str) -> Q:
@@ -127,6 +150,12 @@ class Monitor(models.Model):
             MinValueValidator(MIN_AVAILABILITY_TARGET),
             MaxValueValidator(MAX_AVAILABILITY_TARGET),
         ],
+    )
+    severity = models.SmallIntegerField(
+        choices=Severity.choices, db_default=Severity.CRITICAL
+    )
+    alert_mode = models.CharField(
+        max_length=16, choices=AlertMode.choices, db_default=AlertMode.ADDITIVE
     )
     # Optional: {"<json key>": "<expected value>", ...}. When set, the check asks for
     # JSON, ignores the status code and judges the body by these keys only, so a
@@ -227,6 +256,13 @@ class Monitor(models.Model):
                 condition=Q(is_public=True, public_since__isnull=False)
                 | Q(is_public=False, public_since__isnull=True),
                 name="ck_monitor_public_since",
+            ),
+            models.CheckConstraint(
+                condition=Q(severity__in=Severity.values), name="ck_monitor_severity"
+            ),
+            models.CheckConstraint(
+                condition=Q(alert_mode__in=AlertMode.values),
+                name="ck_monitor_alert_mode",
             ),
         ]
         indexes = [
@@ -604,6 +640,10 @@ class Incident(models.Model):
         max_length=16, choices=ClosedReason.choices, null=True, blank=True
     )
     cause = models.CharField(max_length=255, blank=True)
+    # The monitor's when it opened, whatever the monitor's becomes (docs/adr/0070).
+    severity = models.SmallIntegerField(
+        choices=Severity.choices, db_default=Severity.CRITICAL
+    )
     # Written once, when it opens, and never changed (docs/adr/0004): what it opened on
     # and what will end it. Null: not known (opened by hand, or by the previous release).
     pattern = models.CharField(  # noqa: DJ001
@@ -651,6 +691,9 @@ class Incident(models.Model):
             models.CheckConstraint(
                 condition=Q(recovery_passes__isnull=True) | Q(recovery_passes__gte=1),
                 name="ck_incident_recovery_passes",
+            ),
+            models.CheckConstraint(
+                condition=Q(severity__in=Severity.values), name="ck_incident_severity"
             ),
         ]
 
@@ -758,3 +801,162 @@ class Alert(models.Model):
 
     def __str__(self) -> str:
         return f"Alert {self.pk}: incident {self.incident_id} {self.kind}"
+
+
+# --- who hears of an incident (docs/adr/0070) ----------------------------------------
+
+
+class Tag(models.Model):
+    name = models.CharField(max_length=TAG_NAME_MAX_LENGTH)
+    created_at = models.DateTimeField(db_default=ClockTimestamp())
+
+    class Meta:
+        db_table = "tags"
+        constraints = [
+            models.UniqueConstraint(fields=["name"], name="uq_tag_name"),
+            models.CheckConstraint(
+                condition=Q(name__regex=r"^[a-z0-9][a-z0-9_-]*$"), name="ck_tag_name"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class MonitorTag(models.Model):
+    monitor = models.ForeignKey(
+        Monitor, on_delete=models.CASCADE, related_name="tag_links", db_index=False
+    )
+    tag = models.ForeignKey(Tag, on_delete=models.CASCADE, related_name="monitor_links")
+
+    class Meta:
+        db_table = "monitor_tags"
+        constraints = [
+            models.UniqueConstraint(fields=["monitor", "tag"], name="uq_monitor_tag"),
+        ]
+
+    def __str__(self) -> str:
+        return f"tag {self.tag_id} on {self.monitor_id}"
+
+
+class RouteLayer(models.TextChoices):
+    ORGANIZATION = "organization"
+    PERSONAL = "personal"
+    MONITOR = "monitor"
+
+
+class RouteDisabled(models.TextChoices):
+    """Why Pulse itself switched a route off."""
+
+    TARGET_PURGED = "target_purged"
+    CONTACT_REMOVED = "contact_removed"
+
+
+class AlertRoute(models.Model):
+    """Sends the openings of the incidents that match every one of its filters to one
+    destination, of its own layer. Whose a personal route is: its destination's
+    `membership_id`. A deletion never widens one: it is disabled or goes too."""
+
+    layer = models.CharField(max_length=16, choices=RouteLayer.choices)
+    destination = models.ForeignKey(
+        "notifications.Destination", on_delete=models.PROTECT, related_name="+"
+    )
+    is_fallback = models.BooleanField(db_default=False)
+    # The filters; a null or empty one matches anything. Of the monitor layer,
+    # `monitor` is the one it belongs to.
+    monitor = models.ForeignKey(
+        Monitor, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+    team = models.ForeignKey(
+        "teams.Team", null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+    # A public.memberships id. No constraint across schemas (docs/adr/0026).
+    contact_id = models.BigIntegerField(null=True, blank=True)
+    incident_kind = models.CharField(
+        max_length=32, choices=IncidentKind.choices, blank=True, db_default=""
+    )
+    min_severity = models.SmallIntegerField(
+        choices=Severity.choices, db_default=Severity.INFO
+    )
+    enabled = models.BooleanField(db_default=True)
+    disabled_reason = models.CharField(
+        max_length=32, choices=RouteDisabled.choices, blank=True, db_default=""
+    )
+    created_at = models.DateTimeField(db_default=ClockTimestamp())
+
+    class Meta:
+        db_table = "alert_routes"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(layer__in=RouteLayer.values), name="ck_route_layer"
+            ),
+            models.CheckConstraint(
+                condition=Q(layer=RouteLayer.ORGANIZATION)
+                | (
+                    Q(team__isnull=True, contact_id__isnull=True, is_fallback=False)
+                    & (
+                        Q(layer=RouteLayer.PERSONAL)
+                        | Q(layer=RouteLayer.MONITOR, monitor__isnull=False)
+                    )
+                ),
+                name="ck_route_filters",
+            ),
+            models.CheckConstraint(
+                condition=Q(incident_kind="")
+                | Q(incident_kind__in=IncidentKind.values),
+                name="ck_route_incident_kind",
+            ),
+            models.CheckConstraint(
+                condition=Q(min_severity__in=Severity.values), name="ck_route_severity"
+            ),
+            models.CheckConstraint(
+                condition=Q(disabled_reason="")
+                | Q(enabled=False, disabled_reason__in=RouteDisabled.values),
+                name="ck_route_disabled",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["contact_id"],
+                condition=Q(contact_id__isnull=False),
+                name="ix_route_contact",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"route {self.pk} ({self.layer}) to {self.destination_id}"
+
+
+class RouteTag(models.Model):
+    """A route with tags matches a monitor that has any of them."""
+
+    route = models.ForeignKey(
+        AlertRoute, on_delete=models.CASCADE, related_name="tag_links", db_index=False
+    )
+    tag = models.ForeignKey(Tag, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        db_table = "route_tags"
+        constraints = [
+            models.UniqueConstraint(fields=["route", "tag"], name="uq_route_tag"),
+        ]
+
+    def __str__(self) -> str:
+        return f"tag {self.tag_id} on route {self.route_id}"
+
+
+class MonitorDestination(models.Model):
+    """The monitor a destination of scope `resource` belongs to."""
+
+    destination = models.OneToOneField(
+        "notifications.Destination", on_delete=models.CASCADE, related_name="+"
+    )
+    monitor = models.ForeignKey(
+        Monitor, on_delete=models.CASCADE, related_name="destination_links"
+    )
+
+    class Meta:
+        db_table = "monitor_destinations"
+
+    def __str__(self) -> str:
+        return f"destination {self.destination_id} of {self.monitor_id}"

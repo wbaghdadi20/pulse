@@ -15,6 +15,7 @@ from orgs.operator_log import OperatorAction
 GUARDED = [
     "monitors.services",
     "monitors.purge",
+    "monitors.routes",
     "notifications.ping",
     "notifications.resend",
     "teams.services",
@@ -43,6 +44,8 @@ AUDITED: dict[str, set[Action | OperatorAction]] = {
     "monitors.services.delete_monitor": {Action.MONITOR_DELETED},
     "monitors.services.restore_monitor": {Action.MONITOR_RESTORED},
     "monitors.purge.purge": {Action.MONITOR_PURGED},
+    "monitors.routes.destination_leaving": {Action.ROUTE_UPDATED, Action.ROUTE_DELETED},
+    "monitors.routes.monitor_leaving": {Action.ROUTE_UPDATED, Action.ROUTE_DELETED},
     "monitors.services.set_contact": {
         Action.MONITOR_CONTACT_SET,
         Action.MONITOR_CONTACT_CLEARED,
@@ -137,6 +140,9 @@ EXEMPT: dict[str, str] = {
     "monitors.services.list_monitors": READS,
     "monitors.services.list_deleted_monitors": READS,
     "monitors.purge.due": READS,
+    "monitors.routes.destinations_named": READS,
+    "monitors.routes.lock_routes_naming": LOCKS,
+    "monitors.routes.lock_routes_to": LOCKS,
     "orgs.purge.run": "each object's purge records itself",
     "orgs.purge.dry_run": READS,
     "orgs.purge.steps": READS,

@@ -590,11 +590,14 @@ monitors. Its deliveries stay in the delivery log, stripped the same way: each
 delivery's last error and each attempt's error and shown target are cleared,
 their status, reason, counts and times kept. The notifications they belong to are
 not touched: other destinations share them, and their deliveries are still sent
-and retried as before. The row is deleted when no delivery names it, else emptied
+and retried as before. The row is deleted when no delivery and no route names it, else emptied
 (its sealed URL and secret, its key id and its configuration removed) and kept by
-name, type and scope while a delivery names it, then deleted by the run after the
+name, type and scope while one does, then deleted by the run after the
 last one is gone (the deliveries' retention, not built yet, removes them; until
-then it stays). Its name stays with it, and can say more than it should ("CEO
+then it stays). The organization's routes to it are disabled, `target_purged`, and so
+is a route that named a purged monitor, which loses that filter; a person's or a
+monitor's own routes go with their destination
+([ADR 0070](adr/0070-alert-routes.md)). Its name stays with it, and can say more than it should ("CEO
 personal mail"): name a destination for its purpose. It waits, as a monitor does,
 while a delivery to it is being sent under its lease; one still waiting to be
 tried ends `skipped`, `destination_deleted`. Its audit entries keep its
@@ -670,6 +673,7 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 | `member.promoted`, `member.demoted`, `organization.ownership_transferred` | roles and the transfer of ownership |
 | `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
 | `destination.created`, `destination.updated`, `destination.deleted`, `destination.restored`, `destination.purged` | a destination made, changed, deleted, restored, or emptied or removed by the purge (by `system`); never its URL or secret |
+| `route.updated`, `route.deleted` | the purge (by `system`) disabled a route whose destination or monitor it removed, or removed the route with it |
 | `delivery.retried` | a failed or expired delivery sent again by hand |
 | `organization.deleted`, `organization.restored` | the owner deleted the organization, or restored it before its `purge_after` |
 | `organization.created` | a signup, or the operator creating it (by `system`), in the new organization's log |
@@ -677,7 +681,7 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 Each entry says who acted (a person's email and account id, `key:<prefix>` for an
 API key, or `system`) with their organization role and their role in the target's
 team then; the action; the target (`monitor`, `team`, `member`, `invite`,
-`api_key`, `destination`, `delivery`, `organization`) and its id as the API shows it; the person the change is
+`api_key`, `destination`, `route`, `delivery`, `organization`) and its id as the API shows it; the person the change is
 about; the fields that changed, each with its before and after; the request id; and
 the time on the database's clock. Logins, sessions and other account events are in
 `GET /me/activity`, not here. Passwords, tokens, keys and recovery proofs are never

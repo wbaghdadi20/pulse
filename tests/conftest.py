@@ -58,7 +58,7 @@ from apikeys.models import ApiKey
 from core import encryption, ssrf, throttling
 from core.ratelimit import fixed_window
 from monitors import clients, progress
-from monitors.models import Check, Monitor
+from monitors.models import AlertRoute, Check, Monitor, RouteLayer
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
 from notifications.secrets import seal_credentials
@@ -700,16 +700,18 @@ def create_destination(
     url: str = "https://hooks.example.com/T0/abc123",
     *,
     deleted: bool = False,
+    routed: bool = True,
 ) -> Destination:
     """A saved webhook destination of the organization the connection is in,
     skipping the services' checks, as create_monitor does. `deleted`: restorable,
-    for PULSE_GRACE_DAYS."""
+    for PULSE_GRACE_DAYS. `routed`: with a route without filters."""
     destination = Destination(
         scope=Scope.ORGANIZATION,
         name=name,
         type=DestinationType.WEBHOOK,
         config={"url": "https://hooks.example.com/…"},
         secret_created_at=timezone.now(),
+        needs_route=routed,
     )
     seal_credentials(destination, {"url": url, "secret": "whsec_test"})
     if deleted:
@@ -719,6 +721,13 @@ def create_destination(
         )
     destination.save()
     return destination
+
+
+def create_route(
+    destination: Destination, layer: str = RouteLayer.ORGANIZATION, **fields: Any
+) -> AlertRoute:
+    """An enabled route to it, without filters unless `fields` names some."""
+    return AlertRoute.objects.create(layer=layer, destination=destination, **fields)
 
 
 def client_with_key(secret: str, slug: str = "acme") -> APIClient:
