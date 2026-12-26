@@ -495,7 +495,6 @@ jobs:
         env:
           POSTGRES_DB: pulse
           POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
@@ -503,30 +502,29 @@ jobs:
           --health-retries 10
       redis:
         image: redis:7
-        ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
 
-    # As the ci job's: none is a secret. The drill's monitors check its own /health.
+    # As the ci job's: none is a secret. The drill's containers join the services'
+    # network, where Pulse is `api` and the receiver of its alerts `catcher`.
     env:
       DJANGO_SECRET_KEY: ci-only-not-a-secret
-      DJANGO_ALLOWED_HOSTS: localhost
+      DJANGO_ALLOWED_HOSTS: localhost,api
       POSTGRES_DB: pulse
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_HOST: localhost
-      CELERY_BROKER_URL: redis://localhost:6379/0
-      PULSE_REDIS_URL: redis://localhost:6379/1
+      POSTGRES_HOST: postgres
+      CELERY_BROKER_URL: redis://redis:6379/0
+      PULSE_REDIS_URL: redis://redis:6379/1
       # Read only by releases before 0.3.0, which refuse to start without them.
       PULSE_WEBHOOK_URL: http://catcher:8000/webhook
       PULSE_WEBHOOK_SECRET: ci-only-not-a-secret
       PULSE_JWT_SECRET: ci-only-not-a-secret-0123456789abcdef0123456789abcdef0123456789abcdef
-      PULSE_ALLOWED_PRIVATE_HOSTS: localhost
-      # The drill's catcher, on the host's port 8001, receives its alerts.
-      PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS: 127.0.0.1
+      PULSE_ALLOWED_PRIVATE_HOSTS: api,catcher
+      PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS: catcher
       # The most both releases accept: the drill logs in more often than a person, and
       # at the default (5) waits for the next minute. The compose job checks the default.
       PULSE_AUTH_RATE_LIMIT_PER_MINUTE: "60"
@@ -603,6 +601,7 @@ jobs:
           TAG: ${{ steps.baseline.outputs.tag }}
           BUILD: ${{ steps.baseline.outputs.build }}
           IMAGE: ${{ inputs.image }}
+          NETWORK: ${{ job.services.postgres.network }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         # The drill prints its containers' logs when a phase fails.
@@ -619,7 +618,7 @@ jobs:
             base=$(python .github/released_image.py "$TAG" pulse)
           fi
           env | grep -E '^(DJANGO|POSTGRES|CELERY|PULSE)_' > compat.env
-          .github/compat_drill.sh "$base" pulse:head compat.env
+          .github/compat_drill.sh "$base" pulse:head compat.env "$NETWORK"
 
   catcher:
     runs-on: ubuntu-latest

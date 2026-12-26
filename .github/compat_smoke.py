@@ -11,12 +11,13 @@ phase: the routes clients use, and a scheduled check recorded (docs/adr/0041).
 create_organization`, then signed up with the owner's invitation. A release with
 open sign-up is signed up as before: the answer decides, not the version.
 
-`seed` signs up an organization, creates a team and a monitor that checks this
-Pulse's own /health, and waits for a scheduled check of it. `verify` reads what
+`seed` signs up an organization, creates a team, a monitor that checks this Pulse's
+own /health and one of the catcher, and waits for a scheduled check of each to be up.
+`verify` reads what
 earlier phases wrote (in the rolled-back phase, what the newer code wrote: a
 monitor and an organization with its own monitor), writes and deletes some more,
-signs up another organization, and waits for the next scheduled check of the first
-monitor. Where the release has destinations (docs/adr/0054), it then makes sure the
+signs up another organization, and waits for the next scheduled check of those first
+two monitors to be up. Where the release has destinations (docs/adr/0054), it then makes sure the
 organization has a webhook destination into the catcher, makes a monitor of a page
 that answers 404, and waits for the incident its scheduled checks open to reach the
 catcher as an "opened", signed with the destination's secret.
@@ -215,13 +216,15 @@ class Pulse:
             )
         return done.stdout.strip().splitlines()[-1]
 
-    def create_monitor(self, slug: str, name: str, team_id: int) -> int:
+    def create_monitor(
+        self, slug: str, name: str, team_id: int, url: str | None = None
+    ) -> int:
         monitor = self.call(
             "POST",
             f"/t/{slug}/monitors/",
             {
                 "name": name,
-                "url": f"{self.checked}/health",
+                "url": url or f"{self.checked}/health",
                 "interval_s": INTERVAL_S,
                 "timeout_s": 5,
                 "team_id": team_id,
@@ -229,16 +232,21 @@ class Pulse:
         )
         return int(monitor["id"])
 
-    def wait_for_a_scheduled_check(self, slug: str, monitor: int, after: float) -> None:
+    def wait_for_an_up_check(self, slug: str, monitor: int, after: float) -> None:
+        """A scheduled one. A failed one does not end the wait: it may have been sent
+        while its target was still starting."""
+        last = "none"
         deadline = time.monotonic() + SCHEDULED_CHECK_WAIT_S
         while time.monotonic() < deadline:
             latest = self.call("GET", f"/t/{slug}/monitors/{monitor}/")["latest_check"]
             if latest and _seconds(latest["checked_at"]) > after:
-                return
+                if latest["ok"]:
+                    return
+                last = latest["error_type"]
             time.sleep(3)
         raise Failed(
-            f"{self.phase}: no scheduled check of monitor {monitor} in {slug} within "
-            f"{SCHEDULED_CHECK_WAIT_S} s"
+            f"{self.phase}: no scheduled check of monitor {monitor} in {slug} was up "
+            f"within {SCHEDULED_CHECK_WAIT_S} s, last: {last}"
         )
 
 
@@ -333,16 +341,28 @@ def _seconds(timestamp: str) -> float:
     return datetime.fromisoformat(timestamp).timestamp()
 
 
-def seed(pulse: Pulse, state: dict[str, Any]) -> None:
+def seed(pulse: Pulse, state: dict[str, Any], catcher_checked: str | None) -> None:
     started = time.time()
     pulse.sign_up(OWNER, SEED)
     pulse.log_in(OWNER)
     team = pulse.call("POST", f"/t/{SEED}/teams/", {"name": "ops"})
     monitor = pulse.create_monitor(SEED, "seed", int(team["id"]))
-    pulse.wait_for_a_scheduled_check(SEED, monitor, started)
+    watched = [monitor]
+    if catcher_checked:
+        watched.append(
+            pulse.create_monitor(SEED, "catcher", int(team["id"]), catcher_checked)
+        )
+    for each in watched:
+        pulse.wait_for_an_up_check(SEED, each, started)
     # After the wait: a release up to v0.2.0 records it, so it would end the wait.
     pulse.call("POST", f"/t/{SEED}/monitors/{monitor}/check/")
-    state.update(team=int(team["id"]), seed=monitor, extra=None, phases=[pulse.phase])
+    state.update(
+        team=int(team["id"]),
+        seed=monitor,
+        watched=watched,
+        extra=None,
+        phases=[pulse.phase],
+    )
 
 
 def verify(pulse: Pulse, state: dict[str, Any], *, signup: bool) -> None:
@@ -367,7 +387,8 @@ def verify(pulse: Pulse, state: dict[str, Any], *, signup: bool) -> None:
         raise Failed(
             f"{pulse.phase}: the monitor list lacks some of {sorted(expected)}"
         )
-    pulse.wait_for_a_scheduled_check(SEED, state["seed"], started)
+    for watched in state["watched"]:
+        pulse.wait_for_an_up_check(SEED, watched, started)
     if state["extra"] is not None:
         pulse.call("DELETE", f"/t/{SEED}/monitors/{state['extra']}/")
     # Organizations an earlier phase signed up, the newer code's included: this
@@ -417,7 +438,7 @@ def main(argv: list[str]) -> int:
     )
     try:
         if arguments.step == "seed":
-            seed(pulse, state)
+            seed(pulse, state, arguments.catcher_checked)
         else:
             verify(pulse, state, signup=arguments.signup)
             if arguments.catcher:
