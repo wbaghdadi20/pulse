@@ -334,7 +334,10 @@ the current month and the 12 before it); so are the team periods that ended with
 them, and a monitor's current period whatever its age. The reliability report
 reads them ([ADR 0055](adr/0055-reliability-reporting.md)). The periods each monitor
 was monitored in, with its interval (`monitor_interval_periods`), are kept as long;
-nothing reads them yet ([ADR 0065](adr/0065-reports-by-time.md)). A purged monitor
+nothing reads them yet ([ADR 0065](adr/0065-reports-by-time.md)). So is each
+availability target with the day it applied from (`monitor_target_versions`,
+`team_target_versions`), a purged monitor's and a deleted team's too; the one in
+force on the oldest day kept stays, whatever its age. A purged monitor
 leaves its ids and times (`purged_monitors`) and the kind, times and ending of
 each incident (`incident_summaries`), never its name, URL or an incident's cause;
 they go at the same horizon ([ADR 0059](adr/0059-purge.md)).

@@ -1,7 +1,10 @@
 # 60. Availability targets and error budgets
 
 - Status: accepted, built 2026-12-15 in two parts: setting a target, then the
-  verdicts and budgets in the reliability report.
+  verdicts and budgets in the reliability report. Since 2026-12-26 each target is
+  recorded with the day it applies from
+  ([ADR 0065](0065-reports-by-time.md), part 3); the report still judges every
+  period by the target set now.
   The ticket's product rules (a target per monitor and per team, from 90 to
   99.999, no default, a verdict of met, missed or not enough data, the budget used
   and left, information and not a contractual SLA) were accepted with the phase 2
@@ -97,17 +100,16 @@ reverse migration; the previous release never reads the columns.
 
 ### Known limits
 
-- A target has no history: the column holds the one in force now. Part 2 says
-  what that means for past periods.
-- A purged monitor or a deleted team loses its target with its row: what the purge
-  keeps (`purged_monitors`, ADR 0059) is ids and times only.
+- The column holds the target last set. Its history is ADR 0065's part 3, and
+  part 2 says what judging by the column means for past periods.
+- A purged monitor or a deleted team loses the column with its row; its target
+  versions stay (ADR 0065, part 3).
 
 ### When to revisit
 
 - Someone asks for a target below 90: widen the constraint in an expand
   migration, then the serializers.
-- Targets are wanted per period or per client contract: a history table, as
-  `monitor_team_periods` (ADR 0055) is for teams.
+- Targets are wanted per client contract: ADR 0065, part 3, has one per day.
 
 ## Part 2: verdicts and error budgets in the report
 
@@ -207,10 +209,11 @@ SLA. Every existing field and its rounding is unchanged.
 
 ### Known limits
 
-- The target set now judges past periods (no history of targets).
+- The target set now judges past periods: the report does not read the target
+  history yet.
 - A purged monitor keeps its figures and incidents in the report (ADR 0059) but
-  not its target, since `purged_monitors` holds ids and times only: its `target`
-  turns null while its figures stay. A deleted team likewise has no target.
+  not its verdict, since the report reads the target on the monitor's row: its
+  `target` turns null while its figures stay. A deleted team likewise has no target.
 - A monitor alive for part of the period is judged on that part, and its budget
   minutes are proportionally fewer (ADR 0055 measures each monitor over its own
   lifetime).
