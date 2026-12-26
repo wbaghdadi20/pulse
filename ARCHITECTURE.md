@@ -1177,6 +1177,13 @@ erDiagram
         timestamptz resolved_at "null while open; when it ended, either way"
         varchar closed_reason "recovered or monitor_deleted; null while open"
         varchar cause
+        varchar pattern "outage, repeat or intermittent; null by hand"
+        smallint recovery_passes "passes in a row that end it"
+        timestamptz first_failed_at "first check counted; null by hand, as below"
+        varchar error_type "of the check that opened it"
+        smallint status_code "of the check that opened it"
+        smallint fail_threshold "failures it took to open"
+        int interval_s "the monitor's when it opened"
     }
     ALERT {
         bigint id PK
@@ -1230,6 +1237,7 @@ erDiagram
 | `incident_summaries` | `ck_incident_summary_kind` check `availability` or `latency`; `ck_incident_summary_ending` check `recovered` or `monitor_deleted`; `summaries_resolved_at_idx` on `(resolved_at)`, `summaries_monitor_id_idx` on `(monitor_id)` | a purged monitor's incidents counted by the report as before; the report's period and the horizon's deletion (ADR 0059) |
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
 | `incidents` | `ck_incident_kind` check `availability` or `latency`                         | no writer stores a kind no rule judges          |
+| `incidents` | `ck_incident_pattern` check null, `outage`, `repeat` or `intermittent`; `ck_incident_recovery_passes` check null or at least 1 | how it opened, and the passes that end it: an incident no pass could end would stay open for ever. Null on rows the previous release wrote (ADR 0004) |
 | `incidents` | `ck_incident_closed_reason` check null, or `recovered` or `monitor_deleted` once `resolved_at` is set | how an incident ended is known only once it has; until the next release's contract step, an ended row may have none and reads `recovered` (ADR 0048) |
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
 | `notifications` | `uq_notification_dedup_key` unique `(dedup_key)`; `uq_notification_public_id` | a producer's repeat creates no second notification; the event id is never shared |
@@ -1726,16 +1734,16 @@ sequenceDiagram
         W->>T: probe: resolve and judge the host, then request that address
         T-->>W: result, or blocked without a request
         W->>W: verdict.judge: up, degraded or down, and the cause
-        W->>DB: SELECT the monitor's window again, with its open incidents of both kinds
+        W->>DB: SELECT the monitor's window and interval again,<br/>with each kind's open incident and the end of its latest one
         Note over W: verdict.during_maintenance: in a window, and no availability<br/>incident open since before it, the check is marked
         W->>DB: INSERT check with its outcome and mark,<br/>UPDATE last_checked_at = GREATEST(it, checked_at)
         alt in a window, and no incident of either kind open since before it
             Note over W: nothing opens or resolves
         else otherwise
-            W->>DB: SELECT last max(N, M) checks
-            Note over W: once per kind (latency: with a threshold or one open, down checks left out).<br/>None of that kind open: only those after the newest marked one.<br/>incidents.decide returns OPEN, RESOLVE or NOTHING
-            opt decide returned OPEN
-                W->>DB: BEGIN, INSERT incident, alert, notification, a delivery per destination, COMMIT
+            W->>DB: SELECT the window's checks (30, fewer on a slow monitor)
+            Note over W: once per kind (latency: with a threshold or one open, down checks left out).<br/>One open: incidents.decide, on the passes it was opened with.<br/>None open: incidents.opening, on the checks since the previous one ended<br/>and since the newest marked one: outage, repeat, intermittent or nothing
+            opt an incident opens
+                W->>DB: BEGIN, INSERT incident with its evidence, alert, notification, a delivery per destination, COMMIT
                 W->>R0: after commit, queue send_delivery(delivery_id) for each
             end
         end
@@ -2295,9 +2303,9 @@ sequenceDiagram
     Note over W: judge: 200 is in 2xx, as expected. Threshold 800 ms from the team, 1,200 ms is above it: degraded
     W->>DB: SELECT its maintenance window again, with the open incidents of both kinds: none
     W->>DB: INSERT check, outcome degraded, then UPDATE last_checked_at
-    W->>DB: SELECT the last max(N, M) checks: degraded, degraded, degraded
-    Note over W: availability: none is down, decide says nothing. Latency: no down check to leave out, three slow in a row, decide says OPEN
-    W->>DB: one transaction: INSERT incident, kind latency, INSERT alert opened
+    W->>DB: SELECT the window's checks: up, ..., up, degraded, degraded, degraded
+    Note over W: availability: none is down, nothing opens. Latency: no down check to leave out, three slow in a row: an outage opens
+    W->>DB: one transaction: INSERT incident, kind latency, ends after 2 passes, INSERT alert opened
     W->>R1: after commit, drop the cached status page
     W->>R0: after commit, send_delivery(delivery id) per destination
 ```
@@ -2307,7 +2315,8 @@ open incidents of both kinds with the window, and one read of the last checks
 serves both rules. The webhook its delivery sends carries
 `incident_kind: latency` and the cause "3 checks in a row slower than 800 ms
 (team default)". The status page now shows this monitor `degraded`; two fast
-answers in a row resolve the incident.
+answers in a row resolve the incident. Slow answers scattered among fast ones open
+one too, at 9 of the last 30, and it takes ten fast ones to end.
 
 ### The hourly roll-up and the daily figures (ADR 0055)
 
@@ -2424,22 +2433,27 @@ nothing.
 ```mermaid
 stateDiagram-v2
     [*] --> NoIncident
-    NoIncident --> Open: last N checks all failed, or opened by hand
-    Open --> NoIncident: last M checks all passed
+    NoIncident --> Open: N failed in a row (outage, or repeat soon after the last one),<br/>K of the last W failed (intermittent), or opened by hand
+    Open --> NoIncident: its last recovery_passes checks all passed
     NoIncident --> NoIncident: anything else
     Open --> Open: anything else
     Open --> Closed: monitor deleted
     Closed --> [*]
 ```
 
-N is `PULSE_FAIL_THRESHOLD` (3), M is `PULSE_OK_THRESHOLD` (2). The state is not a
-column: a monitor is in `Open` when it has an incident row with `resolved_at IS
+N is `PULSE_FAIL_THRESHOLD` (3), M is `PULSE_OK_THRESHOLD` (2). K of W is 9 of 30,
+and fewer on a monitor slower than 5.6 hours (`incidents.rule_for`). What ends an
+incident is stored when it opens, in `recovery_passes`, and never changes: M for an
+`outage` or one opened by hand, 10 (3 on a daily monitor) for a `repeat` or an
+`intermittent` one. A lost check counts neither way
+([ADR 0004](docs/adr/0004-incident-detection.md), amended 2026-12-25). The state is
+not a column: a monitor is in `Open` when it has an incident row with `resolved_at IS
 NULL`. An incident ends once: resolving it is an UPDATE on `resolved_at IS NULL`
 that writes `closed_reason = recovered` (ADR 0048). During a maintenance window
 nothing opens, and only an incident opened before the window can resolve; one
 opened by hand during it waits for its end. With no incident open, the machine
 reads only the checks after the newest one run during maintenance, so after a
-window it takes N failures made after it (ADR 0037, ADR 0004's amendment of
+window it takes failures made after it (ADR 0037, ADR 0004's amendment of
 2026-12-02).
 
 `Closed` is an ended incident with `closed_reason = monitor_deleted`: its monitor
@@ -2456,19 +2470,20 @@ slow-response threshold or an open latency incident:
 ```mermaid
 stateDiagram-v2
     [*] --> NoIncident
-    NoIncident --> Open: last N answers all degraded, or opened by hand
-    Open --> NoIncident: last M answers all up
+    NoIncident --> Open: N degraded in a row, K of the last W, or opened by hand
+    Open --> NoIncident: its last recovery_passes answers all up
     NoIncident --> NoIncident: anything else
     Open --> Open: anything else
     Open --> Closed: monitor deleted
     Closed --> [*]
 ```
 
-An answer is a check that is not `down`: the latency rule reads the same last
-max(N, M) checks and leaves the `down` ones out, since the availability rule owns
-them. With N at least M, as by default, no latency incident opens while a `down`
-check is among them. It opens only while a threshold is set; one whose threshold
-is removed resolves after M new checks, all `up`. Both kinds can be open at once.
+An answer is a check that is not `down`: the latency rule reads the same
+checks and leaves the `down` ones out, since the availability rule owns
+them. With N at least M, as by default, N slow answers in a row open nothing while a
+`down` check is among the last N. It opens only while a threshold is set; one whose
+threshold is removed resolves after its `recovery_passes` new checks, all `up`. Both
+kinds can be open at once, and neither opens, ends or makes a `repeat` of the other.
 Maintenance acts on the latency kind as on availability above.
 
 The state a public monitor shows on the status page:
@@ -2655,14 +2670,17 @@ table after them lists every record.
   opens an incident has to handle losing the race.
 - Full record: [0003](docs/adr/0003-database-enforced-rules.md).
 
-### Flap protection: three failures open, two passes resolve
+### Flap protection: three failures in a row, or nine of thirty
 
 - **Context.** Networks blip. An alert on every failed check teaches people to
   ignore alerts; an alert that comes too late is a dashboard.
 - **Decision.** An incident opens after N failed checks in a row and resolves
-  after M passing ones, N = 3 and M = 2, global settings bounded 1 to 10. The
-  rule is a pure function over the last `max(N, M)` check rows, recomputed on
-  every check. Those rows are raw checks, kept `PULSE_RAW_CHECK_DAYS` days, so
+  after M passing ones, N = 3 and M = 2, global settings bounded 1 to 10. It also
+  opens when the newest check failed and 9 of the last 30 did. One that opened that
+  way, or within 30 checks of the previous one's end, resolves after 10 passes; an
+  incident stores that number when it opens. Slower monitors use the same
+  proportions of fewer checks. The rule is a pure function over the last check rows,
+  30 at most by default, recomputed on every check. Those rows are raw checks, kept `PULSE_RAW_CHECK_DAYS` days, so
   Pulse refuses to start when N or M × 86,400 s (the longest `interval_s`) is
   more than that (`pulse.E014`): at the default 7 days, N and M are at most 7.
   Every monitor answer shows `time_to_detect_s` (N × `interval_s`) and
@@ -2670,9 +2688,10 @@ table after them lists every record.
 - **Alternatives considered.** Alert on the first failure: about 80% of single
   failures are gone on a retry (Azure's figure). Counters stored on the monitor
   row: derived data that two checks finishing together can leave wrong for
-  good. "M of the last N" instead of consecutive (CloudWatch), a duration
-  instead of a count (Prometheus `for:`), thresholds per monitor, thresholds
-  learned from history: all need incident data Pulse does not have yet. For
+  good. A duration instead of a count (Prometheus `for:`), thresholds per monitor,
+  thresholds learned from history: all need incident data Pulse does not have yet.
+  Other shares and recoveries (6 of 20, 12 of 40, 10 passes always): simulated, in
+  ADR 0004's amendment of 2026-12-25. For
   thresholds that a daily monitor's kept checks cannot reach: refusing such an
   interval per monitor, keeping more raw checks, deriving N from the interval,
   time-based confirmation with quick re-checks (the later ticket of that name;
@@ -2682,9 +2701,9 @@ table after them lists every record.
   check and judging it is repaired by the next check. Worse: detection takes
   N × `interval_s`, 90 s at a 30 s interval and three days at a day, shown on
   every monitor rather than refused; N and M above `PULSE_RAW_CHECK_DAYS` need
-  more raw checks kept, even with no daily monitor; a target that fails every
-  other check never opens an incident, because the failures are never consecutive;
-  one N and M for every monitor, whatever it watches. 3 and 2 are HAProxy's
+  more raw checks kept, even with no daily monitor; a target that fails fewer than
+  3 checks in 10, never 3 in a row, opens no incident; an intermittent fault shows
+  `down` although some requests succeed; one N and M for every monitor, whatever it watches. 3 and 2 are HAProxy's
   `fall` and `rise` defaults, a convention and not something derived from
   Pulse's targets (docs/CONFIGURATION.md, _Choosing N and M_).
 - Full record: [0004](docs/adr/0004-incident-detection.md).
@@ -2742,7 +2761,7 @@ table after them lists every record.
 | [0001](docs/adr/0001-shared-http-clients.md) | One shared HTTP client per process, keep-alive off for checks |
 | [0002](docs/adr/0002-layering.md) | Thin views and tasks over a service layer, the ORM as the repository; amended: "check now" is a diagnostic that records nothing |
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints |
-| [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect; amended: incidents around maintenance windows (ADR 0037); amended: a second kind, `latency`, by the same `decide()` (ADR 0038) |
+| [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect; amended: incidents around maintenance windows (ADR 0037); amended: a second kind, `latency`, by the same `decide()` (ADR 0038); amended: intermittent failures open an incident (9 of the last 30), one that opened that way or soon after another ends after 10 passes, and an incident stores its pattern, its passes and its evidence |
 | [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due |
 | [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery; amended: repeats told apart by `organization_id`, for now |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
@@ -2762,7 +2781,7 @@ table after them lists every record.
 | [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead |
 | [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index; amended: the index carries the outcome and the maintenance mark, swapped concurrently (ADR 0037) |
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code; amended: a body over 1 MiB fails (ADR 0010) |
-| [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; amended: an hour counts outcomes and checks run during maintenance (ADR 0037); amended: each deletion is one statement; amended: an hour keeps status codes, causes and the latencies of correct answers (ADR 0038); amended: a percentile is the nearest rank, from checks and from buckets |
+| [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets; amended: an hour counts outcomes and checks run during maintenance (ADR 0037); amended: each deletion is one statement; amended: an hour keeps status codes, causes and the latencies of correct answers (ADR 0038); amended: a percentile is the nearest rank, from checks and from buckets; amended: the prune leaves the few checks an open incident still needs |
 | [0025](docs/adr/0025-live-status-page.md) | The status page updates by polling, and `/status` answers 304 when nothing changed; amended: `degraded` amber and `maintenance` blue, and a first line that counts each state (ADR 0038) |
 | [0026](docs/adr/0026-schema-per-tenant.md) | One Postgres schema per organization, with django-tenants; amended: schemas named after ids; amended: teams, a second tenant app with a second reference across schemas (ADR 0034); amended: a template up to one release ahead of the code, and fully migrated, is cloned with its migration records (ADR 0041) |
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
@@ -2775,7 +2794,7 @@ table after them lists every record.
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Accepted, built (amended 2026-12-02: the three organization roles, one owner, the role table with its Actor; then the table applied to every monitor change, publishing and the public page's incidents, and the seed; then the maintenance limits; amended 2026-12-03: the owner's own actions on people, inviting an admin, promoting and demoting; then the team actions of creating, renaming and deleting teams and moving monitors, checked in their services; then the actions each route of a team's people needs, leaving needing none; amended 2026-12-10: setting a monitor's contact, stepping down needing none, and transferring ownership, the owner's): roles in two scopes, the organization (owner, admin, member) and the team (lead, member), in one table in `orgs/policy.py`; a member in no team reads only; a team member changes the team's monitors, maintenance up to 24 hours, 92 days at most for anyone; deleting, publishing, team defaults, destinations and team membership for leads and above; takes the place of the parked 0031 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Accepted, built (amended 2026-12-02: no user name or password in monitor URLs, and `migrate_all`'s preflight; then every member reading every monitor, and every change held to its action; amended 2026-12-03: changes to teams and moving a monitor answer 404 and 400 before the 403; then putting someone in a team answers the 403 before the 400 of an email that is no member's): every member reads everything in the organization, through one read function; a client that logs in gets its own organization; no user name or password in monitor URLs, later credential fields write-only; every write service checks its own action |
 | [0037](docs/adr/0037-check-outcomes-and-expected-status.md) | Accepted, built (amended 2026-12-02: the outcome, the verdict, checks during maintenance and the incidents around a window; amended 2026-12-03: the expected status as classes and codes; amended 2026-12-14: a TLS failure is `tls`, and the outcome `invalid` read): a check is judged up, degraded or down and stored so; degraded counts as up; the expected status as classes and codes, 200 to 599, no `1xx`; codes from 600 to 999 recorded and `down`; a failed TLS handshake or refused certificate is `down` with its own cause, `tls`; checks during maintenance recorded and left out of uptime; what makes a check `degraded` is ADR 0038's |
-| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built: status codes, causes and outcomes kept per hour for 91 days (measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (measured); a slow-response threshold, monitor else team; a run of slow answers opens a `latency` incident, and the public page shows `degraded` with its cause, and `maintenance` |
+| [0038](docs/adr/0038-slow-responses-and-status-codes.md) | Accepted, built: status codes, causes and outcomes kept per hour for 91 days (measured); the breakdown endpoint, which reads them with `other` and names from `http.HTTPStatus` (measured); a slow-response threshold, monitor else team; slow answers open a `latency` incident by the rule of failed ones, and the public page shows `degraded` with its cause, and `maintenance` |
 | [0039](docs/adr/0039-limits-as-data-and-api-keys.md) | Accepted; API keys and `limits_of()` with defaults built 2026-12-10, values per organization and people per person not yet: every limit that can differ per organization read through `limits_of(organization)`, operator limits apart from an organization's settings, two counting points (a key's at its authentication, before permissions; everyone else's at the throttle); API keys of the organization or a team, `pulse_key_` with a checksum, counted per key and per organization |
 | [0040](docs/adr/0040-invites-without-email.md) | Accepted, built: invites without email: a one-time token for one email and a role, shown once to the inviter, stored as its sha256, working 7 days; the same answer for every email; joining by sign-up or by accept, in no team; the member list for the owner and admins, promotion and demotion for the owner (amended 2026-12-10: the transfer of ownership to another admin, revoking the former owner's pending admin invites in its transaction) |
 | [0041](docs/adr/0041-releases-that-stay-compatible.md) | Accepted, built: (A) releases migrate first and roll the code after; every migration works with the previous release (expand, then contract; destructive steps one release later), a rollback is the previous image, checked by a release drill in CI; a planned stop for one that cannot; `schema_releases` records each schema's release, signups clone a template at most one release ahead. (B) the serializers are the API contract, additive within a version line; a deprecation is at least 90 days and one release, carries `Deprecation`, and `Sunset` once removal is decided from logged use; oasdiff and a removal check against the last release; no `/v1/`; amended: a commit marked breaking (`type!: `, `BREAKING CHANGE:`) since the last release lets a break through while the version is still that release's, as a new version line does |
@@ -2811,7 +2830,7 @@ request.
 
 | Limit | Effect | Where it is addressed |
 | ----- | ------ | --------------------- |
-| Nobody can close an incident by hand | it ends when enough scheduled checks pass in a row (`time_to_resolve_s`: 2 minutes at 60 s, 2 days on a daily monitor); "check now" closes none | deferred ([ADR 0002](docs/adr/0002-layering.md), amended 2026-12-25): a shorter `interval_s` makes a slow monitor due at once |
+| Nobody can close an incident by hand | it ends when enough scheduled checks pass in a row (`time_to_resolve_s`: 2 minutes at 60 s, 2 days on a daily monitor; for an intermittent fault or a repeat 10 minutes and 3 days); "check now" closes none | deferred ([ADR 0002](docs/adr/0002-layering.md), amended 2026-12-25): a shorter `interval_s` makes a slow monitor due at once |
 | `/ready/pipeline`'s verdicts and their log lines are each API process's own, made only when someone asks | with nobody polling nothing is logged; two processes can answer from verdicts up to 10 s apart, and a change can be logged once per process | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)) |
 | `checking` sees check tasks end, not results recorded | a worker whose database writes fail, or that lets messages expire unrun, stays `ok`; monitors turn `unknown` on the status pages | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)): a backlog signal from the broker if it happens |
 | A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |
@@ -2860,7 +2879,8 @@ request.
 | Checks do not follow redirects | a URL that redirects records the 3xx | not scheduled: judge every hop, ADR 0015 |
 | A mistyped expected code inside 200 to 599 is accepted | 209 for 200 is stored, and the monitor fails every answer until it is corrected | accepted: codes are never checked against the registry, which changes and leaves out codes in use (ADR 0037) |
 | No code fails inside an expected class | with `4xx` expected, a 429 passes like a 404 | later: a list of codes that fail anyway (ADR 0037) |
-| Slowness that comes and goes opens no incident | slow, fast, slow, fast never makes N slow answers in a row; it shows in the breakdown's `slow_percent` only | accepted: ADR 0038 has the signal for "K of N" |
+| A fault under 3 checks in 10 can open no incident | failures, or slow answers, never N in a row and fewer than 9 of the last 30 show in uptime and in the breakdown's `slow_percent` only | accepted: ADR 0004, amended 2026-12-25, has the signal |
+| A daily monitor's repeats are found over 7 checks | a cycle with 3 or more passes between its failures (2 failed, 4 passed) opens an incident each time | accepted: ADR 0004, amended 2026-12-25; more checks a day |
 | A team default at or above a monitor's timeout never makes it `degraded` | the monitor's `latency_threshold` shows the default, and no answer can cross it before it is a timeout; nothing warns | accepted: ADR 0038's amendment of 2026-12-03 has the query and the signal |
 | Every check comes from Pulse's host | a slow network there makes every monitor with a threshold `degraded` at once, and pages every team | accepted: ADR 0038 has the signal for a self-check |
 | A window that ends by itself shows on the status page a little longer | the page can show `maintenance` up to one cache TTL (15 s) after `maintenance_until` | accepted: ADR 0009's amendment of 2026-12-03 |

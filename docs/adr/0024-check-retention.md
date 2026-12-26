@@ -1,7 +1,7 @@
 # 24. Raw checks are kept a week; older ones survive as hourly sums with latency buckets
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"); the thresholds line
-  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement); amended 2026-12-25 (a percentile is the nearest rank everywhere)
+  edited 2026-11-25 (ADR 0004's amendment of that day); amended 2026-12-02 (an hour counts outcomes and checks run during maintenance, ADR 0037); a change accepted 2026-12-02 (an hour keeps status codes and causes, ADR 0038), built 2026-12-03; amended 2026-12-03 (each deletion is one statement); amended 2026-12-25 (a percentile is the nearest rank everywhere); amended 2026-12-25 (an open incident keeps the checks that can end it)
 - Date: 2026-11-15 (D10 Extra)
 
 ## Context
@@ -261,3 +261,35 @@ When to revisit: someone needs a 30- or 90-day percentile closer than 5% (narrow
 buckets: a smaller `GROWTH`, which only hours summed up from then on would have, so
 both would be read until the older hours and days are deleted, after 91 days and 13
 months).
+
+## Amended 2026-12-25: an open incident keeps the checks that can end it
+
+An incident ends after a number of passes in a row stored when it opened
+([ADR 0004](0004-incident-detection.md), amended the same day). A monitor checked every
+minute, with an incident that needs 10 passes, is changed to once a day: ten daily passes
+span nine days, raw checks were deleted after seven, and the incident never ended.
+
+**The delete leaves, for each open incident, its monitor's newest `recovery_passes`
+checks**, `invalid` ones not counted, and for a `latency` incident its newest correct
+answers: a failed check says nothing about speed. For an incident of v0.2.0, which stored no number,
+it leaves M.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Leave those few checks** (chosen) | every open incident can end; the same rows the rule reads | at most 10 rows per open incident by default; the DELETE reads `incidents` |
+| Lower the requirement to what is kept | the delete does not change | an open incident's promise changes with a setting or an interval |
+| Count the passes from the hourly sums | the delete does not change | an hour has no order: a failure and 59 passes look the same whichever came last |
+
+- No figure changes: uptime reads raw checks by time, and an hour is summed up once.
+- **Measured** on Postgres 16: 134 ms with 2.4 million checks of monitors checked every
+  10 s, 60 incidents open and 21,600 rows to delete; 115 ms with 720,000 checks and 2,000
+  incidents open; 330 ms with 60 `latency` incidents open on monitors whose last
+  40,000 checks failed, the most it has to read back. It is an anti-join because `NOT IN` took 845 ms in the first case with
+  half the default `work_mem`: once Postgres expects the list to outgrow that, it stops
+  hashing, and the time grows with the incidents times the rows.
+- The rules never count a check that the delete may have removed already, so an
+  answer does not depend on when it last ran
+  (`tests/monitors/test_thresholds_and_retention.py`).
+
+When to revisit: the hourly delete takes more than 5 s in an organization
+(`roll_up_checks` in the worker's log), with thousands of incidents open.

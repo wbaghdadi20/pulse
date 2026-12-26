@@ -80,6 +80,23 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   follows the rule the 30- and 90-day ones already did. No field changes and nothing is to be done, but the
   figure can move at the upgrade with no change in the service: 19 checks of 100 ms and one timeout of 30 s gave
   1,595 and give 100; checks of 100, 200 and 300 ms gave 290 and give 300.
+- **Faults that come and go open incidents, and end later** ([ADR 0004](../adr/0004-incident-detection.md), amended
+  2026-12-25). An incident now also opens when 9 of a monitor's last 30 checks failed, or were slow; v0.2.0 needed
+  `PULSE_FAIL_THRESHOLD` in a row.
+  - **Expect alerts within minutes of the upgrade**: every monitor that already fails, or is slow in, 3 checks of 10
+    opens an incident and alerts at once. They are real faults that v0.2.0 did not report. To see them before, look for
+    monitors with a 7-day uptime under 90%, or a `slow_percent` over 10, and no incident.
+  - An incident that opened that way, or within 30 checks of the monitor's previous one, ends after 10 passing checks in
+    a row, not `PULSE_OK_THRESHOLD`. An ordinary outage opens and ends as before. Monitors slower than 5.6 hours use
+    smaller numbers ([CONFIGURATION.md → Slow monitors](../CONFIGURATION.md#slow-monitors)).
+  - An incident open across the upgrade ends after `PULSE_OK_THRESHOLD` passes, as v0.2.0 would end it.
+  - Its cause can read `9 of the last 17 checks failed`, or `9 of the last 17 answers slower than 800 ms (monitor)`: a
+    receiver that reads causes must accept both. `downtime_seconds` is still the incident's length, which for these is
+    longer than the time the service was down.
+  - The answer to `POST /t/<slug>/monitors/<id>/incidents/` has seven more fields: `pattern`, `recovery_passes`,
+    `first_failed_at`, `error_type`, `status_code`, `fail_threshold` and `interval_s`. A request cannot set them.
+  - While v0.2.0 and the new workers run together, a v0.2.0 worker still ends any incident after
+    `PULSE_OK_THRESHOLD` passes, so a monitor that flaps can alert several times until the upgrade is over.
 - **"Check now" no longer counts** ([ADR 0002](../adr/0002-layering.md), amended 2026-12-25).
   `POST /t/<slug>/monitors/<id>/check/` calls the URL and answers what it found, and records nothing: uptime,
   latency, coverage, targets, the status page, incidents and alerts come from scheduled checks only. Its answer

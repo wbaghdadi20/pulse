@@ -450,9 +450,13 @@ so a cause a team member typed while it was private never reaches the page when
 it is published. A latency incident's cause, written by Pulse, publishes the
 threshold and where it comes from ("3 checks in a row slower than 800 ms (team
 default)"), as decided (ADR 0038): a threshold is no secret, and visitors learn
-why the page says `degraded`. An incident opened by hand locks the monitor first, so a lead
-publishing it at the same moment waits, and the incident is older than
-`public_since`; published first, the team member is refused.
+why the page says `degraded`. For a fault that comes and goes, the cause of either
+kind also says how often: "9 of the last 17 checks failed", "9 of the last 17
+answers slower than 800 ms (monitor)" (ADR 0004). The page's uptime shows
+failures already; how often a monitor is slow is new there, and no secret. An
+incident opened by hand locks the monitor first, so a lead publishing it at the same
+moment waits, and the incident is older than `public_since`; published first, the
+team member is refused.
 `tests/monitors/test_public_since.py`, on two connections.
 
 Maintenance as a way to silence a monitor. A `maintenance_until` years ahead
