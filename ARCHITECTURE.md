@@ -211,8 +211,8 @@ operator's `make send-test-email` sends one from the `api` container.
 | `postgres` | single instance                              | the system of record (volume `pgdata`): `public`, the template schema, one schema per organization |
 | `backup`   | exactly one: two would dump twice             | the dumps (volume `backups`, mounted by nothing else), mode 0600; the off-site state (`.offsite`) and restic's cache there; the only service given `.env.backup` |
 
-`api` can queue a task as well as `worker`: "check now" runs the same service code,
-and if that check opens an incident, the alert is queued from the request.
+`api` can queue a task as well as `worker`: an incident opened by hand queues its
+alert from the request.
 
 `api` keeps nothing between requests: the token sent with each request names a
 session kept in Postgres, so any replica can answer any request. Only `api` checks tokens and counts requests.
@@ -512,7 +512,7 @@ flowchart TB
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back;<br/>peek: read without counting"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
         pipeline["<b>core/pipeline.py</b><br/>[Registry]<br/>SIGNALS: scheduler, checking, redis,<br/>delivering;<br/>checking from the worker's record in Redis,<br/>scheduler over every organization, each within<br/>PULSE_DEPENDENCY_TIMEOUT_S, kept 10 s<br/>per process, changes logged"]
-        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (Check now and the scheduler),<br/>open_incident_by_hand, uptime, the breakdown"]
+        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (the scheduled check),<br/>check_monitor_now (a diagnostic, not recorded),<br/>open_incident_by_hand, uptime, the breakdown"]
         incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
         ssrf["<b>core/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address against the caller's<br/>allow list, return the one to call"]
@@ -720,7 +720,7 @@ flowchart TB
 
 | Rule                                                        | Kept by                                              |
 | ----------------------------------------------------------- | ---------------------------------------------------- |
-| Views and tasks hold no business rules                      | both call `services`; "check now" and the scheduler share `check_monitor` |
+| Views and tasks hold no business rules                      | both call `services`; "check now" and the scheduled check share the probe and the verdict |
 | `services` knows nothing about HTTP status codes            | it raises domain errors; `core/exception_handler.py` maps them |
 | `incidents.decide` has no I/O                               | it takes a list of booleans and returns an enum      |
 | `verdict.judge` has no I/O                                  | it takes the observation, the monitor and its threshold, and returns the outcome and its cause; the threshold is resolved by `thresholds.degraded_latency` from the monitor already loaded with its team; `tests/monitors/test_verdict.py` is a table with no database |
@@ -1610,12 +1610,10 @@ sequenceDiagram
     actor Operator
     participant V as views.MonitorCheckView
     participant S as services
-    participant I as incident_rules
     participant P as checks.probe
     participant J as verdict
     participant T as Target
     participant DB as Postgres
-    participant R as Redis
 
     Operator->>V: POST /t/acme/monitors/5/check/ with a token
     V->>S: get_monitor(5, the caller)
@@ -1623,8 +1621,6 @@ sequenceDiagram
     Note over V,S: no such id: MonitorNotFound, mapped to 404
     V->>S: check_monitor_now(caller, monitor)
     S->>S: require(caller, CHECK_MONITOR, its team): 403 otherwise
-    S->>S: check_monitor(monitor)
-    S->>DB: SELECT clock_timestamp(): checked_at, before the probe
     S->>P: probe(monitor)
     P->>P: outbound.judged_request: ssrf.safe_address resolves the host once, judges every address
     alt an address is internal and the host is not allow-listed
@@ -1636,28 +1632,17 @@ sequenceDiagram
     P-->>S: an Observation, never an exception
     S->>J: judge(observation, monitor, its threshold)
     J-->>S: up, degraded or down, and the cause
-    S->>I: reread_window(monitor)
-    I->>DB: SELECT the monitor's window again, with its open incidents of both kinds
-    Note over S,J: verdict.during_maintenance: in a window, and no availability<br/>incident open since before it, the check is marked
-    S->>DB: INSERT check with its outcome and mark
-    S->>DB: UPDATE monitor SET last_checked_at = GREATEST(last_checked_at, checked_at)
-    S->>I: evaluate(monitor, the open incidents, checked_at, threshold)
-    alt in a window, and no incident of either kind open since before it
-        Note over I: nothing opens or resolves
-    else otherwise
-        I->>DB: SELECT last max(N, M) checks
-        Note over I: once per kind (latency: with a threshold or one open, down checks left out).<br/>None of that kind open: only those after the newest marked one.<br/>incidents.decide returns OPEN, RESOLVE or NOTHING
-        opt decide returned OPEN
-            I->>DB: BEGIN, INSERT incident, alert, notification, a delivery per destination, COMMIT
-            I->>R: after commit, queue send_delivery(delivery_id) for each
-        end
-    end
-    S-->>V: CheckResult
-    V-->>Operator: 200 with outcome, ok, status_code, latency_ms, error_type
+    Note over S: one log line, check_now. Nothing is written
+    S->>DB: SELECT the monitor again, then its open incidents
+    Note over S,DB: deleted meanwhile: 404
+    S-->>V: CheckNowResult
+    V-->>Operator: 200 with the result, recorded false,<br/>and the monitor's state, open_incidents, next_check_at
 ```
 
-The answer is 200 whatever the target did: a target that is down is the result,
-not an error in Pulse.
+A diagnostic ([ADR 0002](docs/adr/0002-layering.md), amended 2026-12-25): the
+result goes to the caller only, and no monitor, check, incident, alert or figure
+changes. The answer is 200 whatever the target did: a target that is down is the
+result, not an error in Pulse.
 
 ### Scheduled check
 
@@ -1696,13 +1681,26 @@ sequenceDiagram
         W->>DB: SELECT clock_timestamp(): checked_at, before the probe
         W->>T: probe: resolve and judge the host, then request that address
         T-->>W: result, or blocked without a request
-        W->>DB: judge it, then as in check now: the open incident,<br/>INSERT check, UPDATE last_checked_at = GREATEST(it, checked_at)
-        W->>W: the incident rules, as in check now
+        W->>W: verdict.judge: up, degraded or down, and the cause
+        W->>DB: SELECT the monitor's window again, with its open incidents of both kinds
+        Note over W: verdict.during_maintenance: in a window, and no availability<br/>incident open since before it, the check is marked
+        W->>DB: INSERT check with its outcome and mark,<br/>UPDATE last_checked_at = GREATEST(it, checked_at)
+        alt in a window, and no incident of either kind open since before it
+            Note over W: nothing opens or resolves
+        else otherwise
+            W->>DB: SELECT last max(N, M) checks
+            Note over W: once per kind (latency: with a threshold or one open, down checks left out).<br/>None of that kind open: only those after the newest marked one.<br/>incidents.decide returns OPEN, RESOLVE or NOTHING
+            opt decide returned OPEN
+                W->>DB: BEGIN, INSERT incident, alert, notification, a delivery per destination, COMMIT
+                W->>R0: after commit, queue send_delivery(delivery_id) for each
+            end
+        end
         W->>R1: delete the key if it still holds our token
     end
 ```
 
-From `services.check_monitor` onward this is the same code path as "check now".
+The probe and the verdict are the ones "check now" uses (`services._probe_and_judge`);
+only this path records the result.
 Ids repeat across organizations, so the lock key carries the schema.
 Task arguments are ids, never objects: they cross Redis as JSON and the row is
 loaded fresh when the task runs. Celery kills a `run_check` after 75 s, so a lock
@@ -2205,8 +2203,8 @@ at once: a programming error.
 ### A check judged (ADRs 0037 and 0038)
 
 The probe only observes; `verdict.judge`, a pure function, decides, and the
-outcome is stored with the check. Check now and the scheduled check both go
-through it, in `services.check_monitor`.
+outcome of a scheduled check is stored with it. Check now goes through the same
+two steps (`services._probe_and_judge`) and stores nothing.
 
 ```mermaid
 flowchart TD
@@ -2596,7 +2594,7 @@ table after them lists every record.
 
 - **Context.** A monitor must never have two open incidents of the same kind,
   and two things can try to open one at the same moment: a scheduled check and
-  a "check now", or two workers.
+  a person opening one by hand, or two workers.
 - **Decision.** `uq_one_open_incident_per_kind` is a unique index on
   `(monitor, kind)` over the rows `WHERE resolved_at IS NULL`. The code inserts
   without looking first, and a violation becomes `IncidentAlreadyOpen`.
@@ -2698,13 +2696,13 @@ table after them lists every record.
 | ADR | Decision |
 | --- | -------- |
 | [0001](docs/adr/0001-shared-http-clients.md) | One shared HTTP client per process, keep-alive off for checks |
-| [0002](docs/adr/0002-layering.md) | Thin views and tasks over a service layer, the ORM as the repository |
+| [0002](docs/adr/0002-layering.md) | Thin views and tasks over a service layer, the ORM as the repository; amended: "check now" is a diagnostic that records nothing |
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints |
 | [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect; amended: incidents around maintenance windows (ADR 0037); amended: a second kind, `latency`, by the same `decide()` (ADR 0038) |
 | [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due |
 | [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery; amended: repeats told apart by `organization_id`, for now |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
-| [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis |
+| [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis; amended: "check now" stays outside the lock, and records nothing |
 | [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes; amended: a window that ends by itself shows `maintenance` up to one TTL longer |
 | [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037); amended: a body is read up to 1 MiB, decompressed |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
@@ -2768,6 +2766,7 @@ request.
 
 | Limit | Effect | Where it is addressed |
 | ----- | ------ | --------------------- |
+| Nobody can close an incident by hand | it ends when enough scheduled checks pass in a row (`time_to_resolve_s`: 2 minutes at 60 s, 2 days on a daily monitor); "check now" closes none | deferred ([ADR 0002](docs/adr/0002-layering.md), amended 2026-12-25): a shorter `interval_s` makes a slow monitor due at once |
 | `/ready/pipeline`'s verdicts and their log lines are each API process's own, made only when someone asks | with nobody polling nothing is logged; two processes can answer from verdicts up to 10 s apart, and a change can be logged once per process | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)) |
 | `checking` sees check tasks end, not results recorded | a worker whose database writes fail, or that lets messages expire unrun, stays `ok`; monitors turn `unknown` on the status pages | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)): a backlog signal from the broker if it happens |
 | A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |

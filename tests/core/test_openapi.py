@@ -17,6 +17,7 @@ from jsonschema import Draft202012Validator
 from accounts.models import User
 from config.api_description import API_DESCRIPTION
 from core.openapi import PulseSchemaGenerator
+from monitors import services
 from monitors.models import Incident
 from orgs.limits import Limits
 from orgs.openapi import SAME_404
@@ -696,6 +697,8 @@ def test_login_check_uptime_breakdown_status_health_and_ready_answer_as_document
     Incident.objects.create(
         monitor=monitor, cause="planned", resolved_at=timezone.now()
     )
+    Incident.objects.create(monitor=monitor, cause="3 failed checks in a row")
+    services.check_monitor(monitor)
     login = anon.post(
         "/login", {"email": "owner@acme.example", "password": "a long passphrase"}
     )

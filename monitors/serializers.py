@@ -565,9 +565,19 @@ class ReliabilityQuerySerializer(serializers.Serializer[Any]):
 # nothing; tests/core/test_openapi.py compares them with real answers.
 
 
-# services.CheckResult.
+class MonitorOpenIncidentSerializer(serializers.Serializer[Any]):
+    """An incident of the monitor still open."""
+
+    id = serializers.IntegerField()
+    kind = serializers.ChoiceField(choices=Incident.Kind.choices)
+    cause = serializers.CharField(allow_blank=True)
+    opened_at = serializers.DateTimeField()
+
+
+# services.CheckNowResult.
 class CheckResultSerializer(serializers.Serializer[Any]):
-    """One check of the monitor's URL."""
+    """What one request to the monitor's URL found, not recorded, then the monitor
+    as its scheduled checks left it."""
 
     outcome = serializers.ChoiceField(
         choices=CheckOutcome.choices, help_text=OUTCOME_HELP
@@ -593,6 +603,24 @@ class CheckResultSerializer(serializers.Serializer[Any]):
             "`error`: anything else, such as a connection reset. Values may be "
             "added."
         ),
+    )
+    recorded = serializers.BooleanField(
+        help_text="Always false: this result is only in this answer. It is not the "
+        "monitor's `latest_check` and changes no figure, state, incident or alert."
+    )
+    state = serializers.ChoiceField(
+        choices=State.choices,
+        help_text="The monitor's state, from its scheduled checks and open "
+        "incidents, never from this result.",
+    )
+    open_incidents = MonitorOpenIncidentSerializer(
+        many=True,
+        help_text="Oldest first, at most one of each kind. This result closes none: "
+        "each ends once enough scheduled checks in a row pass (see "
+        "`time_to_resolve_s` of the monitor).",
+    )
+    next_check_at = serializers.DateTimeField(
+        help_text="When the next scheduled check is due."
     )
 
 

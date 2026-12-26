@@ -237,24 +237,7 @@ def test_list_limit_is_capped(api, db):
     assert len(response.json()["results"]) == 3  # fine: cap is 100, we have 3
 
 
-# --- check now -----------------------------------------------------------------
-
-
-def test_check_now_records_a_check_and_returns_it(api, monitor, fake_check):
-    fake_check(ok=False, error_type="connection_refused")
-
-    response = api.post(reverse("monitor-check", args=[monitor.pk]))
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "outcome": "down",
-        "ok": False,
-        "status_code": None,
-        "latency_ms": 12,
-        "error_type": "connection_refused",
-    }
-    check = Check.objects.get(monitor=monitor)
-    assert (check.outcome, check.error_type) == ("down", "connection_refused")
+# --- check now (its result and what it leaves alone: test_check_now.py) -----------
 
 
 def test_check_now_on_unknown_monitor_is_404(api, fake_check):
@@ -267,8 +250,6 @@ def test_check_now_checks_that_monitor_and_no_other(api, monitor, fake_check):
     api.post(reverse("monitor-check", args=[other.pk]))
 
     assert fake_check.calls == [other]
-    assert Check.objects.filter(monitor=other).count() == 1
-    assert not Check.objects.filter(monitor=monitor).exists()
 
 
 # --- uptime (with a pinned clock) ----------------------------------------------

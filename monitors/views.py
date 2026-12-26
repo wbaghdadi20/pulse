@@ -182,7 +182,7 @@ class MonitorContactView(APIView):
 
 
 class MonitorCheckView(APIView):
-    """/monitors/<pk>/check/ : run one check now."""
+    """/monitors/<pk>/check/ : probe the URL now and answer; nothing is recorded."""
 
     @openapi.monitors_check
     def post(self, request: Request, pk: int) -> Response:

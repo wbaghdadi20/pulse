@@ -68,8 +68,8 @@ def test_a_check_is_dated_when_its_probe_starts(monkeypatch, clock, monitor):
 
 
 def a_late_failure_after_a_newer_success(monkeypatch, clock, monitor) -> None:
-    """The scheduled check starts at t0 and times out at t0 + 30 s; meanwhile a check
-    now starts at t0 + 5 s, passes, and is saved first."""
+    """A check starts at t0 and times out at t0 + 30 s; meanwhile another starts at
+    t0 + 5 s, passes, and is saved first."""
     check(
         monkeypatch, clock, monitor, T0 + timedelta(seconds=5), taking(clock, 1, PASSED)
     )
@@ -88,7 +88,7 @@ def test_a_late_failure_does_not_override_a_newer_success(monkeypatch, clock, mo
 def test_saved_in_start_order_the_newer_success_is_still_the_newest(
     monkeypatch, clock, monitor
 ):
-    """The late failure is saved first this time, then the check now."""
+    """The late failure is saved first this time, then the success."""
     check(monkeypatch, clock, monitor, T0, taking(clock, 30, FAILED))
     check(
         monkeypatch, clock, monitor, T0 + timedelta(seconds=5), taking(clock, 1, PASSED)

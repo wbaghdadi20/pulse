@@ -63,7 +63,7 @@ def test_from_one_team_to_another(api, team):
 
 def test_the_answer_is_the_monitor_as_a_read_shows_it(api, team, fake_check):
     monitor = create_monitor(team=team)
-    api.post(f"/monitors/{monitor.pk}/check/")
+    services.check_monitor(monitor)
 
     moved = move(api, monitor, None).json()
 

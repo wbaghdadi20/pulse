@@ -68,8 +68,8 @@ opens an incident continues in a worker, in another container.
 
 ## Consequences
 
-- `docker compose logs api worker | grep <id>` shows a "check now" request and the
-  alert delivery it caused.
+- `docker compose logs api worker | grep <id>` shows the request that opened
+  an incident by hand and the alert delivery it caused.
 - A task that beat queued has no request id. Its `task_id` is the handle.
 - The id is for correlation, not identity: a caller that reuses one gets two
   requests under it.

@@ -402,7 +402,7 @@ each other, as they already do on `uq_one_open_incident_per_kind`; and a check
 finishing during a change waits for it to commit before it records
 `last_checked_at`, a few milliseconds.
 
-Check now re-reads nothing and takes no lock: the probe can take `timeout_s`, up
+Check now takes no lock: the probe can take `timeout_s`, up
 to 30 seconds, and a lock held that long would keep every change to the monitor
 waiting. It is judged on the team the view read; checking a monitor that was
 moved to another team a moment before changes nothing about the monitor.

@@ -6061,12 +6061,16 @@ paths:
   /t/{slug}/monitors/{id}/check/:
     post:
       operationId: monitors_check
-      description: 'Calls the monitor''s URL once, records the result like a scheduled
-        check and answers it. Always 200 once the monitor is found and your role allows
-        it: a target that is down is a result, with `outcome` `down`, `ok` false and
-        the reason in `error_type`. Takes up to `timeout_s` seconds. No request body.
-        Who may: a lead or a member of the monitor''s team, an admin or the owner;
-        for a monitor in no team, an admin or the owner.'
+      description: 'A diagnostic: calls the monitor''s URL once, judges the answer
+        as a scheduled check does, and gives you the result. Nothing is recorded:
+        the monitor''s state, uptime, incidents and alerts come from its scheduled
+        checks only, and `next_check_at` does not move. So a passing result does not
+        close an open incident, nor a failing one open one: `state`, `open_incidents`
+        and `next_check_at` say where the monitor stands. Always 200 once the monitor
+        is found and your role allows it: a target that is down is a result, with
+        `outcome` `down`, `ok` false and the reason in `error_type`. Takes up to `timeout_s`
+        seconds. No request body. Who may: a lead or a member of the monitor''s team,
+        an admin or the owner; for a monitor in no team, an admin or the owner.'
       summary: Check a monitor now
       parameters:
       - in: path
@@ -6113,6 +6117,10 @@ paths:
                     status_code: 200
                     latency_ms: 84
                     error_type: null
+                    recorded: false
+                    state: up
+                    open_incidents: []
+                    next_check_at: '2026-11-25T09:42:00Z'
                   summary: up
                 Slow:
                   value:
@@ -6121,6 +6129,10 @@ paths:
                     status_code: 200
                     latency_ms: 1240
                     error_type: null
+                    recorded: false
+                    state: up
+                    open_incidents: []
+                    next_check_at: '2026-11-25T09:42:00Z'
                   summary: slow
                 Down:
                   value:
@@ -6129,7 +6141,27 @@ paths:
                     status_code: null
                     latency_ms: 5003
                     error_type: timeout
+                    recorded: false
+                    state: up
+                    open_incidents: []
+                    next_check_at: '2026-11-25T09:42:00Z'
                   summary: down
+                PassesWithAnIncidentOpen:
+                  value:
+                    outcome: up
+                    ok: true
+                    status_code: 200
+                    latency_ms: 91
+                    error_type: null
+                    recorded: false
+                    state: down
+                    open_incidents:
+                    - id: 31
+                      kind: availability
+                      cause: 3 failed checks in a row
+                      opened_at: '2026-11-25T09:38:02Z'
+                    next_check_at: '2026-11-25T09:42:00Z'
+                  summary: Passes, with an incident still open
           description: ''
         '401':
           headers:
@@ -12528,7 +12560,9 @@ components:
       type: string
     CheckResult:
       type: object
-      description: One check of the monitor's URL.
+      description: |-
+        What one request to the monitor's URL found, not recorded, then the monitor
+        as its scheduled checks left it.
       properties:
         outcome:
           allOf:
@@ -12560,11 +12594,36 @@ components:
             address; `tls`: the TLS handshake failed or the certificate was refused
             (expired, self-signed, another name); `error`: anything else, such as
             a connection reset. Values may be added.'
+        recorded:
+          type: boolean
+          description: 'Always false: this result is only in this answer. It is not
+            the monitor''s `latest_check` and changes no figure, state, incident or
+            alert.'
+        state:
+          allOf:
+          - $ref: '#/components/schemas/StateEnum'
+          description: The monitor's state, from its scheduled checks and open incidents,
+            never from this result.
+        open_incidents:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonitorOpenIncident'
+          description: 'Oldest first, at most one of each kind. This result closes
+            none: each ends once enough scheduled checks in a row pass (see `time_to_resolve_s`
+            of the monitor).'
+        next_check_at:
+          type: string
+          format: date-time
+          description: When the next scheduled check is due.
       required:
       - error_type
       - latency_ms
+      - next_check_at
       - ok
+      - open_incidents
       - outcome
+      - recorded
+      - state
       - status_code
     ClosedReasonEnum:
       enum:
@@ -14405,6 +14464,24 @@ components:
       anyOf:
       - $ref: '#/components/schemas/MonitorPage'
       - $ref: '#/components/schemas/MonitorAfterPage'
+    MonitorOpenIncident:
+      type: object
+      description: An incident of the monitor still open.
+      properties:
+        id:
+          type: integer
+        kind:
+          $ref: '#/components/schemas/KindEnum'
+        cause:
+          type: string
+        opened_at:
+          type: string
+          format: date-time
+      required:
+      - cause
+      - id
+      - kind
+      - opened_at
     MonitorPage:
       type: object
       description: A page asked for with `limit` and `offset`.

@@ -1,7 +1,8 @@
 # 2. Thin views and tasks over a service layer, the ORM as the repository
 
-- Status: accepted, amended 2026-11-24 (Tenancy, "Requests and the tenancy test") and
-  2026-12-07 (the statuses the handler maps)
+- Status: accepted, amended 2026-11-24 (Tenancy, "Requests and the tenancy test"),
+  2026-12-07 (the statuses the handler maps) and 2026-12-25 ("check now" is a
+  diagnostic)
 - Date: 2026-11-03 (D2), recorded 2026-11-10
 
 ## Context
@@ -36,7 +37,8 @@ do not copy it.
 
 ## Consequences
 
-- "Check now" and the scheduler cannot drift apart: one function.
+- "Check now" and the scheduler cannot drift apart: one function. (Since 2026-12-25,
+  one probe and one verdict; only the scheduled check records: the last amendment.)
 - Services are tested without HTTP, views with DRF's `APIClient`.
 - More files and more explicit code than a `ModelViewSet` for the plain CRUD.
 - No repository to swap out: tests that touch data use the real Postgres test
@@ -93,3 +95,45 @@ each mapped in `core/exception_handler.py` like the others:
 This amendment records what was built; it makes no choice of its own.
 
 When to revisit: a new domain error class in `core/errors.py`: it is mapped in `core/exception_handler.py` and added to the Decision's list.
+
+## Amended 2026-12-25: "check now" is a diagnostic, not a recorded check
+
+"Check now" called `check_monitor`, as the scheduler does, so each call was one more
+check of the monitor. Ten calls that timed out, on a monitor with ten scheduled checks:
+uptime from 90 % to 45 %, the error budget from 200 % used to 1,100 %. Three failing
+calls opened an incident and alerted; two passing ones closed it; one passing call
+between scheduled failures kept a real outage from opening; and one call made a monitor
+that nobody checked look fresh. People call it mostly when something looks wrong, so its
+results are not evenly spaced samples and do not belong among them.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The result goes to the caller only (chosen)** | no migration; no reader of `checks` changes; clean during an upgrade and after a rollback | no history of manual results: a colleague does not see one |
+| A table of manual checks | a history, and still no reader changes | a model, its retention, an endpoint |
+| A `source` column on `checks` | one history of everything | every reader must leave manual rows out, and one that forgets is silently wrong; the index on the largest table is rebuilt (+19 % measured on 5 million rows); during an upgrade the previous release writes its manual checks as scheduled ones, and after a rollback it counts all of them |
+
+- `check_monitor_now` and `check_monitor` share the probe and the verdict
+  (`services._probe_and_judge`), so the two still cannot disagree about what an answer
+  means. Only `check_monitor` writes. The role check, the address guard, the timeout and
+  the request limit are as before.
+- The answer keeps its fields and adds `recorded` (always false), `state`,
+  `open_incidents` and `next_check_at`, read after the probe: a passing result beside an
+  open incident would otherwise look like a fault in Pulse. `open_incidents` is a list
+  because a monitor can have one incident of each kind.
+- What a call leaves behind is one log line, `check_now`, with the monitor's id, the
+  outcome and the cause.
+- Manual results recorded by earlier versions stay in the figures until their retention
+  ends. Nothing marks them, so they cannot be told apart or removed.
+- [ADR 0047](0047-truthful-status.md)'s database clock now orders the checks of workers
+  only: a manual check has no date.
+
+**Deferred: closing an incident by hand.** A call that passes no longer closes an
+incident, so an incident ends only when enough scheduled checks in a row pass: 2 minutes
+at 60 s, 2 days on a daily monitor. A close action was left out because one passing
+diagnostic does not prove recovery, and because a slow monitor can be confirmed sooner
+without it: shortening `interval_s` below the age of its last result makes it due at once.
+
+When to revisit: people shorten an interval only to end an incident, or ask to close one
+that checks cannot close (closing by hand, with its own closed reason and audit entry);
+people ask what a colleague's manual check found (the table); a re-check that must be
+stored with the scheduled one it confirms (a source on `checks`).
