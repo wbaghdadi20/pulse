@@ -204,59 +204,35 @@ def delivering() -> Verdict:
     return OK
 
 
-# What notifications.strategies records for a failure no organization can produce:
-# no answer from the network (webhook, Slack), or the operator's relay down or
-# refusing before it has the recipient.
-NOT_REACHED = ["name_not_resolved", "timeout", "connection_refused", "connection_error"]
-RELAY_DOWN = ["relay_unavailable", "unreadable_reply", "relay_refused"]
 SHARED_TRANSPORTS = ["email", "slack"]
 
 # One statement per organization. Overdue: a pending delivery due 5 minutes ago that
 # waits for no earlier one of its order (ADR 0054), or, to a shared transport, a
 # lease that expired 5 minutes ago; unserved when no attempt started there since.
 # Then, per kind of destination, the attempts of the last 15 minutes: failed for a
-# cause above, and sent.
+# cause no organization can produce, and sent.
 DELIVERIES_HERE = """
 WITH recent AS (
     SELECT t.type, a.outcome,
            CASE t.type
-               WHEN 'email' THEN a.error = ANY(%(relay_down)s)
-               ELSE a.outcome = 'error' AND a.error = ANY(%(not_reached)s)
+               WHEN 'email' THEN a.error = ANY(%s)
+               ELSE a.outcome = %s AND a.error = ANY(%s)
            END AS failed
     FROM delivery_attempts a
     JOIN deliveries d ON d.id = a.delivery_id
     JOIN destinations t ON t.id = d.destination_id
-    WHERE a.started_at > %(since)s
+    WHERE a.started_at > %s
 ),
 kinds AS (
     SELECT type,
            count(*) FILTER (WHERE failed) AS failed,
-           count(*) FILTER (WHERE outcome = 'sent') AS sent
+           count(*) FILTER (WHERE outcome = %s) AS sent
     FROM recent
     GROUP BY type
 )
 SELECT
-    EXISTS (
-        SELECT 1 FROM deliveries d
-        JOIN destinations t ON t.id = d.destination_id
-        WHERE (
-            d.status = 'pending'
-            AND d.next_attempt_at <= %(late)s
-            AND NOT EXISTS (
-                SELECT 1 FROM deliveries e
-                WHERE e.destination_id = d.destination_id
-                  AND e.ordering_key = d.ordering_key
-                  AND e.sequence < d.sequence
-                  AND e.status IN ('pending', 'sending')
-            )
-        )
-        OR (
-            d.status = 'sending'
-            AND d.lease_expires_at <= %(late)s
-            AND t.type = ANY(%(shared)s)
-        )
-    )
-    AND NOT EXISTS (SELECT 1 FROM delivery_attempts a WHERE a.started_at > %(late)s),
+    EXISTS ({overdue})
+    AND NOT EXISTS (SELECT 1 FROM delivery_attempts a WHERE a.started_at > %s),
     k.type, k.failed, k.sent
 FROM (SELECT) AS one
 LEFT JOIN kinds k ON true
@@ -264,16 +240,34 @@ LEFT JOIN kinds k ON true
 
 
 def _deliveries_here(now: datetime) -> tuple[bool, list[tuple[str, int, int]]]:
+    from notifications.deliveries import waits_for_an_earlier
+    from notifications.models import AttemptOutcome, Delivery, DeliveryStatus
+    from notifications.strategies import NOT_REACHED, RELAY_DOWN
+
+    late = now - DELIVERY_OVERDUE
+    due = Q(status=DeliveryStatus.PENDING, next_attempt_at__lte=late)
+    lease_expired = Q(
+        status=DeliveryStatus.SENDING,
+        lease_expires_at__lte=late,
+        destination__type__in=SHARED_TRANSPORTS,
+    )
+    overdue, overdue_params = (
+        Delivery.objects.filter((due & ~waits_for_an_earlier()) | lease_expired)
+        .values("pk")
+        .query.sql_with_params()
+    )
     with connection.cursor() as cursor:
         cursor.execute(
-            DELIVERIES_HERE,
-            {
-                "late": now - DELIVERY_OVERDUE,
-                "since": now - FAILURE_WINDOW,
-                "not_reached": NOT_REACHED,
-                "relay_down": RELAY_DOWN,
-                "shared": SHARED_TRANSPORTS,
-            },
+            DELIVERIES_HERE.format(overdue=overdue),
+            [
+                list(RELAY_DOWN),
+                AttemptOutcome.ERROR,
+                list(NOT_REACHED),
+                now - FAILURE_WINDOW,
+                AttemptOutcome.SENT,
+                *overdue_params,
+                late,
+            ],
         )
         rows = cursor.fetchall()
     kinds = [(kind, failed, sent) for _, kind, failed, sent in rows if kind is not None]
