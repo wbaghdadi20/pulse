@@ -3,14 +3,20 @@ breakdown, the status page and the report give them. The rule itself:
 test_timeline.py."""
 
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from fractions import Fraction
+from random import Random
 from typing import Any
 
 import pytest
 from django.db.models import Q
 from django.utils import timezone
+from hypothesis import given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
 
 from monitors import (
+    daily,
     estimates,
     reliability,
     retention,
@@ -19,11 +25,12 @@ from monitors import (
     status_page,
     uptime,
 )
-from monitors.models import HOUR_MS, Check, CheckHour, Monitor
+from monitors.models import HOUR_MS, Check, CheckHour, Monitor, MonitorIntervalPeriod
 from monitors.uptime import Time
 from tests.conftest import create_monitor, create_team
 from tests.monitors.test_daily_figures import (
     alive_from,
+    counted_again,
     deleted_at,
     interval_changed_at,
     moved,
@@ -432,3 +439,102 @@ def test_a_private_monitors_time_is_never_read_for_the_page(monkeypatch):
     assert asked == [{shop.pk}]
     assert [entry["id"] for entry in page["monitors"]] == [shop.pk]
     assert page["monitors"][0]["unobserved_minutes"] < 2 * 24 * HOUR_MS
+
+
+@pytest.mark.parametrize("interval_s", [3600, 21_600, 86_400])
+def test_a_slow_monitor_reads_the_same_before_and_after_the_upgrades_first_runs(
+    interval_s,
+):
+    """Its check covers the hours after it, from the first request on."""
+    now = at("2026-12-01")
+    monitor = alive(interval_s, now - timedelta(days=95))
+    MonitorIntervalPeriod.objects.update(since=now)
+    counted_again()
+    CheckHour.objects.bulk_create(
+        CheckHour(
+            monitor=monitor,
+            hour=now - timedelta(hours=1, seconds=n * interval_s),
+            checks=1,
+            failures=int(n % 10 == 3),
+            latency_buckets={"48": 1},
+        )
+        for n in range(90 * 86_400 // interval_s)
+    )
+    windows = (7, 30, 90)
+    before = [in_window(monitor, days, now) for days in windows]
+
+    for _ in range(3):
+        assert estimates.fill()
+        assert [in_window(monitor, days, now) for days in windows] == before
+
+    assert estimates.first_missing() is None
+    for time in before:
+        assert time.coverage is not None and time.coverage > Fraction(98, 100)
+
+
+def rows_of_v0_2_0(random: Random, first: datetime, hours: int) -> None:
+    """At random hours, more or fewer for each monitor."""
+    for monitor in Monitor.objects.all():
+        chance = random.choice([0.05, 0.3, 1])
+        for hour in range(hours):
+            if random.random() < chance:
+                made = random.randrange(1, 9)
+                down = random.randrange(made + 1)
+                CheckHour.objects.create(
+                    monitor=monitor,
+                    hour=first + timedelta(hours=hour),
+                    checks=made,
+                    failures=down,
+                    degraded=random.randrange(made - down + 1),
+                    invalid_checks=random.randrange(3),
+                    latency_buckets={},
+                )
+
+
+@hypothesis_settings(max_examples=40, deadline=None)
+@given(seed=st.integers(0, 2**32), first_upgrade=st.integers(0, 6 * 24))
+def test_whatever_v0_2_0_summed_up_a_read_gives_what_the_job_will_store(
+    seed, first_upgrade
+):
+    """Six days of hours, at any interval, with changes and deletions; those before
+    `first_upgrade` got their time then, and a rollback added the others. Read at once,
+    and after each run of a day's hours."""
+    random = Random(seed)
+    Monitor.objects.all().delete()
+    MonitorIntervalPeriod.objects.all().delete()
+    start, now = at("2026-11-04"), at("2026-11-10")
+    for name in ("one", "two"):
+        interval_s = random.choice([60, 1800, 3600, 5400, 21_600, 86_400])
+        monitor = alive_from(
+            create_monitor(name=name, interval_s=interval_s),
+            start - timedelta(minutes=random.randrange(-3000, 6000)),
+        )
+        clock = start + timedelta(minutes=random.randrange(3100, 4000))
+        for _ in range(random.randrange(4)):
+            if random.random() < 0.5:
+                others = [s for s in (60, 7200, 43_200) if s != interval_s]
+                interval_s = random.choice(others)
+                interval_changed_at(monitor, interval_s, clock)
+            else:
+                deleted_at(monitor, clock)
+                clock += timedelta(minutes=random.randrange(1, 900))
+                restored_at(monitor, clock)
+            clock += timedelta(minutes=random.randrange(1, 900))
+    rows_of_v0_2_0(random, start, first_upgrade)
+    while estimates.fill():
+        pass
+    rows_of_v0_2_0(random, start + timedelta(hours=first_upgrade), 144 - first_upgrade)
+
+    def read() -> list[Any]:
+        some_days = daily.figures(date(2026, 11, 7), date(2026, 11, 8), now)
+        return [
+            uptime.time_per_day(Q(), 7, now),
+            uptime.time_per_day(Q(), 2, now),
+            [day.time for day in some_days],
+        ]
+
+    before = read()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(estimates, "PER_RUN", timedelta(days=1))
+        while estimates.fill():
+            assert read() == before

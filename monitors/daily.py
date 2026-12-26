@@ -223,8 +223,10 @@ DAILY = f"""
            coalesce(sums.invalid_checks, 0),
            times.eligible_ms, times.maintenance_ms, times.judged_ms, times.degraded_ms,
            times.down_ms, times.checks_due, times.time_estimated,
-           coalesce(maps.latency, jsonb_build_object()), coalesce(maps.passing, jsonb_build_object()),
-           coalesce(maps.codes, jsonb_build_object()), coalesce(maps.causes, jsonb_build_object())
+           coalesce(maps.latency, jsonb_build_object()),
+           coalesce(maps.passing, jsonb_build_object()),
+           coalesce(maps.codes, jsonb_build_object()),
+           coalesce(maps.causes, jsonb_build_object())
     FROM time_per_day AS times
     LEFT JOIN counts_per_day AS sums USING (monitor_id, day, team_key)
     LEFT JOIN maps_per_day AS maps USING (monitor_id, day, team_key)
@@ -307,8 +309,8 @@ def roll_up_days(now: datetime | None = None) -> int:
 
 def forget_days(now: datetime | None = None) -> int:
     """Delete the days older than the horizon, and what no day kept needs: the team
-    and interval periods, folded hours, purged monitors and incident summaries that ended before
-    it, then the target versions. Returns the days deleted."""
+    and interval periods, folded hours, purged monitors and incident summaries that
+    ended before it, then the target versions. Returns the days deleted."""
     oldest_kept = horizon(now or timezone.now())
     start = start_of(oldest_kept)
     delete_at_once(MonitorTeamPeriod.objects.filter(until__lt=start))
