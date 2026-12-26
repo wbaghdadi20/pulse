@@ -1,10 +1,14 @@
 """What each type of destination accepts, keeps and shows, without HTTP."""
 
+import httpx
 import pytest
 
+from core import outbound
 from core.errors import InvalidInputError
+from notifications.models import AttemptOutcome
 from notifications.secrets import SECRET_PREFIX
-from notifications.strategies import STRATEGIES
+from notifications.strategies import STRATEGIES, post, webhook_answer
+from tests.conftest import FakeTransport
 
 webhook, slack, email = STRATEGIES["webhook"], STRATEGIES["slack"], STRATEGIES["email"]
 SLACK_URL = "https://hooks.slack.com/services/T0123/B0456/abc"
@@ -106,6 +110,35 @@ def test_the_destination_allow_list_lets_its_hosts_through(dns, settings):
     settings.PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS = ["catcher"]
 
     assert webhook.validate({"url": url}, None).config["url"] == "http://catcher:8000/…"
+
+
+@pytest.mark.parametrize(
+    "address", ["127.0.0.1", "169.254.169.254", "100.100.100.200", "fd00:ec2::254"]
+)
+def test_a_listed_host_on_an_address_nothing_opens_gets_no_alert(
+    dns, settings, monkeypatch, address
+):
+    """Refused when it is saved, and when it moved there since."""
+    settings.PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS = ["catcher"]
+    dns["catcher"] = [address]
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200)
+
+    client = httpx.Client(transport=FakeTransport(answer), trust_env=False)
+    monkeypatch.setattr(outbound, "client", lambda: client)
+    url = "http://catcher:8000/hooks/x"
+
+    assert str(refused(webhook, {"url": url})) == "This address cannot receive alerts."
+    outcome = post(url, {}, b"{}", 5, webhook_answer)
+
+    assert (outcome.result, outcome.error) == (
+        AttemptOutcome.BLOCKED,
+        "blocked_address",
+    )
+    assert sent == []
 
 
 def test_a_host_that_does_not_resolve_is_refused(dns):

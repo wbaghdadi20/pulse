@@ -23,7 +23,7 @@ MEMORY_BOUND = outbound.BODY_LIMIT
 
 
 @pytest.fixture(autouse=True)
-def loopback_receivers(settings) -> None:
+def loopback_receivers(settings, loopback_can_be_allowed) -> None:
     settings.PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS = ["127.0.0.1"]
     outbound.client()  # built before memory is measured: its TLS context is large
 

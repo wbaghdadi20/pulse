@@ -2,8 +2,9 @@
 
 The URL comes from a user and Pulse calls it from inside its own network, so the
 host is resolved here and judged by its addresses, never by how the URL is
-spelled. Each caller passes its own allow list: this module reads no setting.
-Why, and what is left open: docs/adr/0015-ssrf-guard.md
+spelled. Each caller passes its own allow list; what no list opens is the same for
+all of them. Why, and what is left open: docs/adr/0015-ssrf-guard.md and
+docs/adr/0071-addresses-no-allow-list-opens.md
 """
 
 import ipaddress
@@ -11,6 +12,10 @@ import socket
 from collections.abc import Callable, Set
 
 import httpx
+
+from . import own_services
+
+Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
 # Clouds' own services on addresses Python counts as public, reached from inside
@@ -24,6 +29,25 @@ PROVIDER_SERVICES = (
     ipaddress.ip_network("199.36.153.8/30"),
     ipaddress.ip_network("2600:2d00:2:1000::/56"),
     ipaddress.ip_network("2600:2d00:2:2000::/56"),
+)
+# The private ranges an allow list can open: RFC 1918, RFC 6598 and RFC 4193.
+GRANTABLE = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fc00::/7"),
+)
+# What clouds document as their own inside those ranges (metadata, DNS, time):
+# opened by nothing.
+PLATFORM = (
+    ipaddress.ip_network("100.100.100.200/32"),  # Alibaba Cloud
+    ipaddress.ip_network("100.100.2.136/32"),
+    ipaddress.ip_network("100.100.2.138/32"),
+    ipaddress.ip_network("fd00:ec2::/64"),  # AWS
+    ipaddress.ip_network("fd20:ce::/64"),  # Google Cloud
+    ipaddress.ip_network("fd00:c1::/64"),  # Oracle Cloud
+    ipaddress.ip_network("fd00:42::/64"),  # Scaleway
 )
 
 
@@ -59,8 +83,10 @@ def safe_address(
     """The one address a request to this URL may connect to.
 
     Raises BlockedAddress if any address the host resolves to is forbidden, unless
-    the host is in `allowed_private_hosts`. Raises socket.gaierror if the host
-    does not resolve, and httpx.InvalidURL if the URL cannot be parsed.
+    the host is in `allowed_private_hosts` and each such address is one a list can
+    open; and always for Pulse's own Postgres and Redis. Raises socket.gaierror if
+    the host does not resolve, or one of those two when a list would open an address:
+    it might be theirs. Raises httpx.InvalidURL if the URL cannot be parsed.
 
     The caller connects to the returned address instead of the name: a second
     lookup could get a different answer than the one judged here. `look_up` stands
@@ -68,15 +94,28 @@ def safe_address(
     """
     target = parsed(url)
     host = host_of(target)
-    addresses = (look_up or resolve)(host, target.port or DEFAULT_PORTS[target.scheme])
-    if not is_allowed_private_host(host, allowed_private_hosts) and any(
-        is_forbidden(ipaddress.ip_address(address)) for address in addresses
-    ):
+    look_up = look_up or resolve
+    own_hosts = own_services.hosts()
+    if _is_among(host, own_hosts):
         raise BlockedAddress(host)
+    addresses = look_up(host, target.port or DEFAULT_PORTS[target.scheme])
+    judged = [_as_connected(address) for address in addresses]
+    forbidden = [ip for ip in judged if is_forbidden(ip)]
+    if forbidden:
+        listed = _is_among(host, allowed_private_hosts)
+        if not listed or not all(is_grantable(ip) for ip in forbidden):
+            raise BlockedAddress(host)
+        own = {
+            _as_connected(address)
+            for own_host in own_hosts
+            for address in look_up(own_host, 0)
+        }
+        if not own.isdisjoint(judged):
+            raise BlockedAddress(host)
     return addresses[0]
 
 
-def is_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+def is_forbidden(ip: Address) -> bool:
     """True for every address that is not a host on the public internet.
 
     The first five are the usual list. They miss 100.64.0.0/10 (shared address
@@ -100,10 +139,22 @@ def is_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     )
 
 
-def is_allowed_private_host(host: str, allowed_private_hosts: Set[str]) -> bool:
-    """Our own targets live on private addresses. Exact names, from configuration only."""
-    allowed = {_as_httpx_writes(name) for name in allowed_private_hosts}
-    return host.lower().rstrip(".") in allowed
+def is_grantable(ip: Address) -> bool:
+    """True for a private address an allow list can open."""
+    return any(ip in network for network in GRANTABLE) and not any(
+        ip in network for network in PLATFORM
+    )
+
+
+def _as_connected(address: str) -> Address:
+    """An IPv4 address written as IPv6 is reached as the IPv4 one."""
+    ip = ipaddress.ip_address(address)
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def _is_among(host: str, names: Set[str]) -> bool:
+    """Whole names, from configuration only."""
+    return host.lower().rstrip(".") in {_as_httpx_writes(name) for name in names}
 
 
 def _as_httpx_writes(name: str) -> str:

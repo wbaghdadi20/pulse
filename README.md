@@ -3610,7 +3610,8 @@ period; why, and what would repair the lost alert better:
   `make migrate` with the deployed code, or finish the deploy.
 - **A monitor on `http://api:8000/ready` reports `wrong_status` with 400**: `api`
   is missing from `DJANGO_ALLOWED_HOSTS`. `blocked` means it is missing from
-  `PULSE_ALLOWED_PRIVATE_HOSTS`.
+  `PULSE_ALLOWED_PRIVATE_HOSTS`, or is on an address no list opens, such as
+  `127.0.0.1` ([ADR 0071](docs/adr/0071-addresses-no-allow-list-opens.md)).
 - **A monitor on an `https` URL reports `tls`**: the service's TLS handshake
   failed. Its certificate is expired, self-signed, or for another name, or the
   server and Pulse share no TLS version. The check is `down`. It is usually the

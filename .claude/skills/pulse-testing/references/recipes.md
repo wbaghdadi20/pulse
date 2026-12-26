@@ -62,7 +62,7 @@ second connection). The helpers live in those files:
 
 `tests/core/test_outbound.py`, `tests/monitors/test_ssrf.py`, `tests/monitors/test_checks.py`: the autouse `dns`
 fixture replaces `core.ssrf.resolve`; `dns["innocent.example.com"] = ["10.0.0.1"]` makes a name resolve to a private
-address; assert the refusal. A direct `ssrf.safe_address` call passes its allow list (`allowed_private_hosts=`). Assert the request went to the judged address with the name as
+address; assert the refusal. A direct `ssrf.safe_address` call passes its allow list (`allowed_private_hosts=`). A test that calls a real server on loopback takes the fixture `loopback_can_be_allowed`: no list opens loopback (ADR 0071). Assert the request went to the judged address with the name as
 SNI (`request.url.host`, `request.extensions["sni_hostname"]`), and that a check looks the name up once.
 
 ## A setting
