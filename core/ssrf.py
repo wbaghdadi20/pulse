@@ -13,6 +13,13 @@ from collections.abc import Set
 import httpx
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
+# Clouds' own services on addresses Python counts as public, reached from inside
+# their networks only. No customer's site is on them.
+PROVIDER_SERVICES = (
+    ipaddress.ip_network("168.63.129.16/32"),  # Azure: DNS, health probes, the VM agent
+    ipaddress.ip_network("161.26.0.0/16"),  # IBM Cloud: DNS, time, package mirrors
+    ipaddress.ip_network("166.8.0.0/14"),  # IBM Cloud: service endpoints
+)
 
 
 class BlockedAddress(Exception):
@@ -55,10 +62,17 @@ def is_forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
     The first five are the usual list. They miss 100.64.0.0/10 (shared address
     space, where one cloud keeps its metadata service), which `not is_global`
-    catches. `is_global` alone would let multicast and NAT64 through.
+    catches. `is_global` alone would let multicast and NAT64 through. Python counts
+    fec0::/10 and PROVIDER_SERVICES as public.
     """
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return is_forbidden(ip.ipv4_mapped)
+        if ip.is_site_local:
+            return True
     return (
-        ip.is_private
+        any(ip in network for network in PROVIDER_SERVICES)
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
