@@ -292,8 +292,12 @@ def test_old_interval_periods_go_but_a_monitors_first_and_its_open_one(
 def test_the_hourly_job_rolls_up_days_after_hours_and_counts_both():
     now = timezone.now()
     monitor = alive_from(create_monitor(interval_s=60), now - timedelta(days=3))
+    # Never near the end of an hour: a check then stands for time in two.
+    checked_at = retention.start_of_hour(now - timedelta(days=2)) + timedelta(
+        minutes=30
+    )
     Check.objects.create(
-        monitor=monitor, checked_at=now - timedelta(days=2), outcome="up", latency_ms=9
+        monitor=monitor, checked_at=checked_at, outcome="up", latency_ms=9
     )
 
     counts = rollup.hourly()
