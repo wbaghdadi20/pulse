@@ -4,12 +4,13 @@ test_incidents.py proves decide() is right. These prove evaluate_incidents()
 feeds it the right data and acts on the answer.
 """
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 from django.utils import timezone
 
-from monitors import incident_rules, incidents, services
+from monitors import incident_rules, services
 from monitors.incidents import Action
 from monitors.models import Alert, Check, Incident, Monitor
 from orgs.policy import Actor, SecondFactor
@@ -140,7 +141,11 @@ def test_losing_the_race_to_open_an_incident_is_not_an_error(
     fake_check(ok=False)
     for _ in range(3):
         services.check_monitor(monitor)
-    monkeypatch.setattr(incidents, "decide", lambda *args, **kwargs: Action.OPEN)
+    before = incident_rules.reread_window(monitor)
+    assert before is not None
+    monkeypatch.setattr(
+        incident_rules, "reread_window", lambda monitor: replace(before, open_now={})
+    )
 
     assert availability(monitor) is Action.NOTHING
     assert open_incidents(monitor).count() == 1
@@ -417,6 +422,6 @@ def test_a_check_outside_a_window_takes_as_many_queries_as_before(
     fake_check(ok=True)
 
     # the database clock before the probe, the window read again with its open
-    # incident, the check, last_checked_at, the last max(N, M) checks
+    # incident, the check, last_checked_at, the window's checks
     with django_assert_num_queries(5):
         services.check_monitor(monitor)

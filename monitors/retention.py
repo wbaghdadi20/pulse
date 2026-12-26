@@ -1,6 +1,7 @@
 """Data retention for checks: every hour is summed up into check_hours, then the
-raw rows older than PULSE_RAW_CHECK_DAYS are deleted. The hourly rows are deleted
-too once no window reads them, so neither table grows with time.
+raw rows older than PULSE_RAW_CHECK_DAYS are deleted, except the few an open incident
+still needs. The hourly rows are deleted too once no window reads them, so neither
+table grows with time.
 
 Why, and what it costs: docs/adr/0024-check-retention.md
 """
@@ -15,7 +16,7 @@ from django.utils import timezone
 from core.db import delete_at_once
 
 from .latency import BUCKET_SQL
-from .models import Check, CheckHour, CheckOutcome
+from .models import Check, CheckHour, CheckOutcome, Incident
 
 HOUR = timedelta(hours=1)
 # A check is dated when its probe starts, and its row is written up to
@@ -30,6 +31,7 @@ UP = CheckOutcome.UP.value
 DEGRADED = CheckOutcome.DEGRADED.value
 DOWN = CheckOutcome.DOWN.value
 INVALID = CheckOutcome.INVALID.value
+LATENCY = Incident.Kind.LATENCY.value
 
 # One statement, so the sums never leave Postgres and are taken from one snapshot.
 # Run again over the same hours it replaces their rows with the same numbers.
@@ -133,6 +135,32 @@ ROLL_UP = f"""
         invalid_checks = EXCLUDED.invalid_checks
 """
 
+# An open incident ends on its monitor's newest `recovery_passes` checks, however old,
+# and a latency one on correct answers only: the same checks incident_rules reads, in
+# the same order (docs/adr/0024). The first parameter is M, for an incident of the
+# previous release, which stored none.
+# An anti-join, not NOT IN: Postgres stops hashing NOT IN once it expects the list to
+# outgrow work_mem, and then compares every deleted row with every kept one.
+PRUNE = f"""
+    WITH needed AS MATERIALIZED (
+        SELECT newest.id
+        FROM incidents
+        CROSS JOIN LATERAL (
+            SELECT checks.id
+            FROM checks
+            WHERE checks.monitor_id = incidents.monitor_id
+              AND checks.outcome <> '{INVALID}'
+              AND (incidents.kind <> '{LATENCY}' OR checks.outcome <> '{DOWN}')
+            ORDER BY checks.checked_at DESC, checks.id DESC
+            LIMIT coalesce(incidents.recovery_passes, %s)
+        ) AS newest
+        WHERE incidents.resolved_at IS NULL
+    )
+    DELETE FROM checks
+    WHERE checked_at < %s
+      AND NOT EXISTS (SELECT FROM needed WHERE needed.id = checks.id)
+"""
+
 
 def start_of_hour(moment: datetime) -> datetime:
     return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
@@ -171,14 +199,17 @@ def roll_up(now: datetime | None = None) -> int:
 
 
 def prune(now: datetime | None = None) -> int:
-    """Delete the checks kept long enough, never one whose hour is not summed up."""
+    """Delete the checks kept long enough, never one whose hour is not summed up, nor
+    one an open incident still needs to end."""
     rolled = rolled_up_until()
     if rolled is None:
         return 0
     kept_from = start_of_hour(
         (now or timezone.now()) - timedelta(days=settings.PULSE_RAW_CHECK_DAYS)
     )
-    return delete_at_once(Check.objects.filter(checked_at__lt=min(rolled, kept_from)))
+    with connection.cursor() as cursor:
+        cursor.execute(PRUNE, [settings.PULSE_OK_THRESHOLD, min(rolled, kept_from)])
+        return int(cursor.rowcount)
 
 
 def forget(now: datetime | None = None) -> int:

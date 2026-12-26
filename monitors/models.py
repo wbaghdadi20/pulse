@@ -17,6 +17,7 @@ from django.utils import timezone
 
 from core.db import ClockTimestamp
 
+from .incidents import Pattern
 from .validators import validate_http_url
 
 MAX_TIMEOUT_S = 30
@@ -573,6 +574,22 @@ class Incident(models.Model):
         max_length=16, choices=ClosedReason.choices, null=True, blank=True
     )
     cause = models.CharField(max_length=255, blank=True)
+    # Written once, when it opens, and never changed (docs/adr/0004): what it opened on
+    # and what will end it. Null: not known (opened by hand, or by the previous release).
+    pattern = models.CharField(  # noqa: DJ001
+        max_length=16,
+        choices=[(pattern.value, pattern.value.capitalize()) for pattern in Pattern],
+        null=True,
+        blank=True,
+    )
+    recovery_passes = models.PositiveSmallIntegerField(null=True, blank=True)
+    first_failed_at = models.DateTimeField(null=True, blank=True)
+    error_type = models.CharField(  # noqa: DJ001
+        max_length=32, choices=Check.ErrorType.choices, null=True, blank=True
+    )
+    status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    fail_threshold = models.PositiveSmallIntegerField(null=True, blank=True)
+    interval_s = models.PositiveIntegerField(null=True, blank=True)
 
     class Meta:
         db_table = "incidents"
@@ -595,6 +612,15 @@ class Incident(models.Model):
                     closed_reason__in=IncidentClosedReason.values,
                 ),
                 name="ck_incident_closed_reason",
+            ),
+            models.CheckConstraint(
+                condition=Q(pattern__isnull=True)
+                | Q(pattern__in=[pattern.value for pattern in Pattern]),
+                name="ck_incident_pattern",
+            ),
+            models.CheckConstraint(
+                condition=Q(recovery_passes__isnull=True) | Q(recovery_passes__gte=1),
+                name="ck_incident_recovery_passes",
             ),
         ]
 

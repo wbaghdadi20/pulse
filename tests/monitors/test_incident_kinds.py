@@ -37,6 +37,16 @@ def test_the_database_refuses_a_kind_it_does_not_know(monitor):
         Incident.objects.create(monitor=monitor, kind="not-a-real-kind")
 
 
+def test_the_database_refuses_a_pattern_it_does_not_know(monitor):
+    with pytest.raises(IntegrityError, match="ck_incident_pattern"):
+        Incident.objects.create(monitor=monitor, pattern="burst")
+
+
+def test_the_database_refuses_an_incident_that_no_pass_would_end(monitor):
+    with pytest.raises(IntegrityError, match="ck_incident_recovery_passes"):
+        Incident.objects.create(monitor=monitor, recovery_passes=0)
+
+
 def test_the_database_refuses_a_reason_on_an_open_incident(monitor):
     with pytest.raises(IntegrityError, match="ck_incident_closed_reason"):
         Incident.objects.create(
@@ -81,6 +91,50 @@ def test_a_request_cannot_set_the_closed_reason(api, monitor):
     assert response.status_code == 201
     assert response.json()["closed_reason"] is None
     assert Incident.objects.get().closed_reason is None
+
+
+def test_a_request_cannot_set_how_an_incident_opened_or_ends(api, monitor):
+    """By hand, only the passes that end it are known: M, whatever the rules use."""
+    url = reverse("monitor-incidents", args=[monitor.pk])
+    response = api.post(
+        url,
+        {
+            "cause": "database upgrade",
+            "pattern": "intermittent",
+            "recovery_passes": 1,
+            "first_failed_at": "2026-12-01T00:00:00Z",
+            "error_type": "timeout",
+            "status_code": 503,
+            "fail_threshold": 1,
+            "interval_s": 10,
+        },
+        format="json",
+    )
+
+    assert response.status_code == 201
+    shown = response.json()
+    assert {
+        name: shown[name]
+        for name in (
+            "pattern",
+            "recovery_passes",
+            "first_failed_at",
+            "error_type",
+            "status_code",
+            "fail_threshold",
+            "interval_s",
+        )
+    } == {
+        "pattern": None,
+        "recovery_passes": 2,
+        "first_failed_at": None,
+        "error_type": None,
+        "status_code": None,
+        "fail_threshold": None,
+        "interval_s": None,
+    }
+    stored = Incident.objects.get()
+    assert (stored.pattern, stored.recovery_passes) == (None, 2)
 
 
 def test_an_incident_opened_by_hand_has_no_closed_reason(api, monitor):

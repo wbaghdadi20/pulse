@@ -713,8 +713,8 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     checked_at = database_clock()
     observation, found = _probe_and_judge(monitor, threshold)
     # Before the check is saved: in a window, the open outage decides its mark.
-    open_now = incident_rules.reread_window(monitor)
-    if open_now is None:
+    standing = incident_rules.reread_window(monitor)
+    if standing is None:
         raise MonitorNotFound(monitor.pk)
     Check.objects.create(
         monitor=monitor,
@@ -724,11 +724,11 @@ def check_monitor(monitor: Monitor) -> CheckResult:
         latency_ms=observation.latency_ms,
         error_type=found.error_type,
         during_maintenance=verdict.during_maintenance(
-            monitor, checked_at, open_now.get(Incident.Kind.AVAILABILITY)
+            monitor, checked_at, standing.open_now.get(Incident.Kind.AVAILABILITY)
         ),
     )
     _checked(monitor.pk, checked_at)
-    incident_rules.evaluate(monitor, open_now, checked_at, threshold)
+    incident_rules.evaluate(monitor, standing, checked_at, threshold)
     return _result(observation, found)
 
 

@@ -4861,11 +4861,11 @@ paths:
 
         Who may: a lead or a member of the monitor's team, an admin or the owner; for a monitor in no team, an admin or the owner. Making it public or private, or renaming it while it is public, writes on the public status page: the lead of its team, an admin or the owner.
 
-        Slow answers: `degraded_latency_ms` sets its own slow-response threshold, below `timeout_s` × 1000; `null` goes back to its team's default. From the next check on, a correct answer slower than it is `degraded`: `degraded` checks in a row open a `latency` incident as failed ones open an availability incident, and fast ones resolve it the same way. Checks already made are not judged again.
+        Slow answers: `degraded_latency_ms` sets its own slow-response threshold, below `timeout_s` × 1000; `null` goes back to its team's default. From the next check on, a correct answer slower than it is `degraded`: `degraded` checks open a `latency` incident as failed ones open an availability incident, and fast ones in a row resolve it the same way. Checks already made are not judged again.
 
         Availability target: `availability_target`, a percent from 90 to 99.999, is what the reliability report judges this monitor by; `null` removes it. Its team's target does not apply to it. A change is dated from the next UTC day, `availability_target_from`; the last one of a day replaces those before it, and sending the target in force cancels it.
 
-        Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many in a row as always. After the deploy, send `null` to end it sooner.
+        Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many as always. After the deploy, send `null` to end it sooner.
 
         A member of the monitor's team may set an end at most 24 hours after the window's start, `maintenance_started_at`, which moving the end keeps: renewing a window does not go past it. A later end needs the lead of the team, an admin or the owner. Anyone who may change the monitor may shorten or end any window. Nobody sets an end more than 92 days from now.
       summary: Change a monitor
@@ -6898,6 +6898,13 @@ paths:
                     resolved_at: null
                     closed_reason: null
                     cause: database upgrade
+                    pattern: null
+                    recovery_passes: 2
+                    first_failed_at: null
+                    error_type: null
+                    status_code: null
+                    fail_threshold: null
+                    interval_s: null
                   summary: planned
           description: ''
         '400':
@@ -12949,14 +12956,17 @@ components:
           description: 'About the longest an outage, or a run of slow answers, goes
             unnoticed: an incident of either kind opens after `PULSE_FAIL_THRESHOLD`
             failed or slow checks in a row (3 unless the operator changed it), one
-            every `interval_s`.'
+            every `interval_s`. An intermittent fault, about 3 failed checks in 10
+            over the last 30, takes longer.'
         time_to_resolve_s:
           type: integer
           readOnly: true
           description: 'About how long an incident of either kind stays open once
             the URL is back, or fast again: it resolves after `PULSE_OK_THRESHOLD`
             passing, or fast, checks in a row (2 unless the operator changed it),
-            one every `interval_s`.'
+            one every `interval_s`. One that opened on an intermittent fault, or soon
+            after the previous one ended, takes more: its `recovery_passes`, up to
+            10 unless the operator raised that number.'
         assertions:
           type: object
           additionalProperties:
@@ -13836,9 +13846,9 @@ components:
         kind:
           allOf:
           - $ref: '#/components/schemas/KindEnum'
-          description: '`availability`: failed checks in a row; `latency`: correct
-            answers slower than the monitor''s threshold in a row. Each kind opens
-            and resolves on its own.'
+          description: '`availability`: failed checks; `latency`: correct answers
+            slower than the monitor''s threshold. Each kind opens and resolves on
+            its own.'
         opened_at:
           type: string
           format: date-time
@@ -13863,14 +13873,67 @@ components:
           description: 'Why, in a few words: written by Pulse for one it opened, given
             or empty for one opened by hand.'
           maxLength: 255
+        pattern:
+          allOf:
+          - $ref: '#/components/schemas/PatternEnum'
+          readOnly: true
+          nullable: true
+          description: 'How it opened: `outage`, checks failing in a row; `repeat`,
+            the same soon after the previous incident of this kind ended; `intermittent`,
+            failures scattered among passes. null: opened by hand, or by a release
+            that did not record it. Only an incident Pulse opens has one, and no route
+            lists those yet. Values may be added.'
+        recovery_passes:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: 'How many checks in a row must pass, or be fast for `latency`,
+            to end it. Set when it opens and never changed. null: opened by a release
+            that did not record it.'
+        first_failed_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: When the first check counted to open it was made. null as `pattern`.
+        error_type:
+          allOf:
+          - $ref: '#/components/schemas/ErrorTypeEnum'
+          readOnly: true
+          nullable: true
+          description: Why the check that opened it failed, as in the monitor's `latest_check`.
+            null for `latency`, and as `pattern`.
+        status_code:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: The code that check got. null when no answer came, and as `pattern`.
+        fail_threshold:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: 'How many failed, or slow, checks it took to open it: in a
+            row, or for `intermittent` among the latest. null as `pattern`.'
+        interval_s:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: The monitor's `interval_s` when it opened. null as `pattern`.
       required:
       - cause
       - closed_reason
+      - error_type
+      - fail_threshold
+      - first_failed_at
       - id
+      - interval_s
       - kind
       - monitor
       - opened_at
+      - pattern
+      - recovery_passes
       - resolved_at
+      - status_code
     IncidentFigures:
       type: object
       description: Incidents by kind.
@@ -13924,9 +13987,9 @@ components:
         kind:
           allOf:
           - $ref: '#/components/schemas/KindEnum'
-          description: '`availability`: failed checks in a row; `latency`: correct
-            answers slower than the monitor''s threshold in a row. Each kind opens
-            and resolves on its own.'
+          description: '`availability`: failed checks; `latency`: correct answers
+            slower than the monitor''s threshold. Each kind opens and resolves on
+            its own.'
         cause:
           type: string
           description: 'Why, in a few words: written by Pulse for one it opened, given
@@ -14394,14 +14457,17 @@ components:
           description: 'About the longest an outage, or a run of slow answers, goes
             unnoticed: an incident of either kind opens after `PULSE_FAIL_THRESHOLD`
             failed or slow checks in a row (3 unless the operator changed it), one
-            every `interval_s`.'
+            every `interval_s`. An intermittent fault, about 3 failed checks in 10
+            over the last 30, takes longer.'
         time_to_resolve_s:
           type: integer
           readOnly: true
           description: 'About how long an incident of either kind stays open once
             the URL is back, or fast again: it resolves after `PULSE_OK_THRESHOLD`
             passing, or fast, checks in a row (2 unless the operator changed it),
-            one every `interval_s`.'
+            one every `interval_s`. One that opened on an intermittent fault, or soon
+            after the previous one ended, takes more: its `recovery_passes`, up to
+            10 unless the operator raised that number.'
         assertions:
           type: object
           additionalProperties:
@@ -15231,6 +15297,12 @@ components:
             availability of its monitors met it and how much of the error budget was
             used. Information, not a contractual SLA. Its monitors do not take it:
             each sets its own. null: none, the default.'
+    PatternEnum:
+      enum:
+      - outage
+      - repeat
+      - intermittent
+      type: string
     Pipeline:
       type: object
       description: Whether Pulse is doing its work.

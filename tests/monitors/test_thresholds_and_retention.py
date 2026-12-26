@@ -1,7 +1,9 @@
 """A threshold counts raw checks, and the hourly prune decides how many a daily
 monitor still has. Why a threshold above PULSE_RAW_CHECK_DAYS is refused at
-startup (pulse.E014): docs/adr/0004, amended 2026-11-25."""
+startup (pulse.E014): docs/adr/0004, amended 2026-11-25. When the prune runs never
+changes what opens or ends (amended 2026-12-25)."""
 
+import random
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -10,6 +12,7 @@ from monitors import incident_rules, retention
 from monitors.incidents import Action
 from monitors.models import Check, Incident, Monitor
 from tests.conftest import create_monitor
+from tests.monitors.simulation import SLOW_MS
 
 
 def availability(monitor: Monitor) -> Action:
@@ -99,16 +102,16 @@ def test_one_more_than_the_days_kept_misses_when_the_newest_check_is_late(
     assert not Incident.objects.exists()
 
 
-def test_an_ok_threshold_above_the_days_kept_can_leave_the_incident_open(
+def test_an_open_incident_ends_though_its_passes_take_longer_than_the_days_kept(
     settings, daily
 ):
+    """The prune leaves the eight checks it needs, the oldest over a week old."""
     settings.PULSE_OK_THRESHOLD = 8
-    incident_rules.open_incident_for(daily, cause="by hand")
+    incident_rules.open_incident_for(daily, cause="by hand", opened_at=FIRST - DAY)
     late = checks(daily, 8, outcome="up", newest_late=timedelta(minutes=45))
     hourly_job(last_run_before(late))
 
-    assert availability(daily) is Action.NOTHING
-    assert Incident.objects.get().resolved_at is None
+    assert availability(daily) is Action.RESOLVE
 
 
 def test_an_ok_threshold_equal_to_the_days_kept_resolves_it(settings, daily):
@@ -118,3 +121,82 @@ def test_an_ok_threshold_equal_to_the_days_kept_resolves_it(settings, daily):
     hourly_job(last_run_before(late))
 
     assert availability(daily) is Action.RESOLVE
+
+
+@pytest.mark.parametrize("hourly_job", [True, False])
+def test_a_fast_answer_from_before_a_long_outage_still_counts(simulate, hourly_job):
+    """Eight days old, before two failed checks that say nothing about speed: the
+    prune leaves it, as one of the newest two answers."""
+    monitor = create_monitor(
+        interval_s=86_400, timeout_s=5, degraded_latency_ms=SLOW_MS - 100
+    )
+    simulation = simulate(monitor, hourly_job=hourly_job).checks("SSSP" + "F.....F")
+    assert simulation.is_open(Incident.Kind.LATENCY)
+
+    simulation.checks("P")
+    assert not simulation.is_open(Incident.Kind.LATENCY)
+
+
+@pytest.mark.parametrize("raw_days", [3, 7, 10])
+@pytest.mark.parametrize("seed", range(6))
+def test_the_prune_never_changes_when_an_incident_opens_or_ends(
+    simulate, settings, seed, raw_days
+):
+    """Both kinds, over random answers and lost checks, on monitors slow enough for
+    the prune to delete checks their windows would reach. Halfway, the interval
+    grows: an open incident keeps passes that take longer than the days kept."""
+    choice = random.Random(seed)
+    slots = "".join(choice.choice("PPPSSFFF..") for _ in range(160))
+
+    def incidents_with(hourly_job: bool) -> list[tuple[object, ...]]:
+        monitor = create_monitor(
+            name=f"pruned {hourly_job}",
+            interval_s=6 * 3600,
+            timeout_s=5,
+            degraded_latency_ms=SLOW_MS - 100,
+        )
+        simulation = simulate(monitor, hourly_job=hourly_job)
+        settings.PULSE_RAW_CHECK_DAYS = raw_days
+        simulation.checks(slots[:80]).change(interval_s=86_400).checks(slots[80:])
+        return [
+            (i.kind, i.opened_at, i.resolved_at, i.pattern, i.recovery_passes, i.cause)
+            for kind in Incident.Kind
+            for i in simulation.incidents(kind)
+        ]
+
+    pruned = incidents_with(hourly_job=True)
+
+    assert pruned == incidents_with(hourly_job=False)
+    assert {kind for kind, *_ in pruned} == set(Incident.Kind)
+
+
+def test_a_latency_incident_ends_though_a_check_a_week_fails(simulate):
+    """Ten daily answers hold a failed check or two, and are older than what is kept."""
+    monitor = create_monitor(
+        interval_s=60, timeout_s=5, degraded_latency_ms=SLOW_MS - 100
+    )
+    simulation = simulate(monitor, hourly_job=True).checks("SP" * 8 + "S")
+    simulation.change(interval_s=86_400)
+
+    simulation.checks("PPPPPFPPPP")
+    assert simulation.is_open(Incident.Kind.LATENCY), "nine fast answers"
+    simulation.checks("P")
+    assert not simulation.is_open(Incident.Kind.LATENCY)
+
+
+@pytest.mark.parametrize("hourly_job", [True, False])
+def test_an_answer_the_prune_may_delete_never_ends_one_opened_by_hand(
+    simulate, hourly_job
+):
+    """The fast answer is from before it opened, and over a week old: it is there or
+    not depending on when the prune ran."""
+    monitor = create_monitor(
+        interval_s=86_400, timeout_s=5, degraded_latency_ms=SLOW_MS - 100
+    )
+    simulation = simulate(monitor, hourly_job=hourly_job).checks("PF.......F")
+    incident_rules.open_incident_for(simulation.monitor, kind=Incident.Kind.LATENCY)
+
+    simulation.checks("P")
+    assert simulation.is_open(Incident.Kind.LATENCY)
+    simulation.checks("P")
+    assert not simulation.is_open(Incident.Kind.LATENCY)
