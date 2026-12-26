@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from django.db import IntegrityError, OperationalError, transaction
+from django.utils import timezone
 
 from core.db import violated_constraint
 from monitors import daily, estimates, retention, rollup, tasks
@@ -375,17 +376,20 @@ def test_a_run_that_dies_half_way_leaves_nothing_and_the_next_one_does_it_all(
 
 @pytest.mark.starts_in_public
 def test_the_task_estimates_each_organizations_own_hours(acme, globex):
+    # A recent hour: the task runs on today's clock and deletes those over 91 days old.
+    hour = retention.start_of_hour(timezone.now()) - timedelta(days=5)
     for org, failures in ((acme, 6), (globex, 30)):
         with org:
-            monitor = alive_from(create_monitor(None, interval_s=60), CREATED)
-            old_hour(monitor, TENTH + "11:00", 60, failures=failures)
+            created = hour - timedelta(minutes=40)
+            monitor = alive_from(create_monitor(None, interval_s=60), created)
+            old_hour(monitor, f"{hour:%Y-%m-%dT%H:%M}", 60, failures=failures)
 
     tasks.roll_up_checks()
 
     for org, down in ((acme, 360), (globex, 1800)):
         with org:
             assert hours(Monitor.objects.get()) == {
-                "10T11": Time(judged=3600, down=down)
+                f"{hour:%dT%H}": Time(judged=3600, down=down)
             }
 
 
