@@ -203,14 +203,13 @@ def test_every_model_with_a_ciphertext_column_declares_it():
     """A model that stores a token is covered by both commands only through
     ENCRYPTED: one without it would never be re-encrypted or checked."""
     undeclared = [
-        model._meta.label
+        f"{model._meta.label}.{field.name}"
         for model in apps.get_models()
         for field in model._meta.get_fields()
         if isinstance(field, models.BinaryField)
         and field.name.endswith("_ciphertext")
-        and not isinstance(
-            getattr(model, "ENCRYPTED", None), encryption.EncryptedColumns
-        )
+        and field.name
+        not in {c.ciphertext for c in encryption.encrypted_columns(model)}
     ]
 
     assert undeclared == []

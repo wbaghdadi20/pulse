@@ -25,9 +25,9 @@ class Sealed:
 
 @dataclass(frozen=True)
 class EncryptedColumns:
-    """What a model that stores a token declares, as
-    `ENCRYPTED: ClassVar[EncryptedColumns]`: its ciphertext and key id columns.
-    reencrypt_secrets and check_secrets find every model that declares one."""
+    """A token's column and its key id's. A model that stores tokens declares one of
+    these for each, as `ENCRYPTED: ClassVar[tuple[EncryptedColumns, ...]]`;
+    reencrypt_secrets and check_secrets find every model that does."""
 
     ciphertext: str
     key_id: str
@@ -39,12 +39,18 @@ class EncryptedModels:
     tenant: list[type[Model]]
 
 
+def encrypted_columns(model: type[Model]) -> tuple[EncryptedColumns, ...]:
+    """Empty for a model that stores no token."""
+    declared: tuple[EncryptedColumns, ...] = getattr(model, "ENCRYPTED", ())
+    return declared
+
+
 def encrypted_models() -> EncryptedModels:
     """Every installed model that declares ENCRYPTED, by where its table is: public
     for a shared app's, each organization's schema for a tenant app's."""
     found = EncryptedModels(shared=[], tenant=[])
     for model in apps.get_models():
-        if not isinstance(getattr(model, "ENCRYPTED", None), EncryptedColumns):
+        if not encrypted_columns(model):
             continue
         if model._meta.app_config.name in settings.TENANT_APPS:
             found.tenant.append(model)
