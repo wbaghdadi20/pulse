@@ -47,6 +47,42 @@ SLACK_WORD = re.compile(r"[a-z_]{1,64}")
 SLACK_WORD_BYTES = 64
 
 
+class SendError(StrEnum):
+    """The codes a sender records as an attempt's `error`. What else it records there
+    is the receiver's: a status, Slack's word, a relay's reply."""
+
+    NAME_NOT_RESOLVED = "name_not_resolved"
+    TIMEOUT = "timeout"
+    CONNECTION_REFUSED = "connection_refused"
+    CONNECTION_ERROR = "connection_error"
+    BLOCKED_ADDRESS = "blocked_address"
+    RELAY_UNAVAILABLE = "relay_unavailable"
+    RELAY_REFUSED = "relay_refused"
+    UNREADABLE_REPLY = "unreadable_reply"
+    RECIPIENT_REFUSED = "recipient_refused"
+    RECIPIENT_UNANSWERED = "recipient_unanswered"
+    RATE_LIMITED = "rate_limited"
+    MAIL_OFF = "mail_off"
+    CANNOT_DECRYPT = "cannot_decrypt"
+    SEND_FAILED = "send_failed"
+
+
+# The failures no organization can produce, which /ready/pipeline counts (docs/adr/0058):
+# no answer from the network (webhook, Slack), and the operator's relay down or refusing
+# before it has the recipient.
+NOT_REACHED = (
+    SendError.NAME_NOT_RESOLVED,
+    SendError.TIMEOUT,
+    SendError.CONNECTION_REFUSED,
+    SendError.CONNECTION_ERROR,
+)
+RELAY_DOWN = (
+    SendError.RELAY_UNAVAILABLE,
+    SendError.UNREADABLE_REPLY,
+    SendError.RELAY_REFUSED,
+)
+
+
 class ConfirmedBy(StrEnum):
     """Who said yes to a sent attempt: the receiver itself, or only a mail relay that
     took the message on (a mailbox's own answer is never known)."""
@@ -212,19 +248,19 @@ def post(
             AttemptOutcome.BLOCKED,
             final=True,
             reason=Reason.BLOCKED_ADDRESS,
-            error="blocked_address",
+            error=SendError.BLOCKED_ADDRESS,
         )
     except socket.gaierror, httpx.InvalidURL:
-        return unanswered("name_not_resolved")
+        return unanswered(SendError.NAME_NOT_RESOLVED)
     except httpx.TimeoutException:
-        return unanswered("timeout")
+        return unanswered(SendError.TIMEOUT)
     except httpx.ConnectError:
-        return unanswered("connection_refused")
+        return unanswered(SendError.CONNECTION_REFUSED)
     except httpx.HTTPError, OSError:
-        return unanswered("connection_error")
+        return unanswered(SendError.CONNECTION_ERROR)
 
 
-def unanswered(error: str) -> Outcome:
+def unanswered(error: SendError) -> Outcome:
     return Outcome(AttemptOutcome.ERROR, error=error)
 
 
@@ -393,7 +429,9 @@ class Email:
         except mail.MailRefused as exc:
             if not 200 <= exc.code <= 599:  # smtplib's -1: a reply with no code
                 return unanswered(
-                    "recipient_unanswered" if exc.at_recipient else "unreadable_reply"
+                    SendError.RECIPIENT_UNANSWERED
+                    if exc.at_recipient
+                    else SendError.UNREADABLE_REPLY
                 )
             if exc.permanent:
                 return refused(
@@ -402,18 +440,24 @@ class Email:
             return Outcome(
                 AttemptOutcome.REJECTED,
                 status_code=exc.code,
-                error="recipient_refused" if exc.at_recipient else "relay_refused",
+                error=SendError.RECIPIENT_REFUSED
+                if exc.at_recipient
+                else SendError.RELAY_REFUSED,
             )
         except mail.MailRateLimited as exc:
             return Outcome(
-                AttemptOutcome.ERROR, error="rate_limited", retry_after=exc.retry_after
+                AttemptOutcome.ERROR,
+                error=SendError.RATE_LIMITED,
+                retry_after=exc.retry_after,
             )
         except mail.MailUnavailable as exc:
             return unanswered(
-                "recipient_unanswered" if exc.at_recipient else "relay_unavailable"
+                SendError.RECIPIENT_UNANSWERED
+                if exc.at_recipient
+                else SendError.RELAY_UNAVAILABLE
             )
         except mail.MailOff:
-            return unanswered("mail_off")
+            return unanswered(SendError.MAIL_OFF)
         return Outcome(AttemptOutcome.SENT, status_code=sent.reply_code)
 
 

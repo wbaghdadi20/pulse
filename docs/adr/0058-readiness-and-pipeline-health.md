@@ -177,8 +177,10 @@ minutes, per type of destination, summed over organizations, from what
 
 It fails when at least 5 attempts of a type count and none of that type was sent by
 any organization. `blocked` (one destination's address refused by the allow list),
-`lease_lost` (a dead process, which overdue work shows) and unfinished attempts never
-count.
+`lease_lost` (a dead process, which overdue work shows), a fault in Pulse that ends the
+delivery at once (`cannot_decrypt`, `send_failed`) and unfinished attempts never count.
+The codes that count are `NOT_REACHED` and `RELAY_DOWN` in `notifications.strategies`,
+beside the senders; a test fails when a sender records a code nobody placed.
 
 | Option | Gives | Costs |
 |---|---|---|

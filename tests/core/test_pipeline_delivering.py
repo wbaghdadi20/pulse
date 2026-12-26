@@ -3,8 +3,10 @@
 Times are set on the rows, relative to the database clock; nothing is sent.
 """
 
+import ast
 import inspect
 import itertools
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
@@ -14,7 +16,7 @@ import pytest
 
 from core import pipeline
 from core.db import database_clock
-from notifications import services, strategies
+from notifications import deliveries, services, strategies
 from notifications.models import (
     AttemptOutcome,
     Delivery,
@@ -24,6 +26,7 @@ from notifications.models import (
     DestinationType,
     Reason,
 )
+from notifications.strategies import SendError
 from tests.conftest import create_destination
 
 KEYS = (f"report:{n}" for n in itertools.count())
@@ -108,7 +111,7 @@ def attempt(
 
 def unreached(to: Destination, times: int, *, ago_min: float = 1) -> None:
     """No answer from the network: refused, unresolved, timed out."""
-    errors = itertools.cycle(pipeline.NOT_REACHED)
+    errors = itertools.cycle(strategies.NOT_REACHED)
     for _ in range(times):
         attempt(to, AttemptOutcome.ERROR, error=next(errors), ago_min=ago_min)
 
@@ -469,11 +472,48 @@ def test_blocked_lease_lost_and_unfinished_attempts_are_not_failures():
     assert delivering().ok
 
 
-def test_each_failure_counted_is_one_the_senders_record():
-    """The names are notifications.strategies' own: a renamed one would stop counting."""
-    source = inspect.getsource(strategies)
-    for name in pipeline.NOT_REACHED + pipeline.RELAY_DOWN:
-        assert f'"{name}"' in source, name
+# Why each never counts: docs/adr/0058, "Failing everywhere".
+NEVER_COUNTS = {
+    SendError.BLOCKED_ADDRESS,
+    SendError.RECIPIENT_REFUSED,
+    SendError.RECIPIENT_UNANSWERED,
+    SendError.RATE_LIMITED,
+    SendError.MAIL_OFF,
+    SendError.CANNOT_DECRYPT,
+    SendError.SEND_FAILED,
+}
+
+
+def test_every_code_a_sender_records_counts_or_never_does():
+    """A new code goes in notifications.strategies' NOT_REACHED or RELAY_DOWN, or
+    above."""
+    counts = {*strategies.NOT_REACHED, *strategies.RELAY_DOWN}
+
+    assert counts | NEVER_COUNTS == set(SendError)
+    assert not counts & NEVER_COUNTS
+
+
+@pytest.mark.parametrize("module", [strategies, deliveries])
+def test_a_sender_takes_its_codes_from_send_error(module):
+    """One written as text would be in neither list above."""
+    outcomes = [
+        call
+        for call in ast.walk(ast.parse(inspect.getsource(module)))
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id in {"Outcome", "refused", "unanswered"}
+    ]
+    written = [
+        node.value
+        for call in outcomes
+        for node in ast.walk(call)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and re.fullmatch(r"[a-z_]+", node.value)
+    ]
+
+    assert outcomes
+    assert written == []
 
 
 # --- the endpoint -----------------------------------------------------------------

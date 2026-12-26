@@ -204,18 +204,13 @@ def delivering() -> Verdict:
     return OK
 
 
-# What notifications.strategies records for a failure no organization can produce:
-# no answer from the network (webhook, Slack), or the operator's relay down or
-# refusing before it has the recipient.
-NOT_REACHED = ["name_not_resolved", "timeout", "connection_refused", "connection_error"]
-RELAY_DOWN = ["relay_unavailable", "unreadable_reply", "relay_refused"]
 SHARED_TRANSPORTS = ["email", "slack"]
 
 # One statement per organization. Overdue: a pending delivery due 5 minutes ago that
 # waits for no earlier one of its order (ADR 0054), or, to a shared transport, a
 # lease that expired 5 minutes ago; unserved when no attempt started there since.
 # Then, per kind of destination, the attempts of the last 15 minutes: failed for a
-# cause above, and sent.
+# cause no organization can produce, and sent.
 DELIVERIES_HERE = """
 WITH recent AS (
     SELECT t.type, a.outcome,
@@ -247,6 +242,7 @@ LEFT JOIN kinds k ON true
 def _deliveries_here(now: datetime) -> tuple[bool, list[tuple[str, int, int]]]:
     from notifications.deliveries import waits_for_an_earlier
     from notifications.models import AttemptOutcome, Delivery, DeliveryStatus
+    from notifications.strategies import NOT_REACHED, RELAY_DOWN
 
     late = now - DELIVERY_OVERDUE
     due = Q(status=DeliveryStatus.PENDING, next_attempt_at__lte=late)
@@ -264,9 +260,9 @@ def _deliveries_here(now: datetime) -> tuple[bool, list[tuple[str, int, int]]]:
         cursor.execute(
             DELIVERIES_HERE.format(overdue=overdue),
             [
-                RELAY_DOWN,
+                list(RELAY_DOWN),
                 AttemptOutcome.ERROR,
-                NOT_REACHED,
+                list(NOT_REACHED),
                 now - FAILURE_WINDOW,
                 AttemptOutcome.SENT,
                 *overdue_params,
