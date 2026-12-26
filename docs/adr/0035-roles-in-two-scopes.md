@@ -673,13 +673,12 @@ Options weighed while building it:
 | --- | --- | --- |
 | The request field | `contact`, taking an id and answering an object under one name; `contact_id`, written, beside `contact`, read | `contact_id`, as `team_id` beside `team`: one schema component per serializer stays valid; the ticket's text changes in two places |
 | Clearing someone else's contact | its own action; `SET_CONTACT` | `SET_CONTACT`: clearing is setting to nobody, and a new action would be a second name for the same power |
-| What the contact services lock | the monitor's row; the organization's row first, as changes to people | the monitor's row only (`FOR NO KEY UPDATE`): a contact change is a change to a monitor, and taking the organization's lock would make every contact change wait behind invites and transfers. The race with removing that person stays open until removal exists; removal must then take its locks before the monitor's row |
+| What the contact services lock | the monitor's row; the organization's row first, as changes to people | the monitor's row only (`FOR NO KEY UPDATE`): a contact change is a change to a monitor, and taking the organization's lock would make every contact change wait behind invites and transfers. The race with removing that person is closed since 2026-12-26: these services lock the contact's membership `FOR SHARE` before the monitor's row (ADR 0014, amended that day) |
 
 **When to revisit**: teams asking that contacts be in the monitor's team (a share
 of `monitor_contact_set` lines naming someone outside it that people complain
 about); a handover the colleague must accept (people stepping down from monitors
-handed to them without asking); when "Remove, leave, rejoin, deactivate" lands,
-its lock and the contacts it clears.
+handed to them without asking).
 
 ## Amended 2026-12-10: the audit trail, built
 
@@ -714,3 +713,19 @@ services that take the caller's membership take the session's factor with it
 (`factor=`), from `orgs.permissions.current_factor`, and keep it when they read the
 caller again under a lock. The owner's decision, 2026-12-15, is ADR 0056's Q2;
 `MFA_ACTIONS`, the actions no team role holds, decide which roles keep a factor.
+
+## Amended 2026-12-26: who removes whom
+
+Two actions join the organization table, both refused to keys and both with a recent
+password: `REMOVE_MEMBER`, the owner's and admins', and `REMOVE_ADMIN`, the owner's
+alone, as making and unmaking an admin is. The first is asked before the membership is
+read, the second once its role is known. Leaving needs no action: it is the caller's
+own place, with the second factor an owner or admin owes (`require_own_change`). The
+owner is removed by nobody. The rules and their options are ADR 0014's, amended the
+same day.
+
+An organization that is not deleted keeps exactly one active owner. A deleted one may
+lose its owner to a deactivation; it can then not be restored (ADR 0061).
+
+When to revisit: admins need to remove other admins (the owner is asked to do it often
+enough to complain).

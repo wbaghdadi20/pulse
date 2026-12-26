@@ -478,7 +478,8 @@ the session ends 30 days after the login; `refresh_expires_in` counts down to it
   minutes: `POST /logout/all`, ending another of your sessions, setting up,
   moving, removing or renewing the recovery codes of your second factor
   (`/me/mfa`, _A second factor_ below), inviting an admin or resending an admin's
-  invite, promoting or demoting one, handing over ownership (_People_ below),
+  invite, promoting or demoting one, removing a member, leaving as the only one,
+  handing over ownership (_People_ below),
   deleting and restoring an organization (_Deleting and restoring an
   organization_), and making, deleting or restoring a destination, giving one a
   new `url` or `to`, or switching an inactive one back on (_Alert
@@ -1016,10 +1017,29 @@ token the inviter hands over ([ADR 0040](docs/adr/0040-invites-without-email.md)
   organization answer one 400 on `membership_id`: make a member an admin first.
   There is never more or less than one owner, also when two transfers run at once
   ([ADR 0040](docs/adr/0040-invites-without-email.md)).
+- **Removing someone.** `DELETE /t/<slug>/members/<id>/`, `<id>` from the member list,
+  answers 204: a member by the owner and admins, an admin by the owner alone, with a
+  recent password. Their next request to the organization is a 404; their account and
+  their other organizations are untouched. The monitors they were the contact of are
+  still checked, in the same teams, with no contact; their places in teams end; the
+  invites they made that are still pending stop working. **API keys they made keep
+  working**: check `GET /t/<slug>/api-keys/`. The owner is not removed: 409 until
+  ownership is transferred. Oneself is a 400: one leaves instead.
+- **Leaving.** `POST /t/<slug>/leave`, with no body, does the same to yourself and
+  answers 204; no password is asked. The owner gets a 409 while anyone else is a
+  member. Alone, the owner's leaving deletes the organization, with a recent password
+  and as `DELETE /t/<slug>/` does: it can be restored until its `purge_after`.
+- **Coming back.** Someone who left is invited again like anyone else, and gets a new
+  membership with a new id, in no team and the contact of nothing.
+- **Closing an account everywhere** is the operator's: `make deactivate-user`
+  ([OPERATIONS.md](docs/OPERATIONS.md#shortcuts)). Nobody logs in to it
+  again, and it leaves every organization as above
+  ([ADR 0014](docs/adr/0014-ownership.md), amended 2026-12-26).
 
 Each of these changes writes one log line (`invite_created`, `invite_revoked`,
 `invite_resent`, `invite_accepted`, `member_role_changed`, `ownership_transferred` with the number
-of invites it revoked) with who did it and where, never the token.
+of invites it revoked, `member_removed`, `member_left`, `member_deactivated` with the
+ids of the monitors and teams they left) with who did it and where, never the token.
 
 As the owner of `my-team`, with `$TOKEN` from a login with a code in the last 5
 minutes (_Quick start_, step 8), invite a colleague as a member and keep the
@@ -1989,6 +2009,8 @@ Monitor, team, invite, member, ownership, API key, destination and delivery path
 | `DELETE /invites/<id>/`                       | yes            | after the first call the invite is revoked; a second answers 404 and changes nothing                                                                                       |
 | `POST /invites/<id>/resend/`                  | no             | each call makes a new token and mails it, and the one before stops working; at most `invite_resends_per_hour` a clock hour                                               |
 | `PATCH /members/<id>/`                        | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
+| `DELETE /members/<id>/`                       | yes            | after the first call they are out; a second answers 404 and changes nothing                                                                                                |
+| `POST /leave`                                 | yes            | after the first call you are out, or the organization is deleted; a second answers 404 and changes nothing                                                                 |
 | `POST /ownership/`                            | yes, in effect | after the first call the other admin is the owner; a second answers 403 `role_not_allowed`, since you are no longer the owner, and changes nothing                      |
 | `POST /teams/`                                | no             | each call tries to create a new team (the second one gets 409 only because names are unique, ignoring case)                                                                |
 | `PATCH /teams/<id>/`                          | yes            | it sets the name, the default threshold and the availability target; the same values again leave them                                                                    |
@@ -2340,6 +2362,7 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | One public id per organization | `uq_organization_public_id` (unique)                                                    | 500             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
 | A membership's role is `owner`, `admin` or `member`, and an organization has one owner at most | `ck_membership_role` (check), `uq_membership_one_owner` (partial unique index on `organization_id` `WHERE role = 'owner'`) | 500, a bug: invites and role changes give `admin` or `member` only, and sign-up makes the one owner |
+| One membership not ended per person per organization | `uq_membership_active` (partial unique index on `(user_id, organization_id)` `WHERE removed_at IS NULL`) | 409 on accepting an invite |
 | One current team per monitor, and a period never ends before it starts | `uq_monitor_team_open` (partial unique index on `monitor_id` `WHERE until IS NULL`), `ck_monitor_team_period` (check); only the trigger writes the table | 500, a bug |
 | A monitor's interval periods never overlap (so at most one is open), and a period never ends before it starts | `ex_monitor_interval_overlap` (exclusion constraint on the monitor and its times), `ck_monitor_interval_period` (check); only the trigger and an organization's restore write the table | 500, a bug |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |
@@ -3511,7 +3534,7 @@ period; why, and what would repair the lost alert better:
   Creating and deleting teams, moving monitors and making leads are the owner's
   and admins'; renaming a team and putting members in it or taking them out, its
   lead's too; leaving a team, anyone's (_Teams_). On the
-  member list, invites, promoting or demoting: those are the owner's and admins',
+  member list, invites, promoting, demoting or removing: those are the owner's and admins',
   inviting an admin and promoting or demoting the owner's alone (_People_).
 - **`password authentication failed for user`**: Postgres only applies `POSTGRES_PASSWORD`
   when its data volume is first created. If you changed the password in `.env` later,

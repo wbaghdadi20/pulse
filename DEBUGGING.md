@@ -545,7 +545,7 @@ changes nothing either. After `CONFIRM=yes` it is also in
 | `... is past its purge_after, <time>` | `grace_over` | nothing in Pulse brings it back, and the next purge removes it. A dump made before that keeps its data (`make backup` makes one now) |
 | `... was purged at <time>` | `purged` | its data is gone from this database, and one purged organization cannot be brought back from a dump yet ([docs/RESTORE.md](docs/RESTORE.md), B3); a dump made before then still holds it |
 | `... its schema <name> is missing` | `schema_missing` | something other than the purge dropped it: bring its schema back from a dump ([docs/RESTORE.md](docs/RESTORE.md), B), then run this again |
-| `... has no owner with an account` | `no_owner` | restored, nobody could run it: not built (ADR 0061, _Known limits_ of the amendment). It is purged at its `purge_after` |
+| `... has no owner with an account that can log in` | `no_owner` | its owner's account was deleted, or deactivated (`user.deactivated` in `make operator-log`). Restored, nobody could run it: not built (ADR 0061, _Known limits_ of the amendment). It is purged at its `purge_after` |
 | `Organizations are busy: run it again.` | `busy` | the purge, `make migrate` or the owner's own restore held a lock longer than `PULSE_SIGNUP_LOCK_TIMEOUT_MS`: run it again |
 | a traceback | `failed`, with the error's class in `error` | run the plan again: it says whether the organization is still deleted. `DeadlockDetected`: another change held the same rows, run it again. `UndefinedTable`: its schema lacks a table: `make releases` says whether `make migrate` stopped on it. Lost connection: Postgres's log; if the event could not be written either, the container's log has `operator restore not recorded` |
 

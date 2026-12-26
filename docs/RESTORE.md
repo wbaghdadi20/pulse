@@ -411,7 +411,8 @@ dump.
    organization's row comes back, the plan lists each membership with its email and
    role, and says which accounts come back with the dump's password, and with their
    second factor when they had one: someone who left or was removed after the dump
-   gets access again. A line `second factors` then names the key that sealed them,
+   gets access again; one that had already ended when the dump was made is marked
+   `ended` and gives none. A line `second factors` then names the key that sealed them,
    by its key id (`sealed with key 3f9a0c1e`; two ids when the dump was made during a
    key change), and says that each opens only while `PULSE_SECRETS_KEY` or
    `PULSE_SECRETS_KEY_PREVIOUS` is that key; B8 checks it. A
@@ -465,8 +466,10 @@ dump.
    deleted it is in neither the dump nor Pulse's database, who deleted it is left
    empty ([ADR 0061](adr/0061-deleted-organizations.md)). If the row is still
    there, the shared tables are left as they are: a member
-   removed since stays removed, and a membership deleted along with the schema does
-   not come back. Rows already there are never changed: an account that changed its
+   removed since stays removed, and the restored monitors and teams no longer name
+   them; a membership deleted along with the schema does not come back. Who invited or
+   removed a member is left empty when that account is in neither the dump's members
+   nor Pulse's database. Rows already there are never changed: an account that changed its
    password since keeps the new one. Signups wait for its last moments (Pulse's
    clone lock), and answer 503 if that takes longer than
    `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s). Until B5, Pulse checks the organization on
