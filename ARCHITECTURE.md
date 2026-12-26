@@ -1791,12 +1791,14 @@ sequenceDiagram
     R->>D: send_delivery(delivery_id), in the header's schema
     D->>DB: claim: lease, attempt row (ADR 0054)
     Note over D: render the message from the incident as it is now
-    D->>C: POST, signed, webhook-id = delivery_id
+    D->>C: POST, its time and body signed, webhook-id = delivery_id
     D->>DB: record the attempt: sent, retried later or failed
 ```
 
 Delivery is at least once: every attempt of one delivery carries the same
-`webhook-id`, and receivers drop repeats by it (README, _Alerts_, _Receiving alerts: dropping repeats_). The
+`webhook-id`, and receivers drop repeats by it (README, _Receiving alerts_). A webhook's
+attempt is signed over its own time and its body, so a retry an hour later passes the
+receiver's window and a captured request does not (ADR 0054, "Signed time and version"). The
 claim, the lease, the retries and the order per destination are ADR 0054's and
 the state machine "Delivery (ADR 0054)" below. `orgs.tenancy.on_commit` notes the schema the alert
 was written in and queues from there once the transaction commits, whichever

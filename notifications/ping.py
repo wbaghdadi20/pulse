@@ -160,6 +160,7 @@ def _sent(org: Organization, destination: Destination, ping_id: uuid.UUID) -> Ou
                 event="ping",
                 occurred_at=now,
                 attempt=1,
+                now=now,
                 thread_of=None,
                 organization=org,
             ),

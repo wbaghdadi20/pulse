@@ -183,6 +183,9 @@ services:
   catcher:
     build: ./catcher
     profiles: ["demo"]
+    environment:
+      # Seconds a signed request may be old, or ahead, before it is refused as a replay.
+      CATCHER_REPLAY_WINDOW_S: ${CATCHER_REPLAY_WINDOW_S:-300}
     # Inboxes and the delivery ids each has seen, across restarts.
     volumes:
       - catcher-data:/data
