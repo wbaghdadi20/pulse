@@ -9,7 +9,6 @@ attempt, from the incident as it is then.
 import logging
 from datetime import datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from django.db import IntegrityError, transaction
 
@@ -17,6 +16,7 @@ from apikeys.models import ApiKey
 from core import logs
 from core.db import violated_constraint
 from core.mail import one_line
+from core.shown_urls import shown_url
 from notifications import services as notifications
 from notifications.deliveries import skip_pending
 from notifications.messages import Message, from_payload
@@ -263,15 +263,6 @@ def _facts(slug: str, incident: Incident) -> list[str]:
                 f"Downtime: {_minutes(incident.resolved_at - incident.opened_at)} min"
             )
     return facts
-
-
-def shown_url(url: str) -> str:
-    """A monitor's URL with every query value hidden: a token often sits there."""
-    parts = urlsplit(url)
-    query = urlencode([(key, "***") for key, _ in parse_qsl(parts.query)], safe="*")
-    host = parts.hostname or ""
-    netloc = host if parts.port is None else f"{host}:{parts.port}"
-    return one_line(urlunsplit(parts._replace(netloc=netloc, query=query, fragment="")))
 
 
 def _hhmm(when: datetime) -> str:

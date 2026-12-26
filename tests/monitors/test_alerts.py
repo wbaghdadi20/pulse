@@ -283,12 +283,12 @@ def test_an_opening_first_sent_after_its_incident_ended_says_how_it_ended(
     assert Delivery.objects.filter(destination=slack).count() == 2
 
 
-def test_mail_hides_the_query_values_of_the_monitors_url(
+def test_mail_shows_only_the_origin_of_the_monitors_url(
     acme, receiver, send, clock, mail_on
 ):
     email_destination()
     monitor = create_monitor(
-        url="https://user:pw@shop.acme.test:8443/health?token=s3cret&x=1"
+        url="https://user:pw@shop.acme.test:8443/hook/p4thtoken?token=s3cret&x=1#fr4g"
     )
     incident = Incident.objects.create(
         monitor=monitor, cause="timeout", opened_at=START
@@ -298,8 +298,10 @@ def test_mail_hides_the_query_values_of_the_monitors_url(
     send(Delivery.objects.get())
 
     (message,) = django_mail.outbox
-    assert "URL: https://shop.acme.test:8443/health?token=***&x=***" in message.body
-    assert "s3cret" not in message.body and "pw@" not in message.body
+    assert "URL: https://shop.acme.test:8443/…\n" in message.body
+    sent = message.message().as_string() + message.body
+    for secret in ("p4thtoken", "s3cret", "pw@", "fr4g", "token="):
+        assert secret not in sent
 
 
 def test_the_closed_alert_names_who_deleted_the_monitor(
