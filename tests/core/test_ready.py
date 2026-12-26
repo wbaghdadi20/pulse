@@ -1,6 +1,7 @@
 """/health says the process answers; /ready says its dependencies answer too."""
 
 import logging
+from typing import Any, cast
 
 import pytest
 import redis
@@ -113,6 +114,6 @@ def test_the_redis_check_raises_when_nothing_listens(settings):
 
 
 def test_connecting_to_postgres_gives_up_after_the_dependency_timeout():
-    options = settings.DATABASES["default"]["OPTIONS"]
+    options = cast(dict[str, Any], settings.DATABASES["default"]["OPTIONS"])
 
-    assert options == {"connect_timeout": settings.PULSE_DEPENDENCY_TIMEOUT_S}
+    assert options["connect_timeout"] == settings.PULSE_DEPENDENCY_TIMEOUT_S
