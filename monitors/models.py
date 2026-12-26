@@ -591,7 +591,7 @@ class Incident(models.Model):
     ClosedReason = IncidentClosedReason
 
     monitor = models.ForeignKey(
-        Monitor, on_delete=models.CASCADE, related_name="incidents"
+        Monitor, on_delete=models.CASCADE, related_name="incidents", db_index=False
     )
     kind = models.CharField(
         max_length=32, choices=Kind.choices, default=Kind.AVAILABILITY
@@ -623,6 +623,12 @@ class Incident(models.Model):
 
     class Meta:
         db_table = "incidents"
+        indexes = [
+            models.Index(
+                fields=["monitor", "kind", "resolved_at"],
+                name="incidents_last_ended_idx",
+            ),
+        ]
         constraints = [
             # At most one open incident per (monitor, kind), enforced by Postgres:
             # a partial unique index over rows where resolved_at IS NULL. Two kinds
