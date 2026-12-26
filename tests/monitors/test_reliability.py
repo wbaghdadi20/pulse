@@ -12,6 +12,9 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from hypothesis import given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
 
 from core.db import database_clock
 from core.errors import InvalidInputError
@@ -974,6 +977,115 @@ def test_an_incident_is_opened_on_the_database_clock_whatever_the_workers(
     assert opened.opened_at >= moved_at.since
     answer = services.get_reliability(days=7, team=web.pk, now=database_clock())
     assert answer["organization"]["incidents"]["availability"]["count"] == 1
+
+
+ALTERNATING = """
+INSERT INTO monitor_team_periods (monitor_id, team_id, since, until)
+SELECT %(monitor)s, CASE WHEN i %% 2 = 0 THEN %(one)s ELSE %(other)s END,
+       %(first)s::timestamptz + i * interval '1 second',
+       CASE WHEN i < %(moves)s - 1
+            THEN %(first)s::timestamptz + (i + 1) * interval '1 second' END
+FROM generate_series(0, %(moves)s - 1) AS i
+"""
+
+
+@pytest.mark.parametrize("moves", [10, 20_000])
+def test_the_report_reads_as_little_however_often_a_monitor_changed_teams(moves):
+    """Over a stored day and a computed one, with incidents opened in the middle of the
+    moves: neither the report's time nor its memory follows them."""
+    erp, web = create_team("ERP"), create_team("Web")
+    monitor = alive_from(create_monitor(name="erp-api", team=erp), OCTOBER)
+    MonitorTeamPeriod.objects.all().delete()
+    first = datetime(2026, 12, 8, 1, tzinfo=UTC)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            ALTERNATING,
+            {
+                "monitor": monitor.pk,
+                "one": erp.pk,
+                "other": web.pk,
+                "first": first,
+                "moves": moves,
+            },
+        )
+        cursor.execute("ANALYZE monitor_team_periods")
+    day_row(monitor, date(2026, 12, 8), erp, checks=144)
+    day_row(monitor, date(2026, 12, 8), web, checks=144)
+    all_rolled_until(date(2026, 12, 8))
+    for minutes in range(10):
+        opened = first + timedelta(minutes=minutes)
+        incident(monitor, "latency", opened, opened + timedelta(days=1))
+
+    with CaptureQueriesContext(connection) as queries:
+        answer = services.get_reliability(days=7, now=NOW)
+
+    assert answer["monitors"][0]["team"] == web.pk
+    touched = 0
+    for query in queries:
+        if "monitor_team_periods" in query["sql"]:
+            with connection.cursor() as cursor:
+                cursor.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) {query['sql']}")
+                (([plan],),) = cursor.fetchall()
+            touched += team_periods_read(plan["Plan"])
+    assert 0 < touched < 1_000
+
+
+def team_periods_read(node: dict[str, Any]) -> int:
+    here = 0
+    if node.get("Relation Name") == "monitor_team_periods":
+        rows = node["Actual Rows"] + node.get("Rows Removed by Filter", 0)
+        here = int(rows * node["Actual Loops"])
+    return here + sum(map(team_periods_read, node.get("Plans", [])))
+
+
+some_team = st.sampled_from([None, 1, 2, 3])
+
+
+@hypothesis_settings(max_examples=60, deadline=None)
+@given(
+    history=st.lists(st.tuples(some_team, st.integers(1, 5)), min_size=1, max_size=8),
+    had=st.sets(some_team, min_size=1),
+    deleted=st.none() | st.integers(1, 45),
+    opened=st.integers(0, 45),
+)
+def test_the_last_team_and_an_incidents_team_whatever_the_moves(
+    history, had, deleted, opened
+):
+    """The same as looking through every period, newest first."""
+    MonitorTeamPeriod.objects.all().delete()
+    Incident.objects.all().delete()
+    Monitor.objects.all().delete()
+    monitor = create_monitor()
+    MonitorTeamPeriod.objects.all().delete()
+    start, end = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC)
+    periods, hour = [], 2
+    for team, hours in history:
+        periods.append((team, start + timedelta(hours=hour)))
+        hour += hours
+    for n, (team, since) in enumerate(periods):
+        until = periods[n + 1][1] if n + 1 < len(periods) else None
+        MonitorTeamPeriod.objects.create(
+            monitor_id=monitor.pk, team_id=team, since=since, until=until
+        )
+    gone = None if deleted is None else start + timedelta(hours=deleted)
+    opened_at = start + timedelta(hours=opened)
+    incident(monitor, "latency", opened_at, None)
+
+    last = reliability._last_teams(
+        {monitor.pk: had}, {monitor.pk: {"deleted_at": gone}}, end
+    )
+
+    before = min(end, gone or end)
+    found = [team for team, since in reversed(periods) if since < before]
+    in_rows = [team for team in found if team in had]
+    fallback = min(had, key=lambda team: (team is None, team))
+    assert last == {monitor.pk: in_rows[0] if in_rows else fallback}
+    month = reliability.Period(
+        start, NOW, start.date(), NOW.date(), days=None, month=None
+    )
+    (span,) = reliability._incidents(month, None)
+    then = [team for team, since in periods if since <= opened_at]
+    assert span.team_id == (then[-1] if then else periods[0][0])
 
 
 # --- days not stored yet ----------------------------------------------------------------

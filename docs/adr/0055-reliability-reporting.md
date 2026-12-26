@@ -342,7 +342,9 @@ monitor-seconds, the longest, how many recovered or were closed by a deletion in
 it, and the mean whole length of the recovered ones (one closed by a deletion
 never counts: monitoring stopped, the outage did not end). Each goes to the team
 its monitor was in when it opened, to the second, from part 1's periods. One
-query reads them all. A team the monitor has left keeps the incidents opened in
+query reads them all. Each looks up one period by the index `(monitor_id, since)`,
+and so does the team shown for a monitor: neither the report's time nor its memory
+follows how often a monitor changed teams (since 2026-12-26). A team the monitor has left keeps the incidents opened in
 it, and is listed for them even with no monitor-hour in the period (`monitors`
 0, availability null).
 
