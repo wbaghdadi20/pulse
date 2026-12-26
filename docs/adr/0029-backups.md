@@ -1,6 +1,6 @@
 # 29. Backups: a daily pg_dump of the whole database, kept a week, restored by make targets
 
-- Status: accepted, amended 2026-12-01 (after review), 2026-12-02 (sessions), 2026-12-02 (teams: the locks of a dump), 2026-12-03 (invites) and 2026-12-17 (the locks of a dump, measured again)
+- Status: accepted, amended 2026-12-01 (after review), 2026-12-02 (sessions), 2026-12-02 (teams: the locks of a dump), 2026-12-03 (invites), 2026-12-17 and 2026-12-26 (the locks of a dump, measured again)
 - Date: 2026-11-27 (Backups and a tried restore)
 
 ## Context
@@ -556,3 +556,26 @@ default.
 of the lock table is about 750 organizations today; raise the setting, or dump in
 parts, before then, and measure again whenever a migration adds a table or a
 sequence to the tenant schema.
+
+## Amended 2026-12-26: the locks of a dump, 42 for each organization
+
+The tenant schema gained four tables and four sequences since 2026-12-17. Measured on 2026-12-26 the same way
+(Postgres 16.16, `compose.yaml`'s settings): 280 locks with one organization, 700 with eleven. Each organization
+accounts for 42 (22 tables, `django_migrations` included, and 20 sequences), and 238 are for `public`, the template
+and the catalog. So a dump needs 42 x organizations + 238: about 1,210 organizations with
+`max_locks_per_transaction=512`, and about 150 with the default. These counts are a floor: Postgres also sizes the
+table by its own processes and lets it grow into spare shared memory, which is no room to plan on.
+
+Past the limit `pg_dump` fails with `out of shared memory`: no new backup is made and `backup` turns unhealthy.
+Another session that needs a new slot at that moment can be refused too. This is not `/dev/shm`,
+so `shm_size` ([ADR 0053](0053-deployment-artefact.md), amended 2026-12-26) does not help.
+
+| `max_locks_per_transaction` | Slots | Organizations | Shared memory (`postgres -C shared_memory_size`) |
+| --- | --- | --- | --- |
+| 64, the default | 6,400 | 150 | 143 MB |
+| **512** (kept) | 51,200 | 1,210 | 163 MB |
+| 1,024 | 102,400 | 2,430 | 187 MB |
+
+**When to revisit:** a dump takes half of the slots, at about 600 organizations. That now comes before beat's tick
+reaches its budget (about 750, ADR 0026). Raise the setting to 1,024 then. `tests/orgs/test_dump_locks.py` fails when the
+tenant schema gains or loses a table or a sequence, until README and ARCHITECTURE.md give the new count.
