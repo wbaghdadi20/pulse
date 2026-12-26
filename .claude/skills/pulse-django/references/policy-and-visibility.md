@@ -12,8 +12,10 @@ short, and it is the only place a role is compared.
   in `ActionsByMethod.narrowed`, so the view checks the role alone (`RoleAllows`, `policy.require_role`), and the
   service requires the narrower action in full (`members.role_again`, then `policy.require`): a refusal on role never
   asks for a second factor first.
-- **Sensitive actions**: `sensitive(Allows(Action.X))` adds `RecentPassword` (403 `reauth_required`). A need known
-  only from the body or after a lookup goes to the service (`recent_password=` on `orgs.invites.create_invite` and `resend_invite`,
+- **Sensitive actions**: `RECENT_PASSWORD` in `orgs/policy.py` says which actions need a recent password, and for which
+  `Use`. A view names the use, `ActionsByMethod.uses = {"POST": Use.CREATE}`, and `RecentPassword` (403
+  `reauth_required`) is added after the role. A need known only from the body or after a lookup goes to the service,
+  through `policy.require_recent_password(action, use, recent=recent_password)` (`recent_password=` on `orgs.invites.create_invite` and `resend_invite`,
   `notifications.services.change_destination`, and `orgs.services.restore_organization`, whose public route answers the role's refusal as a 404).
 - **Team actions**: in the service, after the object is loaded and the body validated:
   `policy.require(actor, Action.X, team_id)`. A team action asked without its team is decided by the organization
@@ -49,9 +51,11 @@ short, and it is the only place a role is compared.
 2. The same in the second, hand-written copy of the table in `tests/orgs/test_policy.py`.
 3. Whether a key may do it: in `KEY_NEVER` (people, keys, ownership, anything that needs a recent password) or in the test's
    written-out "keys may" set (`tests/orgs/test_policy.py`); a new action in neither fails that test.
-4. A `Use` in `tests/orgs/test_route_actions.py` (`USES` or `ORGANIZATION_USES`) for each route that needs it; its
+4. Whether it needs a recent password: in `RECENT_PASSWORD` with its uses (which also puts it in `KEY_NEVER`), and in
+   `RECENT_PASSWORD` or `NO_RECENT_PASSWORD` of `tests/orgs/test_policy.py`; an action in neither fails that test.
+5. A `Use` in `tests/orgs/test_route_actions.py` (`USES` or `ORGANIZATION_USES`) for each route that needs it; its
    key callers get `key_not_allowed` when the action is in `KEY_NEVER`.
-5. The 403 in each operation's `extend_schema` (`openapi.role_refused(...)`); for an action in `KEY_NEVER`, `openapi.key_refused(...)` (or `orgs/openapi.py`'s
+6. The 403 in each operation's `extend_schema` (`openapi.role_refused(...)`); for an action in `KEY_NEVER`, `openapi.key_refused(...)` (or `orgs/openapi.py`'s
    `ROLE_NOT_ALLOWED`, `ROLE_OR_REAUTH` with `sensitive`, built with it) and the sentence `openapi.KEY_REFUSED_TEXT` in the description
    (`tests/core/test_openapi.py` holds both).
 
