@@ -95,7 +95,9 @@ SSH and Google's client read keys from files: `PULSE_BACKUP_OFFSITE_SSH_KEY`,
 files only while restic runs (mode 0600, outside the `backups` volume) so that
 `.env.backup` stays the one file in the secret store. ssh runs with
 `StrictHostKeyChecking=yes`: a server whose host key is not the one given is
-refused, never trusted on first use. The image gains Debian's `openssh-client`
+refused, never trusted on first use. ssh writes its errors to a file beside the
+keys, for the same time only (`-E`): restic can exit before it has passed them on,
+and the reason of a refusal was then missing. The image gains Debian's `openssh-client`
 for it, scanned by Grype with the rest.
 
 The live tests cover a local repository, an append-only rest-server and an SSH
