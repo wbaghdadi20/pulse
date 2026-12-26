@@ -244,7 +244,8 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "About the longest an outage, or a run of slow answers, goes "
             "unnoticed: an incident of either kind opens after "
             "`PULSE_FAIL_THRESHOLD` failed or slow checks in a row (3 unless the "
-            "operator changed it), one every `interval_s`."
+            "operator changed it), one every `interval_s`. An intermittent fault, "
+            "about 3 failed checks in 10 over the last 30, takes longer."
         ),
     )
     time_to_resolve_s = serializers.IntegerField(
@@ -253,7 +254,9 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "About how long an incident of either kind stays open once the URL is "
             "back, or fast again: it resolves after `PULSE_OK_THRESHOLD` passing, "
             "or fast, checks in a row (2 unless the operator changed it), one "
-            "every `interval_s`."
+            "every `interval_s`. One that opened on an intermittent fault, or soon "
+            "after the previous one ended, takes more: its `recovery_passes`, up to "
+            "10 unless the operator raised that number."
         ),
     )
 
@@ -506,6 +509,26 @@ CLOSED_REASON_HELP = (
     "stopped, the outage did not end). Values may be added."
 )
 ENDED_HELP = "When it ended, whichever way (`closed_reason`); null while it is open."
+# Written once, when the incident opens (docs/adr/0004).
+EVIDENCE_HELP = {
+    "pattern": "How it opened: `outage`, checks failing in a row; `repeat`, the same "
+    "soon after the previous incident of this kind ended; `intermittent`, failures "
+    "scattered among passes. null: opened by hand, or by a release that did not "
+    "record it. Only an incident Pulse opens has one, and no route lists those yet. "
+    "Values may be added.",
+    "recovery_passes": "How many checks in a row must pass, or be fast for "
+    "`latency`, to end it. Set when it opens and never changed. null: opened by a "
+    "release that did not record it.",
+    "first_failed_at": "When the first check counted to open it was made. null as "
+    "`pattern`.",
+    "error_type": "Why the check that opened it failed, as in the monitor's "
+    "`latest_check`. null for `latency`, and as `pattern`.",
+    "status_code": "The code that check got. null when no answer came, and as "
+    "`pattern`.",
+    "fail_threshold": "How many failed, or slow, checks it took to open it: in a "
+    "row, or for `intermittent` among the latest. null as `pattern`.",
+    "interval_s": "The monitor's `interval_s` when it opened. null as `pattern`.",
+}
 
 
 class IncidentSerializer(serializers.ModelSerializer[Incident]):
@@ -529,21 +552,23 @@ class IncidentSerializer(serializers.ModelSerializer[Incident]):
             "resolved_at",
             "closed_reason",
             "cause",
+            *EVIDENCE_HELP,
         ]
-        read_only_fields = ["id", "monitor", "opened_at", "resolved_at"]
+        read_only_fields = ["id", "monitor", "opened_at", "resolved_at", *EVIDENCE_HELP]
         # The "one open incident per kind" rule is enforced by the database, not by DRF.
         validators: list[Any] = []
         extra_kwargs = {
             "kind": {
-                "help_text": "`availability`: failed checks in a row; `latency`: "
-                "correct answers slower than the monitor's threshold in a row. Each "
-                "kind opens and resolves on its own."
+                "help_text": "`availability`: failed checks; `latency`: correct "
+                "answers slower than the monitor's threshold. Each kind opens and "
+                "resolves on its own."
             },
             "cause": {
                 "help_text": "Why, in a few words: written by Pulse for one it "
                 "opened, given or empty for one opened by hand."
             },
             "resolved_at": {"help_text": ENDED_HELP},
+            **{name: {"help_text": help} for name, help in EVIDENCE_HELP.items()},
         }
 
 

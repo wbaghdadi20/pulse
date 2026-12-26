@@ -8,7 +8,7 @@ import pytest
 from django.utils import timezone
 
 from accounts.models import User
-from monitors import incident_rules, services, status_page, tasks
+from monitors import alerting, incident_rules, services, status_page, tasks
 from monitors.incidents import Action
 from monitors.models import Alert, Check, CheckOutcome, Incident, Monitor
 from monitors.thresholds import Threshold, ThresholdSource, degraded_latency
@@ -24,6 +24,7 @@ from tests.conftest import (
     default_owner,
     membership_of,
 )
+from tests.monitors.simulation import SLOW_MS, Simulation
 
 pytestmark = pytest.mark.django_db
 
@@ -286,16 +287,18 @@ def test_three_answers_slower_than_its_team_default_are_up_under_its_own_2000_ms
     assert latency_incidents(report) == []
 
 
-def test_slow_checks_judged_under_an_earlier_threshold_count_in_the_run(
+def test_answers_under_a_raised_threshold_do_not_count_in_the_run(
     erp_login, fake_check
 ):
-    """The cause names the threshold in force at the check that opens it."""
+    """The cause names the threshold in force, so every answer it counts is over it."""
     check(erp_login, fake_check, 2, status_code=200, latency_ms=900)
     services.update_monitor(owner(), erp_login, {"degraded_latency_ms": 1000})
 
-    check(erp_login, fake_check, 1, **SLOW)
+    check(erp_login, fake_check, 2, **SLOW)
+    assert outcomes(erp_login) == ["degraded"] * 4
+    assert latency_incidents(erp_login) == []
 
-    assert outcomes(erp_login) == ["degraded"] * 3
+    check(erp_login, fake_check, 1, **SLOW)
     (incident,) = latency_incidents(erp_login)
     assert incident.cause == "3 checks in a row slower than 1000 ms (monitor)"
 
@@ -385,7 +388,7 @@ def test_a_check_with_a_threshold_takes_as_many_queries_as_before(
     loaded = Monitor.objects.select_related("team").get(pk=erp_login.pk)
 
     # the database clock before the probe, the window read again with the open
-    # incidents of both kinds, the check, last_checked_at, the last max(N, M) checks
+    # incidents of both kinds, the check, last_checked_at, the window's checks
     with django_assert_num_queries(5):
         services.check_monitor(loaded)
 
@@ -400,6 +403,232 @@ def test_the_scheduled_check_loads_the_monitor_with_its_team(
         tasks._check(erp_login.pk)
 
     assert outcomes(erp_login) == ["degraded"]
+
+
+# --- the same rule as availability, each kind on its own -----------------------------
+
+OUTAGE, REPEAT, INTERMITTENT = "outage", "repeat", "intermittent"
+LATENCY = Incident.Kind.LATENCY
+
+
+@pytest.fixture
+def simulation(erp_login, simulate) -> Simulation:
+    """erp-login, checked every minute until now."""
+    erp_login.interval_s = 60
+    erp_login.save(update_fields=["interval_s"])
+    simulated: Simulation = simulate(
+        erp_login, start=timezone.now() - timedelta(minutes=60)
+    )
+    return simulated
+
+
+def test_slow_answers_scattered_among_fast_ones_open_an_intermittent_incident(
+    simulation,
+):
+    simulation.checks("SP" * 8)
+    assert simulation.incidents(LATENCY) == []
+
+    simulation.checks("S")
+    (incident,) = simulation.incidents(LATENCY)
+    assert incident.cause == (
+        "9 of the last 17 answers slower than 800 ms (team default)"
+    )
+    assert (incident.pattern, incident.recovery_passes) == (INTERMITTENT, 10)
+    assert (incident.error_type, incident.status_code) == (None, 200)
+
+    simulation.checks("P" * 9)
+    assert simulation.is_open(LATENCY)
+    simulation.checks("P")
+    assert not simulation.is_open(LATENCY)
+
+
+def test_slow_again_soon_after_is_a_repeat(simulation):
+    simulation.checks("SSSPP" + "SSSPP" + "SSS")
+
+    assert simulation.patterns(LATENCY) == [OUTAGE, REPEAT]
+    assert simulation.is_open(LATENCY)
+
+
+def test_an_outage_between_slow_answers_does_not_join_them(simulation):
+    simulation.checks("SS" + "F" * 5 + "S")
+
+    assert simulation.incidents(LATENCY) == []
+
+
+@pytest.mark.parametrize("failed", ["F", "FF", "FFFFF"])
+def test_failed_checks_are_no_gap_in_checking_to_the_slow_share(simulation, failed):
+    simulation.checks("SP" * 8 + failed + "S")
+
+    (incident,) = simulation.incidents(LATENCY)
+    assert incident.cause == (
+        "9 of the last 17 answers slower than 800 ms (team default)"
+    )
+
+
+def test_lost_checks_longer_than_the_freshness_limit_restart_the_slow_share(simulation):
+    simulation.checks("SP" * 8 + "..." + "S")
+
+    assert simulation.incidents(LATENCY) == []
+
+
+def test_failed_checks_do_not_use_up_the_passes_a_latency_incident_needs(simulation):
+    simulation.checks("SP" * 8 + "S" + "P" * 9 + "F" * 40)
+    assert simulation.is_open(LATENCY)
+
+    simulation.checks("P")
+    assert not simulation.is_open(LATENCY)
+
+
+def test_a_failed_check_in_a_window_still_separates_the_slow_ones_around_it(simulation):
+    simulation.checks("SP" * 6 + "S")
+    simulation.change(
+        maintenance_started_at=simulation.now,
+        maintenance_until=simulation.now + timedelta(seconds=61),
+    )
+
+    simulation.checks("F" + "SPSPS")
+
+    assert simulation.incidents(LATENCY) == [], "three slow answers since the window"
+
+
+def slower_than(simulation: Simulation, ms: int) -> int:
+    return Check.objects.filter(
+        monitor_id=simulation.pk, outcome="degraded", latency_ms__gt=ms
+    ).count()
+
+
+@pytest.mark.parametrize("whose", ["the monitor's own", "its team's default"])
+def test_answers_under_a_raised_threshold_do_not_count_in_the_share(
+    simulation, erp, whose
+):
+    simulation.checks("SP" * 8)
+    if whose == "the monitor's own":
+        simulation.change(degraded_latency_ms=2000)
+        named = "2000 ms (monitor)"
+    else:
+        Team.objects.filter(pk=erp.pk).update(degraded_latency_ms=2000)
+        named = "2000 ms (team default)"
+
+    simulation.checks("VP" * 8)
+    assert simulation.incidents(LATENCY) == [], "eight answers are over 2,000 ms"
+
+    simulation.checks("V")
+    (incident,) = simulation.incidents(LATENCY)
+    assert slower_than(simulation, 2000) == 9
+    assert incident.cause == f"9 of the last 30 answers slower than {named}"
+    assert incident.first_failed_at == simulation.now - timedelta(minutes=16)
+
+
+def test_slow_answers_still_over_a_raised_threshold_count(simulation):
+    simulation.checks("SP" * 8).change(degraded_latency_ms=SLOW_MS - 1)
+
+    simulation.checks("S")
+
+    (incident,) = simulation.incidents(LATENCY)
+    assert incident.cause == "9 of the last 17 answers slower than 899 ms (monitor)"
+
+
+def test_an_answer_as_fast_as_a_raised_threshold_does_not_count(simulation):
+    simulation.checks("SP" * 8).change(degraded_latency_ms=SLOW_MS)
+
+    simulation.checks("V")
+
+    assert simulation.incidents(LATENCY) == []
+
+
+def test_a_lowered_threshold_makes_no_earlier_answer_slow(simulation):
+    simulation.change(degraded_latency_ms=2000).checks("S" * 16)
+    simulation.change(degraded_latency_ms=800)
+
+    simulation.checks("SS")
+    assert simulation.incidents(LATENCY) == [], "two were judged slow"
+    simulation.checks("S")
+    assert simulation.patterns(LATENCY) == [OUTAGE]
+
+
+def test_a_raised_threshold_does_not_turn_slow_answers_into_passes(simulation):
+    """An open incident ends on outcomes as stored: two new fast answers."""
+    simulation.checks("SSS").change(degraded_latency_ms=2000)
+
+    simulation.checks("S")
+    assert simulation.is_open(LATENCY), "one answer under the new threshold"
+    simulation.checks("S")
+    assert not simulation.is_open(LATENCY)
+
+
+def test_an_ended_incident_of_one_kind_makes_no_repeat_of_the_other(simulation):
+    simulation.checks("SSSPP" + "FFFPP" + "P" * 30 + "FFFPP" + "SSS")
+
+    assert simulation.patterns(LATENCY) == [OUTAGE, OUTAGE]
+    assert simulation.patterns() == [OUTAGE, OUTAGE]
+
+
+def test_what_an_open_incident_still_needs_does_not_widen_the_other_kinds_window(
+    simulation,
+):
+    """Ten passes are read for the slow spell; a daily outage looks back seven."""
+    simulation.checks("SP" * 8 + "S" + "FFF" + "SS")
+    simulation.change(interval_s=86_400)
+
+    simulation.checks("SSSS" + "FFF")
+
+    assert simulation.is_open(LATENCY)
+    assert simulation.patterns() == [OUTAGE, OUTAGE]
+
+
+def test_slow_answers_are_passes_to_an_outage_and_failures_are_nothing_to_slowness(
+    simulation,
+):
+    """An intermittent outage and a slow spell at once: each ends on its own passes,
+    with its own cause, evidence and alerts."""
+    simulation.checks("FS" * 8 + "F")
+    (outage,) = simulation.incidents()
+    assert simulation.incidents(LATENCY) == [], "eight slow answers of eight"
+    simulation.checks("S")
+    (slow,) = simulation.incidents(LATENCY)
+
+    assert outage.pattern == slow.pattern == INTERMITTENT
+    assert outage.cause == "9 of the last 17 checks failed"
+    assert (outage.error_type, outage.status_code) == ("wrong_status", 503)
+    assert slow.cause == "9 of the last 9 answers slower than 800 ms (team default)"
+    assert (slow.error_type, slow.status_code) == (None, 200)
+
+    simulation.checks("S" * 9)
+    assert not simulation.is_open(), "ten slow answers are ten correct ones"
+    assert simulation.is_open(LATENCY)
+
+    simulation.checks("PPPPP" + "F" + "PPPPP")
+    assert not simulation.is_open(LATENCY), "the failure between is left out"
+    assert len(simulation.incidents()) == 1
+
+    for incident in (outage, slow):
+        alerts = Alert.objects.filter(incident=incident).order_by("pk")
+        assert [alert.kind for alert in alerts] == ["opened", "resolved"]
+        for alert in alerts:
+            assert alert.notification is not None
+            body = alert.notification.payload["body"]
+            assert (body["incident_kind"], body["cause"]) == (
+                incident.kind,
+                incident.cause,
+            )
+
+
+@pytest.mark.parametrize("slots", ["SSS", "SP" * 8 + "S", "SSSPP" + "SSS"])
+def test_a_slow_monitor_is_degraded_and_never_down(api, simulation, slots):
+    """However its incident opened: on the status page, in the API, in its uptime and
+    in its alert."""
+    simulation.checks(slots)
+    monitor = simulation.monitor
+
+    assert simulation.incidents() == []
+    assert page_state(monitor) == "degraded"
+    assert api.get(f"/monitors/{monitor.pk}/").json()["state"] == "degraded"
+    assert api.get(f"/monitors/{monitor.pk}/uptime/").json()["uptime_percent"] == 100
+    alert = Alert.objects.filter(kind=Alert.Kind.OPENED).latest("pk")
+    assert alert.notification is not None
+    message = alerting.render(alert.notification, timezone.now())
+    assert "erp-login is slow: " in message.line
+    assert "down" not in message.line + message.subject + message.text
 
 
 # --- maintenance --------------------------------------------------------------------

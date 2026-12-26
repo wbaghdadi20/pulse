@@ -461,8 +461,8 @@ monitors_partial_update = extend_schema(
         "Slow answers: `degraded_latency_ms` sets its own slow-response threshold, "
         "below `timeout_s` × 1000; `null` goes back to its team's default. From the "
         "next check on, a correct answer slower than it is `degraded`: `degraded` "
-        "checks in a row open a `latency` incident as failed ones open an "
-        "availability incident, and fast ones resolve it the same way. Checks "
+        "checks open a `latency` incident as failed ones open an availability "
+        "incident, and fast ones in a row resolve it the same way. Checks "
         "already made are not judged again.\n\n"
         "Availability target: `availability_target`, a percent from 90 to 99.999, "
         "is what the reliability report judges this monitor by; `null` removes it. "
@@ -476,8 +476,8 @@ monitors_partial_update = extend_schema(
         "window still resolves when checks pass, and its checks still count in "
         "uptime: an outage that began before the window is still an outage. One "
         "opened by hand during the window stays open until it ends. After the "
-        "window, an incident opens once checks made after it fail, as many in a "
-        "row as always. After the deploy, send `null` to end it sooner.\n\n"
+        "window, an incident opens once checks made after it fail, as many as "
+        "always. After the deploy, send `null` to end it sooner.\n\n"
         "A member of the monitor's team may set an end at most 24 hours after the "
         "window's start, `maintenance_started_at`, which moving the end keeps: "
         "renewing a window does not go past it. A later end needs the lead of the "
@@ -1034,6 +1034,13 @@ monitors_incidents_create = extend_schema(
                 "resolved_at": None,
                 "closed_reason": None,
                 "cause": "database upgrade",
+                "pattern": None,
+                "recovery_passes": 2,
+                "first_failed_at": None,
+                "error_type": None,
+                "status_code": None,
+                "fail_threshold": None,
+                "interval_s": None,
             },
         ),
     ],

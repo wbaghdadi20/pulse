@@ -16,7 +16,7 @@ from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
 from monitors import latency, retention, status_page, tasks, uptime
-from monitors.models import Check, CheckHour, Monitor
+from monitors.models import Check, CheckHour, Incident, Monitor
 from monitors.serializers import UPTIME_WINDOWS_DAYS
 from tests.conftest import create_monitor, mark_deleted
 
@@ -375,7 +375,65 @@ def test_deleting_old_checks_reads_none_of_them(monitor):
 
     rolled_up_until, delete = [query["sql"] for query in queries]
     assert rolled_up_until.startswith('SELECT "check_hours"."hour"'), rolled_up_until
-    assert delete.startswith('DELETE FROM "checks"'), delete
+    assert "DELETE FROM checks" in delete, delete
+
+
+OLD = NOW - timedelta(days=8)
+
+
+def left(monitor: Monitor) -> list[datetime]:
+    return list(
+        Check.objects.filter(monitor=monitor)
+        .order_by("checked_at")
+        .values_list("checked_at", flat=True)
+    )
+
+
+def test_the_newest_checks_an_open_incident_needs_are_kept_until_it_ends(monitor):
+    """Three passes end it. An invalid check is no pass: it does not take the place
+    of one."""
+    for minute in range(6):
+        add_check(monitor, OLD + timedelta(minutes=minute))
+    add_check(monitor, OLD + timedelta(minutes=6), outcome="invalid")
+    incident = Incident.objects.create(monitor=monitor, recovery_passes=3)
+    retention.roll_up(NOW)
+
+    assert retention.prune(NOW) == 4
+    assert left(monitor) == [OLD + timedelta(minutes=m) for m in (3, 4, 5)]
+
+    Incident.objects.filter(pk=incident.pk).update(resolved_at=NOW)
+    assert retention.prune(NOW) == 3
+    assert left(monitor) == []
+
+
+def test_an_open_incident_of_the_previous_release_keeps_the_newest_m_checks(
+    monitor, settings
+):
+    settings.PULSE_OK_THRESHOLD = 2
+    for minute in range(5):
+        add_check(monitor, OLD + timedelta(minutes=minute))
+    Incident.objects.create(monitor=monitor)
+    retention.roll_up(NOW)
+
+    assert retention.prune(NOW) == 3
+
+
+def test_an_open_incident_keeps_no_other_monitors_checks(monitor, globex):
+    other = create_monitor(name="other")
+    for minute in range(5):
+        add_check(monitor, OLD + timedelta(minutes=minute))
+        add_check(other, OLD + timedelta(minutes=minute))
+    Incident.objects.create(monitor=monitor, recovery_passes=2)
+    retention.roll_up(NOW)
+    with globex:
+        theirs = create_monitor(contact=None, name="theirs")
+        add_check(theirs, OLD)
+        retention.roll_up(NOW)
+        assert retention.prune(NOW) == 1
+
+    assert retention.prune(NOW) == 8
+    assert len(left(monitor)) == 2
+    assert left(other) == []
 
 
 def test_ten_days_of_codes_and_causes_outlive_the_raw_checks(monitor):

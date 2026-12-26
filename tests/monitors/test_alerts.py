@@ -255,7 +255,7 @@ def test_slack_and_mail_say_it_is_down_then_up_again(
     assert down.subject == f"[Pulse] acme: {name} is down"
     assert up.subject == f"[Pulse] acme: {name} is up again"
     assert up.body.splitlines()[0] == lines[1]
-    assert "Downtime: 14 min" in up.body
+    assert "Lasted: 14 min" in up.body
     assert Delivery.objects.filter(destination__in=[slack, mailbox]).count() == 4
 
 

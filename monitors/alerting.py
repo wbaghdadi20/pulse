@@ -260,7 +260,7 @@ def _facts(slug: str, incident: Incident) -> list[str]:
         facts.append(f"Ended: {_when(incident.resolved_at)}")
         if incident.ending == IncidentClosedReason.RECOVERED:
             facts.append(
-                f"Downtime: {_minutes(incident.resolved_at - incident.opened_at)} min"
+                f"Lasted: {_minutes(incident.resolved_at - incident.opened_at)} min"
             )
     return facts
 
