@@ -187,11 +187,12 @@ Known limits:
   API wait until one of them ends (measured: `/health` waited as long as the check). With three it answered in 0.02 s.
 - The places are shared with slow lookups of a new monitor's or destination's host
   ([ADR 0015](0015-ssrf-guard.md), amended the same day), which keep one for 1.5 s at most: a "check now" at that moment
-  gets the 429. Destination tests, alerts and mail are sent by `deliveries`, never by the API.
+  gets the 429. And with reliability reports that take over half a second, for 20 s at most
+  ([ADR 0065](0065-reports-by-time.md), part 6). Destination tests, alerts and mail are sent by `deliveries`, never by the API.
 
 When to revisit:
 
-- `check_now_refused` with `place` `process` on most days: other organizations, or slow lookups, are in the way. Raise `WEB_CONCURRENCY`,
+- `check_now_refused` with `place` `process` on most days: other organizations, slow lookups or long reports are in the way. Raise `WEB_CONCURRENCY`,
   with 200 MiB of `PULSE_API_MEMORY` for each process. Lines with `organization` are one organization's own, and more
   processes do not change them.
 - `/health` takes seconds while a "check now" runs: three processes, with the memory above.

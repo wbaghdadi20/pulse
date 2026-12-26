@@ -61,12 +61,14 @@ def fixed_window(
     return Decision(allowed=count <= limit, retry_after=window_s - elapsed)
 
 
-def peek(key: str, limit: int, now: float | None = None) -> Decision:
-    """Whether one more fixed_window(key, limit) this minute would still be allowed,
+def peek(
+    key: str, limit: int, now: float | None = None, window_s: int = WINDOW_S
+) -> Decision:
+    """Whether one more fixed_window(key, limit) in this window would still be allowed,
     without counting it: for a limit on failures, checked before the attempt."""
-    window, elapsed = divmod(int(time.time() if now is None else now), WINDOW_S)
+    window, elapsed = divmod(int(time.time() if now is None else now), window_s)
     count: int = counters.get(f"rl:{key}:{window}", 0)
-    return Decision(allowed=count < limit, retry_after=WINDOW_S - elapsed)
+    return Decision(allowed=count < limit, retry_after=window_s - elapsed)
 
 
 def give_back(key: str, now: float, window_s: int = WINDOW_S) -> None:

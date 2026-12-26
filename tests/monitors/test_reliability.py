@@ -25,6 +25,7 @@ from monitors import (
     incident_rules,
     latency,
     report_sums,
+    report_time,
     retention,
     services,
 )
@@ -935,8 +936,11 @@ def test_a_month_older_than_the_figures_kept_is_refused(settings):
 
 
 @pytest.mark.parametrize("how_many", [1, 50])
-def test_the_queries_do_not_grow_with_monitors_or_their_targets(how_many):
+def test_the_queries_do_not_grow_with_monitors_or_their_targets(how_many, monkeypatch):
     """Stored days and computed ones in one period."""
+    # A slow machine would compute them again in a place, which has its own queries.
+    monkeypatch.setattr(report_time, "FREE_S", 60)
+    monkeypatch.setattr(report_time, "FREE_PER_WINDOW_MS", 10**6)
     erp = create_team("ERP")
     for n in range(how_many):
         monitor = alive_from(
@@ -956,9 +960,9 @@ def test_the_queries_do_not_grow_with_monitors_or_their_targets(how_many):
             read(days=7, team=erp.pk, now=NOW)
         return len(made)
 
-    assert queries(services.get_reliability) == 12
-    assert queries(partial(services.reliability_of_teams, 40, 0)) == 16
-    assert queries(partial(services.reliability_of_monitors, 40, 0)) == 17
+    assert queries(services.get_reliability) == 11
+    assert queries(partial(services.reliability_of_teams, 40, 0)) == 15
+    assert queries(partial(services.reliability_of_monitors, 40, 0)) == 16
 
 
 # --- a monitor's team, and incidents, at the edges of a move ---------------------------

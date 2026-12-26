@@ -7533,11 +7533,21 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                     limit: organization_requests_per_minute
                   summary: organization over its limit
-          description: Over a rate limit. `Retry-After` says in how many seconds to
-            try again. A person is counted per address. An API key is counted per
+                LongReportWhileBusy:
+                  value:
+                    detail: Request was throttled. Expected available in 5 seconds.
+                    limit: long_reports_at_once
+                  summary: long report while busy
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
-            `limit` for any key.
+            `limit` for any key. Or the report takes longer than half a second, or
+            the organization''s reports took a second of the last five, and Pulse
+            is busy with another long request: one of the organization''s reports,
+            another organization''s, a check now or a slow lookup of a host (`long_reports_at_once`).
+            A client that asks for one page after the other is refused only for the
+            others'' requests.'
         '503':
           headers:
             Retry-After:
@@ -7556,12 +7566,13 @@ paths:
                   summary: not stored
                 TooSlow:
                   value:
-                    detail: The report took too long to compute. Try again, or ask
-                      for fewer days or for one team.
+                    detail: The report took too long to compute. Ask for one team
+                      (`team`), or for a past month.
                   summary: too slow
-          description: More than three days of the period are not stored yet (after
+          description: 'More than three days of the period are not stored yet (after
             the upgrade, or after the hourly job stopped), or the report took too
-            long to compute. Try again after `Retry-After` seconds.
+            long to compute: one team or a past month takes less. Try again after
+            `Retry-After` seconds.'
   /t/{slug}/reliability/teams/:
     get:
       operationId: reliability_teams_list
@@ -7801,11 +7812,21 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                     limit: organization_requests_per_minute
                   summary: organization over its limit
-          description: Over a rate limit. `Retry-After` says in how many seconds to
-            try again. A person is counted per address. An API key is counted per
+                LongReportWhileBusy:
+                  value:
+                    detail: Request was throttled. Expected available in 5 seconds.
+                    limit: long_reports_at_once
+                  summary: long report while busy
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
-            `limit` for any key.
+            `limit` for any key. Or the report takes longer than half a second, or
+            the organization''s reports took a second of the last five, and Pulse
+            is busy with another long request: one of the organization''s reports,
+            another organization''s, a check now or a slow lookup of a host (`long_reports_at_once`).
+            A client that asks for one page after the other is refused only for the
+            others'' requests.'
         '503':
           headers:
             Retry-After:
@@ -7824,12 +7845,13 @@ paths:
                   summary: not stored
                 TooSlow:
                   value:
-                    detail: The report took too long to compute. Try again, or ask
-                      for fewer days or for one team.
+                    detail: The report took too long to compute. Ask for one team
+                      (`team`), or for a past month.
                   summary: too slow
-          description: More than three days of the period are not stored yet (after
+          description: 'More than three days of the period are not stored yet (after
             the upgrade, or after the hourly job stopped), or the report took too
-            long to compute. Try again after `Retry-After` seconds.
+            long to compute: one team or a past month takes less. Try again after
+            `Retry-After` seconds.'
   /t/{slug}/reliability/monitors/:
     get:
       operationId: reliability_monitors_list
@@ -8121,11 +8143,21 @@ paths:
                     detail: Request was throttled. Expected available in 42 seconds.
                     limit: organization_requests_per_minute
                   summary: organization over its limit
-          description: Over a rate limit. `Retry-After` says in how many seconds to
-            try again. A person is counted per address. An API key is counted per
+                LongReportWhileBusy:
+                  value:
+                    detail: Request was throttled. Expected available in 5 seconds.
+                    limit: long_reports_at_once
+                  summary: long report while busy
+          description: 'Over a rate limit. `Retry-After` says in how many seconds
+            to try again. A person is counted per address. An API key is counted per
             key and per organization, and `limit` names the one reached; an address
             that sent more than 10 wrong keys this minute gets this answer without
-            `limit` for any key.
+            `limit` for any key. Or the report takes longer than half a second, or
+            the organization''s reports took a second of the last five, and Pulse
+            is busy with another long request: one of the organization''s reports,
+            another organization''s, a check now or a slow lookup of a host (`long_reports_at_once`).
+            A client that asks for one page after the other is refused only for the
+            others'' requests.'
         '503':
           headers:
             Retry-After:
@@ -8144,12 +8176,13 @@ paths:
                   summary: not stored
                 TooSlow:
                   value:
-                    detail: The report took too long to compute. Try again, or ask
-                      for fewer days or for one team.
+                    detail: The report took too long to compute. Ask for one team
+                      (`team`), or for a past month.
                   summary: too slow
-          description: More than three days of the period are not stored yet (after
+          description: 'More than three days of the period are not stored yet (after
             the upgrade, or after the hourly job stopped), or the report took too
-            long to compute. Try again after `Retry-After` seconds.
+            long to compute: one team or a past month takes less. Try again after
+            `Retry-After` seconds.'
   /t/{slug}/teams/:
     get:
       operationId: teams_list
@@ -14858,7 +14891,8 @@ components:
             the tests of one destination; `manual_retries_per_hour`: the deliveries
             sent again by hand; `checks_now_at_once`: another check now is still running;
             `slow_lookups_at_once`: a host that answers slowly, while Pulse is busy;
-            `lookup_seconds_per_minute`: the time spent looking up hosts.'
+            `lookup_seconds_per_minute`: the time spent looking up hosts; `long_reports_at_once`:
+            a reliability report that takes long, while Pulse is busy.'
       required:
       - detail
       - limit

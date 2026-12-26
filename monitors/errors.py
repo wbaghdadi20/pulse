@@ -41,12 +41,12 @@ class IncidentAlreadyOpen(ConflictError):
 
 
 class ReportTooSlow(UnavailableError):
-    """A statement of the reliability report ran for reliability.STATEMENT_MS."""
+    """A reliability report took report_time.DEADLINE_S."""
 
     def __init__(self) -> None:
         super().__init__(
-            "The report took too long to compute. Try again, or ask for fewer days or "
-            "for one team.",
+            "The report took too long to compute. Ask for one team (`team`), or for a "
+            "past month.",
             60,
         )
 

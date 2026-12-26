@@ -1877,9 +1877,12 @@ hours after the upgrade, while the roll-up stores 400 days oldest first, or afte
 the hourly job stopped) the answer is 503 with `Retry-After: 900` until it has
 stored them. A month older than the daily figures kept (`PULSE_DAILY_ROLLUP_DAYS`)
 answers 400. Over 2,000 monitors, 90 days with three of them not stored yet, a page took
-under 2 s on a development laptop, and 3.5 s where they were all in one team. A
-statement that runs for 12 s is cancelled and the answer is 503 with `Retry-After: 60`
-([ADR 0065](docs/adr/0065-reports-by-time.md), part 5).
+2.4 s at most on a development laptop; over 100 monitors, 0.2 s. A report that takes over
+half a second, or comes after a second of the organization's reports in the last five, runs
+one at a time for each organization, and only while Pulse is not busy with another long
+request: otherwise 429 with `Retry-After: 5` and `"limit": "long_reports_at_once"`, so ask
+for one page after the other. Past 20 s it is 503 with `Retry-After: 60`: ask for one team
+or a past month ([ADR 0065](docs/adr/0065-reports-by-time.md), parts 5 and 6).
 
 ### Check now
 
@@ -3535,7 +3538,8 @@ period; why, and what would repair the lost alert better:
   a new monitor or destination is looked up while you wait, and its name servers are
   slow, or the lookups took their time of this minute (10 seconds for you or your API
   key, 15 for your organization). Nothing was
-  saved; send it again after `Retry-After`. A 429 on `/login` with the right password, from an
+  saved; send it again after `Retry-After`. `long_reports_at_once`: a reliability report
+  that takes long, while another one, a "check now" or a slow lookup runs. A 429 on `/login` with the right password, from an
   address that has not tried 5 times: someone has made 10 wrong guesses at that
   email this minute. `GET /me/activity`, once logged in, shows them as
   `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts

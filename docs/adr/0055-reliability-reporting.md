@@ -393,8 +393,9 @@ took 2.2 s for 7 days, 4.7 s for 30 and 12 s for 90 on a development laptop.
   monitor are empty and not counted, as the roll-up skips them too, so a new
   organization with nothing stored yet is never refused.
 
-> Since 2026-12-26 a statement is also cancelled after 12 s, for organizations of more
-> than about 10,000 monitors ([ADR 0065](0065-reports-by-time.md), part 5).
+> Since 2026-12-26 the time of a report is bounded as well: it follows the monitors and the
+> incidents of the period, and past 20 s the answer is a 503
+> ([ADR 0065](0065-reports-by-time.md), parts 5 and 6).
 
 ### Decision
 

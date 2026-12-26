@@ -15,14 +15,11 @@ from fractions import Fraction
 from typing import Any
 
 from django.conf import settings
-from django.db import DatabaseError, connection, transaction
 
-from core.db import statements_timed_out, timed_out
 from core.errors import InvalidInputError
 from teams.models import TeamTargetVersion
 
-from . import daily, latency, target_history, targets, uptime
-from .errors import ReportTooSlow
+from . import daily, latency, report_time, target_history, targets, uptime
 from .models import IncidentKind, MonitorTargetVersion
 from .report_sums import Owner, Row, Sums, TeamFilter
 from .target_history import Stretch
@@ -33,9 +30,6 @@ DEFAULT_DAYS = 30
 MONTHS_BACK = 12
 MONTH = re.compile(r"^([0-9]{4})-(0[1-9]|1[0-2])$")
 TOP_ERRORS = 3
-# A request runs four of the large statements at most, and gunicorn kills a worker
-# after 60 s (gunicorn.conf.py): the database must have stopped by then.
-STATEMENT_MS = 12_000
 NEARLY_ALL = Fraction(9999, 10000)
 
 NOTES = [
@@ -368,15 +362,11 @@ def _read[T](
     period: Period, team: TeamFilter, now: datetime, shape: Callable[[Sums], T]
 ) -> T:
     """`team`: an id checked already, "none" for organization level, None for all."""
-    try:
-        with statements_timed_out(connection, STATEMENT_MS), transaction.atomic():
-            return shape(
-                Sums(period.first, period.last, period.start, period.end, team, now)
-            )
-    except DatabaseError as exc:
-        if timed_out(exc):
-            raise ReportTooSlow from exc
-        raise
+    return report_time.bounded(
+        lambda: shape(
+            Sums(period.first, period.last, period.start, period.end, team, now)
+        )
+    )
 
 
 def _judged(

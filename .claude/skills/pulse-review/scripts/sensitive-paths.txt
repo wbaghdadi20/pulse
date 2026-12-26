@@ -73,6 +73,7 @@ monitors/locks.py
 core/lookups.py
 core/places.py
 monitors/at_once.py
+monitors/report_time.py
 monitors/tasks.py
 
 # Raw SQL

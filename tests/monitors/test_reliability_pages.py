@@ -7,10 +7,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from django.db import connection
 
 from core.pagination import ReportPagination
-from monitors import daily, reliability, report_sums, services
+from monitors import daily, report_sums, services
 from monitors.models import DAY_MS, CheckDay, CheckHour, Monitor, MonitorTargetVersion
 from teams.models import Team, TeamTargetVersion
 from tests.conftest import create_monitor, create_team
@@ -201,23 +200,6 @@ def test_the_largest_page_stays_under_the_size_of_a_large_answer(api, monkeypatc
             named = rows[0]["targets"][0]
             assert len(named["low_coverage_monitors"]) == report_sums.LOW_NAMED
             assert named["low_coverage_monitor_count"] == report_sums.LOW_NAMED + 1
-
-
-def test_a_statement_that_takes_too_long_is_a_503(api, monkeypatch):
-    monkeypatch.setattr(reliability, "STATEMENT_MS", 100)
-    monkeypatch.setattr(report_sums, "ORGANIZATION", "SELECT pg_sleep(5)")
-    with connection.cursor() as cursor:
-        cursor.execute("SHOW statement_timeout")
-        before = cursor.fetchone()
-
-    answer = api.get("/reliability/")
-
-    assert answer.status_code == 503
-    assert answer["Retry-After"] == "60"
-    assert "took too long" in answer.json()["detail"]
-    with connection.cursor() as cursor:
-        cursor.execute("SHOW statement_timeout")
-        assert cursor.fetchone() == before
 
 
 # --- sums ---------------------------------------------------------------------------
