@@ -103,8 +103,12 @@ monitors before the horizon with the days.
 ### Known limits
 
 - A purged monitor is shown by its id only: `name` null.
-- Its target versions and interval periods outlive it too, until no day kept needs
-  them ([ADR 0065](0065-reports-by-time.md)): ids, dates, percents and seconds only.
+- Its target versions outlive it too, until no day kept needs them
+  ([ADR 0065](0065-reports-by-time.md)): ids, dates and percents only.
+- So do its interval periods and `folded_hours`, the sums of those inside one hour:
+  ids, dates, seconds and counts, nothing of what was monitored. No figure of it needs
+  them any more, since the purge waits until its last day is stored. They stay only
+  because one job deletes all of the history at the same horizon as the days.
 - Its team periods stay as the trigger wrote them until the horizon; the purge
   closes its open one (part 2).
 

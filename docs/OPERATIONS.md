@@ -344,9 +344,9 @@ coverage is measured against them ([ADR 0065](adr/0065-reports-by-time.md)). Onc
 hour is summed up, the changes of a monitor's interval that began and ended inside it
 become one row of `folded_hours`, so a monitor changed thousands of times an hour costs
 a report no more than any other. The log line `roll_up_checks: <slug> (<id>) has
-changes of interval left to fold after <n>` means that 20 s were not enough for an
-organization, or that a lock was not free within a second: the next runs go on, and its
-figures are right meanwhile. The same goes for each
+more interval periods than one run looks at` means that 20 s were not enough for an
+organization, or that a lock was not free within a second. The newest are folded first,
+the next runs go on, and its figures are right meanwhile. The same goes for each
 availability target with the day it applied from (`monitor_target_versions`,
 `team_target_versions`), a purged monitor's and a deleted team's too; the one in
 force on the oldest day kept stays, whatever its age. A purged monitor
@@ -360,7 +360,8 @@ first day a monitor existed if later, and stores 31 days per run, so 400 days ta
 checks. 31 days of 500 monitors took 5 s on a development laptop.
 
 The first three runs after an upgrade from v0.2.0 also estimate the time of the hours it
-had summed up, 31 days a run, about 5 s each for 500 monitors. `check_hours` roughly
+had summed up, 31 days a run, about 5 s each for 500 monitors. Until a run has reached
+an hour, each read estimates it the same way, so no figure changes. `check_hours` roughly
 doubles on disk while they do (208 MB became 435 MB for 500 monitors), and later rows
 reuse the space.
 

@@ -338,7 +338,7 @@ periods each:
 | availability, `uptime_percent` | 1 - down / judged |
 | coverage | judged / (monitored - maintenance) |
 | `maintenance_percent` | maintenance / monitored |
-| the breakdown's `slow_percent`, the report's slow share | degraded / judged |
+| the breakdown's `slow_percent`, the report's slow share | degraded / (judged - down): of the time up, as in v0.2.0 of the correct answers |
 | `checks_due`, `completion_percent` | the checks the interval in force asked for, and the share of them made |
 
 - Unknown time is never up: it lowers coverage, and is given as
@@ -348,7 +348,12 @@ periods each:
   are rounded, as in v0.2.0.
 - Hours not summed up yet are measured from raw checks by the same SQL
   (`uptime.time_statement`), so no figure moves when the job runs. v0.2.0's hours
-  without time are shared by their checks at read time too.
+  without time are estimated in the read by the job's own SQL (`estimates.HOURS`), the
+  hours a slow check covers after its own included, so the figures are the same from the
+  first request after the upgrade on. Until the three runs are done that costs a read
+  up to three times as long (500 monitors, 91 days: the status page's 20 public ones
+  0.17 to 0.32 s, one monitor's 90 days 18 to 27 ms, all 500 2.0 to 5.6 s); after them,
+  nothing.
 - `check_days` holds the day's times and `checks_due` (`monitors` 0042).
   `time_estimated` is true for a day when it is for one of its hours, and the report's
   notes say until which day it is.
@@ -372,6 +377,10 @@ time at the top of an hour, and both sums add up over periods, so no figure move
 - The job folds 50,000 periods a statement, each in a transaction of its own, and
   stops after 20 s for one organization, or when a lock is not free within 1 s. The next
   run goes on, and a warning says so.
+- It starts with the newest periods. Those that stay add up: one for each monitor ever
+  created, at the limits 7 million in 8 days, about what 20 s can look at. Oldest first,
+  a run would then never reach the last hour's changes; newest first, it always does,
+  and only a backlog waits.
   Figures are the same at every moment in between.
 
 **Postgres's JIT is off** on Pulse's connections. Postgres guesses the cost of these
@@ -440,6 +449,8 @@ million), on a shared development machine:
   only after such a rollback, for a monitor changed very many times during it.
 - A folded hour keeps only its shortest interval. An estimate that needs an hour's
   interval takes that one, which can leave time unknown, never count it twice.
+- An organization with millions of periods that stay takes its 20 s in every hourly run,
+  though there is nothing left to fold: the others wait that long.
 - The hour under way is not folded yet: a monitor changed 36,000 times in it makes the
   reads that include it slower until the next run.
 - Undoing the migration (`monitors` 0043) loses the time of folded hours: coverage and
