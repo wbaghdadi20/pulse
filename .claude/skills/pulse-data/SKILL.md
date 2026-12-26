@@ -54,14 +54,15 @@ applied migration, and never add to that list to make a new migration pass.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live
    monitors in id order (`FOR NO KEY UPDATE`), their open interval periods (ADR 0065: a period is locked only after its
    monitor), then the waiting delivery rows in id order, with neither the claim lock nor a destination row
-   (ADR 0061). A target version (ADR 0065, part 3) is written only under its monitor's or team's row lock. Purging one takes its row
+   (ADR 0061). Purging one takes its row
    `FOR UPDATE SKIP LOCKED`, then tries `pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)` (left to the next run if
    `migrate_all` holds it), then `DROP SCHEMA` waits for every lock on its tables; then invites, memberships, the row
    (ADR 0059 Part 4). Dropping an unclaimed organization: its row, then the same try (`orgs.purge.drop_schema`;
    refused with `OrganizationsBusy`), then `DROP SCHEMA` (ADR 0049). `make restore-tenant-undo` (backup.py, no
    Django): the clone lock, then the same try in SQL (refused), then `DROP SCHEMA`. `migrate_all` holds
    `pg_advisory_lock(ORGANIZATION_LOCK, id)` on its lock connection per organization. Holding a slug
-   (`orgs.slug_holds.hold`) locks only its organization's row (ADR 0059).
+   (`orgs.slug_holds.hold`) locks only its organization's row (ADR 0059). A target version (ADR 0065, part 3) is
+   written only under its monitor's or team's row lock.
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
    organization row). The monitor claim uses `skip_locked=True`, so workers never wait on each other; a purge skips a locked monitor,

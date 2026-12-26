@@ -103,6 +103,8 @@ monitors before the horizon with the days.
 ### Known limits
 
 - A purged monitor is shown by its id only: `name` null.
+- Its target versions and interval periods outlive it too, until no day kept needs
+  them ([ADR 0065](0065-reports-by-time.md)): ids, dates, percents and seconds only.
 - Its team periods stay as the trigger wrote them until the horizon; the purge
   closes its open one (part 2).
 
