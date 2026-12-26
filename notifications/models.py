@@ -66,8 +66,8 @@ class DestinationQuerySet(models.QuerySet["Destination"]):
 
 
 class Destination(models.Model):
-    ENCRYPTED: ClassVar[EncryptedColumns] = EncryptedColumns(
-        ciphertext="credentials_ciphertext", key_id="key_id"
+    ENCRYPTED: ClassVar[tuple[EncryptedColumns, ...]] = (
+        EncryptedColumns(ciphertext="credentials_ciphertext", key_id="key_id"),
     )
 
     scope = models.CharField(max_length=16, choices=Scope.choices)

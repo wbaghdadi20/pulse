@@ -533,7 +533,7 @@ dump.
    line. Opens every secret Pulse keeps with `.env`'s keys, the restored second
    factors among them, and changes nothing. `total: ok <n>, failing 0`: every
    restored factor opens, and B is done. A line `public: failing
-   accounts.MfaFactor <id>` names a restored factor no key of this installation
+   accounts.MfaFactor <id> (secret_ciphertext)` names a restored factor no key of this installation
    opens: a code from its owner's app answers 503 "The second factor cannot be
    checked right now." every time, and their recovery codes still log them in (they
    are kept as hashes, not sealed). Undo: nothing changed.
