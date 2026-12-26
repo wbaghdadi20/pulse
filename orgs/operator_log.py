@@ -23,9 +23,11 @@ class OperatorAction(StrEnum):
     SECRETS_REENCRYPTED = "secrets.reencrypted"
     MFA_RESET = "mfa.reset"
     SLUG_HELD = "slug.held"
-    # By its owner, through the API (docs/adr/0061).
+    # By its owner, through the API, or restored by an operator (docs/adr/0061).
     ORGANIZATION_DELETED = "organization.deleted"
     ORGANIZATION_RESTORED = "organization.restored"
+    # An operator's confirmed restore that changed nothing.
+    ORGANIZATION_RESTORE_REFUSED = "organization.restore_refused"
     # By the daily purge, past its grace period (docs/adr/0059).
     ORGANIZATION_PURGED = "organization.purged"
     # Written by backup/backup.py, which runs without Django, in its own SQL.
