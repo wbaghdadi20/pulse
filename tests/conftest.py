@@ -18,6 +18,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -55,7 +56,7 @@ from accounts import services as accounts
 from accounts.models import MfaFactor, User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import encryption, ssrf, throttling
+from core import backup_status, encryption, ssrf, throttling
 from core.ratelimit import fixed_window
 from monitors import clients, progress
 from monitors.models import Check, Monitor
@@ -921,6 +922,25 @@ def no_worker_record(request, monkeypatch) -> None:
     monkeypatch.setattr(progress, "finished", lambda: None)
     monkeypatch.setattr(
         progress, "read", lambda: progress.Progress(waiting_s=None, finished_s=None)
+    )
+
+
+@pytest.fixture
+def real_backup_status() -> None:
+    """For a test that reads a status file of its own."""
+
+
+@pytest.fixture(autouse=True)
+def backups_are_fresh(request, monkeypatch) -> None:
+    """No backup service runs in the tests: /ready/pipeline and /metrics read a dump
+    and an off-site copy made a minute ago."""
+    if "real_backup_status" in request.fixturenames:
+        return
+    made = backup_status.Copies(last_good_at=int(time.time()) - 60, failing_since=None)
+    monkeypatch.setattr(
+        backup_status,
+        "read",
+        lambda: backup_status.BackupStatus(dumps=made, offsite=made),
     )
 
 

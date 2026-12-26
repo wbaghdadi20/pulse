@@ -12,6 +12,10 @@ services:
     # X-Forwarded-Proto and X-Forwarded-For headers (README, Behind a TLS proxy).
     ports:
       - "127.0.0.1:8100:8000"
+    # When the last good dump was made, for /metrics and /ready/pipeline: never the
+    # dumps themselves (docs/adr/0066).
+    volumes:
+      - backup-status:/backup-status:ro
     # /health, never /ready: a database blip must not mark the api dead (ADR 0018).
     # The image has no curl; urlopen raises on a refused connection and on 4xx/5xx.
     healthcheck:
@@ -253,6 +257,7 @@ services:
       PULSE_BACKUP_KEEP_DAYS: ${PULSE_BACKUP_KEEP_DAYS:-}
     volumes:
       - backups:/backups
+      - backup-status:/backup-status
     depends_on:
       postgres:
         condition: service_healthy
@@ -279,6 +284,8 @@ volumes:
   redisdata:
   # Every organization's data: mounted by the backup service only.
   backups:
+  # One small file the backup service writes and api reads: times, no data.
+  backup-status:
   # The proxy's certificates and ACME account.
   caddydata:
   # The catcher's inboxes (development only).

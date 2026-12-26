@@ -57,6 +57,8 @@ from typing import IO, Any
 from urllib.parse import unquote
 
 DIRECTORY = Path("/backups")
+# Read by api, which never mounts the dumps (core/backup_status.py).
+STATUS = Path("/backup-status/status.json")
 
 FIRST_SLOT = datetime(1970, 1, 1, 2, tzinfo=UTC)
 # The longest a sleep lasts before the wall clock is read again: a suspended host
@@ -309,6 +311,7 @@ def dump(
             partial.unlink(missing_ok=True)
         made = Dump(final, started)
         failing_path(directory).unlink(missing_ok=True)
+        publish(lambda status: status | good_dump(final.name, now()))
         log(
             "INFO",
             f"dump {final.name} written",
@@ -361,6 +364,7 @@ def failing_path(directory: Path) -> Path:
 
 def mark_failing(directory: Path, at: datetime) -> None:
     """The first failure since the last good dump; a good dump removes it."""
+    publish(lambda status: status | first_failure(status, at))
     path = failing_path(directory)
     if path.exists():
         return
@@ -368,6 +372,95 @@ def mark_failing(directory: Path, at: datetime) -> None:
         write_record(path, {"since": at.isoformat()})
     except OSError as exc:
         log("ERROR", f"the failure could not be marked for the health check: {exc}")
+
+
+# The status file: what /metrics and /ready/pipeline learn of the backups
+# (docs/adr/0066-metrics.md). Unix seconds; `offsite` is null while the copy is off.
+
+NOTHING_KNOWN: dict[str, Any] = {
+    "last_good_at": None,
+    "last_good": None,
+    "failing_since": None,
+    "offsite": None,
+}
+
+
+def timestamp(at: datetime) -> int:
+    return int(at.timestamp())
+
+
+def published() -> dict[str, Any]:
+    try:
+        status = json.loads(STATUS.read_text())
+    except (OSError, ValueError):
+        status = None
+    known = status if isinstance(status, dict) else {}
+    return {name: known.get(name) for name in NOTHING_KNOWN}
+
+
+def publish(change: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+    """Replace the status with change(status), one process at a time: the service and
+    a make target may both finish something. A failure is logged and never raised."""
+    try:
+        folder = os.open(STATUS.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            write_record(STATUS, change(published()), mode=0o644)
+        finally:
+            os.close(folder)
+    except OSError as exc:
+        log("ERROR", f"the status for /metrics could not be written: {exc}")
+
+
+def good_dump(name: str, finished: datetime) -> dict[str, Any]:
+    return {
+        "last_good_at": timestamp(finished),
+        "last_good": name,
+        "failing_since": None,
+    }
+
+
+def first_failure(status: Mapping[str, Any], at: datetime) -> dict[str, Any]:
+    return {"failing_since": status["failing_since"] or timestamp(at)}
+
+
+def publish_start(directory: Path, offsite_on: bool) -> None:
+    """What the volume holds. A dump the status does not name (a new host, an upgrade,
+    an import) is known by its start; a failure stays until a good dump."""
+    found = dumps(directory)
+    failing = failing_path(directory).exists()
+    since = recorded_time(failing_path(directory))
+
+    def change(status: dict[str, Any]) -> dict[str, Any]:
+        if not found:
+            status |= {"last_good_at": None, "last_good": None}
+        elif status["last_good"] != found[-1].path.name:
+            status |= {
+                "last_good_at": timestamp(found[-1].started),
+                "last_good": found[-1].path.name,
+            }
+        if failing and not status["failing_since"]:
+            status["failing_since"] = timestamp(
+                datetime.fromisoformat(since) if since else utcnow()
+            )
+        status["offsite"] = offsite_status(directory, status) if offsite_on else None
+        return status
+
+    publish(change)
+
+
+def offsite_status(directory: Path, status: Mapping[str, Any]) -> dict[str, Any]:
+    """The off-site record without its reasons, which can name the repository."""
+    record = offsite_state(directory)
+    good, failing = record.get("last_good_at"), record.get("failing_since")
+    before = (status["offsite"] or {}).get("failing_since")
+    return {
+        "last_good_at": timestamp(datetime.fromisoformat(good)) if good else None,
+        "last_good": record.get("last_good"),
+        "failing_since": (before or timestamp(datetime.fromisoformat(failing)))
+        if failing
+        else None,
+    }
 
 
 def serving_path(directory: Path) -> Path:
@@ -450,6 +543,7 @@ def serve(
     if sync is None:
         log(*(off or ("WARNING", OFFSITE_OFF)))
     write_record(serving_path(directory), {"since": now().isoformat()})
+    publish_start(directory, offsite_on=sync is not None)
 
     def wait_until(moment: datetime) -> None:
         while (left := (moment - now()).total_seconds()) > 0:
@@ -488,7 +582,7 @@ def serve(
     if failed_last:  # healthy while it tries again: up --wait does not fail on it
         failing_path(directory).unlink(missing_ok=True)
     if sync is not None and offsite_state(directory).get("failing_since"):
-        record_offsite(directory, failing_since=None, reason=None)
+        write_offsite(directory, failing_since=None, reason=None)
     due = (
         failed_last
         or not found
@@ -1000,6 +1094,11 @@ OFFSITE_FIELDS = (
 
 
 def record_offsite(directory: Path, **changes: Any) -> None:
+    write_offsite(directory, **changes)
+    publish(lambda status: status | {"offsite": offsite_status(directory, status)})
+
+
+def write_offsite(directory: Path, **changes: Any) -> None:
     record = {field: None for field in OFFSITE_FIELDS}
     record |= {k: v for k, v in offsite_state(directory).items() if k in record}
     try:
@@ -1592,10 +1691,10 @@ def drop_check() -> str:
     return f"{check_database()} dropped."
 
 
-def write_record(path: Path, record: Mapping[str, Any]) -> None:
+def write_record(path: Path, record: Mapping[str, Any], mode: int = 0o600) -> None:
     partial = path.with_name(path.name + ".partial")
     partial.write_text(json.dumps(record) + "\n")
-    partial.chmod(0o600)
+    partial.chmod(mode)
     fsync(partial)
     partial.rename(path)
     fsync(path.parent)

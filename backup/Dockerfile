@@ -46,6 +46,8 @@ ENV PYTHONUNBUFFERED=1 \
 # The dumps' volume: a new named volume takes this owner and mode, so only the
 # postgres user (uid 999) can open it.
 RUN mkdir /backups && chown postgres:postgres /backups && chmod 700 /backups
+# The status file's volume: read by api, which runs as another user.
+RUN mkdir /backup-status && chown postgres:postgres /backup-status && chmod 755 /backup-status
 
 WORKDIR /app
 COPY backup.py test_backup.py ./
