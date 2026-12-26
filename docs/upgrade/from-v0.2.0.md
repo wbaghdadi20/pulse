@@ -67,6 +67,11 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 - **New values in answers.** A client that rejects values it does not know must accept: `invalid` in a check's
   `outcome` and `tls` in its `error_type` (monitor answers and `POST …/check/`), `unknown` in a monitor's
   `state` on `GET /t/<slug>/status`, and `password_reset` and the `mfa_*` actions in `GET /me/activity`.
+- **`p95_latency_ms` over 7 days is a time a check really took**, in a monitor's `uptime/` and `breakdown/`
+  ([ADR 0024](../adr/0024-check-retention.md)). v0.2.0 interpolated between two checks; the 7-day figure now
+  follows the rule the 30- and 90-day ones already did. No field changes and nothing is to be done, but the
+  figure can move at the upgrade with no change in the service: 19 checks of 100 ms and one timeout of 30 s gave
+  1,595 and give 100; checks of 100, 200 and 300 ms gave 290 and give 300.
 - **A check reads at most 1 MiB of an answer, decompressed** ([ADR 0010](../adr/0010-check-deadline.md)). A
   monitor with `assertions` whose body is longer fails with `assertion_failed` and opens an incident as any
   failure does. One without `assertions` on a page over 1 MiB is judged once its first MiB has come, so one that

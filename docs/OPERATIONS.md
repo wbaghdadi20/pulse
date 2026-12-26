@@ -375,10 +375,13 @@ docker compose exec {api|worker|beat} celery -A config call monitors.tasks.roll_
 What a reader of the API sees:
 
 - Uptime and the check count are exact for every window.
-- `p95_latency_ms` over 7 days is exact. Over 30 and 90 days it is read from the
-  buckets and is within 5% of the real one. The hours store buckets and not
-  their own p95 because percentiles of separate hours cannot be combined: the
-  average of hourly p95 was tried first and said 460 ms where the rows said 193.
+- `p95_latency_ms` is the nearest rank: the smallest latency that at least 95% of
+  the checks did not exceed. Over 7 days it is read from the checks and is exact.
+  Over 30 and 90 days it is read from the buckets: within 5% of what the checks
+  themselves would give, then rounded to a whole millisecond. The hours store
+  buckets and not their own p95 because percentiles of separate hours cannot be
+  combined: the average of hourly p95 was tried first and said 460 ms where the
+  rows said 193.
 - A 30- or 90-day window starts at the top of an hour.
 - The breakdown reads the same windows: its counts are exact for every window,
   and its p95s are like uptime's.

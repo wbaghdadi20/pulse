@@ -93,7 +93,7 @@ def test_uptime_and_p95_cover_the_last_90_days(api, monitor):
 
     assert entry["uptime_percent"] == 66.67
     assert entry["maintenance_percent"] == 0.0
-    assert entry["p95_latency_ms"] == 290
+    assert entry["p95_latency_ms"] == 300  # the 3rd of 3
 
 
 def test_checks_run_during_maintenance_are_left_out_of_uptime_and_shown(api, monitor):

@@ -12514,8 +12514,8 @@ components:
     BreakdownLatency:
       type: object
       description: |-
-        The 95th percentile of the latency, in ms: exact over 7 days, within 5% over
-        30 and 90, as uptime's.
+        The 95th percentile (nearest rank) of the latency, in ms: exact over 7 days,
+        within 5% over 30 and 90, as uptime's.
       properties:
         all:
           type: integer
@@ -16235,7 +16235,9 @@ components:
         p95_latency_ms:
           type: integer
           nullable: true
-          description: null when there was no check.
+          description: 'The nearest rank: the smallest latency that at least 95% of
+            the checks did not exceed. Exact over 7 days, within 5% over 30 and 90.
+            null when there was no check.'
         checks:
           type: integer
           description: Every judged check, maintenance included; `invalid` ones are

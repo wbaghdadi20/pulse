@@ -627,7 +627,10 @@ class UptimeSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text=MAINTENANCE_HELP
     )
     p95_latency_ms = serializers.IntegerField(
-        allow_null=True, help_text="null when there was no check."
+        allow_null=True,
+        help_text="The nearest rank: the smallest latency that at least 95% of the "
+        "checks did not exceed. Exact over 7 days, within 5% over 30 and 90. null "
+        "when there was no check.",
     )
     checks = serializers.IntegerField(
         help_text="Every judged check, maintenance included; `invalid` ones are not."
@@ -937,8 +940,8 @@ P95_PASSING_HELP = (
 
 
 class BreakdownLatencySerializer(serializers.Serializer[Any]):
-    """The 95th percentile of the latency, in ms: exact over 7 days, within 5% over
-    30 and 90, as uptime's."""
+    """The 95th percentile (nearest rank) of the latency, in ms: exact over 7 days,
+    within 5% over 30 and 90, as uptime's."""
 
     all = serializers.IntegerField(
         allow_null=True, help_text="Of every check. null when there was none."

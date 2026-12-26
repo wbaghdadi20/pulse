@@ -296,7 +296,7 @@ def test_uptime_counts_only_the_requested_window(api, monitor, settings):
         "days": 7,
         "uptime_percent": 66.67,  # 2 of 3: degraded is up
         "maintenance_percent": 0.0,
-        "p95_latency_ms": 290,  # percentile_cont over 100, 200, 300
+        "p95_latency_ms": 300,  # the 3rd of 3
         "checks": 3,
         # created just now, its checks dated before: no hour of it counts yet
         "coverage_percent": None,

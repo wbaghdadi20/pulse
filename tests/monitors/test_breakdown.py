@@ -163,10 +163,9 @@ def test_seven_days_are_the_raw_checks_counted_exactly(month_of_checks):
         ],
         "no_response": 2,
         "errors": errors(dns=1, wrong_status=1, blocked=1),
-        # Interpolated, as uptime over 7 days: 200 + 0.6 * (900 - 200) of
-        # 1, 10, 80, 100, 100, 100, 160, 200, 900; and 160 + 0.75 * (900 - 160) of
-        # the correct answers 80, 100, 100, 100, 160, 900.
-        "p95_latency_ms": {"all": 620, "passing": 715},
+        # Nearest rank, as uptime over 7 days: the 9th of 9 and, of the correct
+        # answers, the 6th of 6, both the 900 ms one.
+        "p95_latency_ms": {"all": 900, "passing": 900},
         "per_day": None,
     }
 
@@ -244,8 +243,7 @@ def test_per_day_over_seven_days_is_exact_and_lists_every_day(month_of_checks):
         "checks": 7,
         "outcomes": {"up": 4, "degraded": 1, "down": 2, "invalid": 0},
         "status_classes": classes(**{"2xx": 4, "3xx": 1, "5xx": 1}),
-        # 100 + 0.8 * (900 - 100) of 80, 100, 100, 100, 900
-        "p95_latency_ms": {"passing": 740},
+        "p95_latency_ms": {"passing": 900},  # the 5th of 80, 100, 100, 100, 900
         **NOT_CREATED_YET,
     }
     assert by_date.pop(date(2026, 12, 3)) == {
