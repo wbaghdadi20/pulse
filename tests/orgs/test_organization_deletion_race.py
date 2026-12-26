@@ -1,26 +1,44 @@
 """A deletion racing another deletion, a restore or a transfer of ownership, on two
 connections, so what they write is committed: no test transaction here, and the
 fixture cleans up. Each takes the organization's row lock first, so one ends before
-the other starts, in either order (docs/adr/0061)."""
+the other starts, in either order. Then a request that passed its checks when the
+deletion commits: it finishes, and nothing is sent (docs/adr/0061)."""
 
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 from django.db import connection
 
 from accounts.models import User
 from audit.models import AuditEvent
+from config.celery import app
+from notifications import deliveries
+from notifications import services as destinations
+from notifications.models import DeliveryStatus, Reason
 from orgs import members, services
 from orgs.errors import OrganizationGone, RoleNotAllowed
 from orgs.models import Membership, OperatorEvent, Organization
 from orgs.policy import SecondFactor
-from tests.conftest import mark_deleted, mark_restored, owner_problems
+from tests.conftest import (
+    Published,
+    as_the_worker,
+    client_for,
+    mark_deleted,
+    mark_restored,
+    owner_problems,
+)
+from tests.notifications import conftest as delivering
+from tests.notifications.conftest import webhook
+from tests.notifications.test_retry_races import failed_delivery
 from tests.teams.test_team_delete_race import while_the_first_holds
 
 EMAILS = ["race-owner@example.com", "race-admin@example.com"]
 PROVEN = SecondFactor.PROVEN
+HOST = "hooks.acme.example"
+receiver = delivering.receiver
 
 
 @dataclass(frozen=True)
@@ -152,3 +170,88 @@ def test_a_deletion_after_the_owner_handed_it_over_is_refused(at_once, committed
     assert answer == "role not allowed"
     committed.refresh_from_db()
     assert committed.deleted_at is None
+
+
+# --- a request that passed its checks before the deletion --------------------------------
+
+
+def deleted_once_it_has_read(
+    monkeypatch: pytest.MonkeyPatch, module: Any, name: str, owner: Membership
+) -> None:
+    """The organization deleted, committed on another connection, right after the
+    first `module.name` of a request returned."""
+    reads = getattr(module, name)
+    answers: list[object] = []
+
+    def run() -> None:
+        try:
+            answers.append(outcome(deleting(owner))())
+        finally:
+            connection.close()
+
+    def then_deleted(*args: Any, **kwargs: Any) -> Any:
+        found = reads(*args, **kwargs)
+        if not answers:
+            thread = threading.Thread(target=run)
+            thread.start()
+            thread.join(timeout=10)
+            assert answers == ["done"]
+        return found
+
+    monkeypatch.setattr(module, name, then_deleted)
+
+
+def run_in_the_worker(published: list[Published], org: Organization) -> list[str]:
+    """Every message sent so far, as the worker takes it; their tasks' names."""
+    sent = list(published)
+    for message in sent:
+        as_the_worker(app.tasks[message.task], org.schema_name, *message.args)
+    return [message.task for message in sent]
+
+
+def test_a_test_of_a_destination_finishes_and_sends_nothing(
+    at_once, committed, receiver, published, monkeypatch
+):
+    hook = webhook("On-call", HOST)
+    deleted_once_it_has_read(
+        monkeypatch, destinations, "destination_by_id", at_once.owner
+    )
+
+    response = client_for(at_once.admin.user).post(f"/destinations/{hook.pk}/ping/")
+
+    committed.refresh_from_db()
+    assert committed.deleted_at is not None
+    assert response.status_code == 202
+    assert run_in_the_worker(published, committed) == [
+        "notifications.tasks.ping_destination"
+    ]
+    assert receiver.requests == []
+
+
+def test_a_delivery_sent_again_finishes_and_is_not_sent_even_once_restored(
+    at_once, committed, receiver, published, monkeypatch
+):
+    delivery = failed_delivery(webhook("On-call", HOST))
+    published.clear()
+    deleted_once_it_has_read(monkeypatch, deliveries, "its_order", at_once.owner)
+
+    response = client_for(at_once.admin.user).post(f"/deliveries/{delivery.pk}/retry/")
+
+    committed.refresh_from_db()
+    assert committed.deleted_at is not None
+    assert response.status_code == 202
+    delivery.refresh_from_db()
+    assert delivery.status == DeliveryStatus.PENDING
+    assert run_in_the_worker(published, committed) == [
+        "notifications.tasks.send_delivery"
+    ]
+
+    restoring(at_once.owner)()
+    run_in_the_worker(published, committed)
+
+    delivery.refresh_from_db()
+    assert (delivery.status, delivery.reason) == (
+        DeliveryStatus.SKIPPED,
+        Reason.ORGANIZATION_WAS_DELETED,
+    )
+    assert receiver.requests == []
