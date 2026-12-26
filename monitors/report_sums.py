@@ -18,10 +18,9 @@ from .models import IncidentClosedReason, MonitorTeamPeriod
 # Days of a period computed in the request at most: today, yesterday until the
 # roll-up stores it, and one missed run.
 LIVE_DAYS = 3
-# The ids a team's stretch names of its monitors observed too little.
+# The ids a team's stretch names of its monitors observed too little: with twenty, the
+# largest page of teams would pass 2,000,000 bytes (docs/adr/0065, part 5).
 LOW_NAMED = 10
-# The monitors a statement is given by id at most; for more it computes all of them.
-MOST_GIVEN = 5_000
 # What Postgres takes as an OFFSET.
 LARGEST_OFFSET = 2**63 - 1
 
@@ -99,19 +98,23 @@ WORST = f"""
      FILTER (WHERE judged_ms > 0))[1] AS worst
 """
 
-# Each incident overlapping the period, a purged monitor's included, with the team
-# its monitor was in when it opened: the newest period started by then, else the
-# monitor's first (a monitor's first period starts a moment after its creation).
-INCIDENTS = """
-    SELECT * FROM (
-        SELECT i.*, period.team_id
-        FROM (
+# Of every monitor, a purged one included.
+KEPT = """(
             SELECT monitor_id, kind, opened_at, resolved_at, closed_reason
             FROM incidents
             UNION ALL
             SELECT monitor_id, kind, opened_at, resolved_at, closed_reason
             FROM incident_summaries
-        ) AS i
+        ) AS i"""
+OVERLAPPING = """i.opened_at < %(period_end)s
+          AND (i.resolved_at IS NULL OR i.resolved_at > %(period_start)s)"""
+# Each incident overlapping the period, with the team its monitor was in when it opened:
+# the newest period started by then, else the monitor's first (a monitor's first period
+# starts a moment after its creation).
+INCIDENTS = f"""
+    SELECT * FROM (
+        SELECT i.*, period.team_id
+        FROM {KEPT}
         LEFT JOIN LATERAL (
             (SELECT 1 AS choice, team_id FROM monitor_team_periods
              WHERE monitor_id = i.monitor_id AND since <= i.opened_at
@@ -122,11 +125,12 @@ INCIDENTS = """
              ORDER BY since, id LIMIT 1)
             ORDER BY choice LIMIT 1
         ) AS period ON true
-        WHERE i.opened_at < %(period_end)s
-          AND (i.resolved_at IS NULL OR i.resolved_at > %(period_start)s)
+        WHERE {OVERLAPPING}
     ) AS overlapping
-    WHERE {wanted}
+    WHERE {{wanted}}
 """
+# Without the team: finding it takes a hundred times longer than reading the rest.
+INCIDENTS_OF_ANY_TEAM = f"SELECT * FROM {KEPT} WHERE {OVERLAPPING} AND {{wanted}}"
 
 WORST_NAME = "(SELECT name FROM monitors WHERE id = sums.worst) AS worst_name"
 
@@ -192,6 +196,25 @@ TEAMS = f"""
         LEFT JOIN LATERAL (
             SELECT {OVER_MONITORS}, {WORST} FROM parts WHERE team_id = page.id
         ) AS sums ON true
+    ''',
+    )
+}
+"""
+
+# The page of every monitor's days, chosen before any is computed.
+LISTED = f"""
+    WITH whole AS (
+        SELECT DISTINCT monitor_id AS id FROM check_days
+        WHERE day BETWEEN %(first)s AND %(stored_to)s
+        {{live}}
+    )
+    {
+    PAGED.format(
+        all="whole",
+        page=f'''
+        SELECT whole.id, monitors.name
+        FROM whole LEFT JOIN monitors ON monitors.id = whole.id
+        {PAGE}
     ''',
     )
 }
@@ -335,10 +358,15 @@ class Sums:
         return found
 
     def teams(self, limit: int, offset: int) -> tuple[int, list[Row]]:
-        return self._page(TEAMS, limit, offset)
+        return self._page(TEAMS, self.of, limit, offset)
 
     def monitors(self, limit: int, offset: int) -> tuple[int, list[Row]]:
-        return self._page(MONITORS, limit, offset)
+        if self.of.team is not None:
+            return self._page(MONITORS, self.of, limit, offset)
+        total, ids = self._listed(limit, offset)
+        if not ids:
+            return total, []
+        return total, self._page(MONITORS, self.of.only("monitor_id", ids), limit, 0)[1]
 
     def incidents(
         self, owner: Owner | Literal["0"], of: Of
@@ -346,9 +374,11 @@ class Sums:
         """Per team, per monitor or in all (0), and kind."""
         wanted, params = of.sql()
         found: defaultdict[int, dict[str, Row]] = defaultdict(dict)
+        by_team = owner == "team_id" or "team_id" in wanted
+        incidents = INCIDENTS if by_team else INCIDENTS_OF_ANY_TEAM
         for row in self._rows(
             INCIDENT_SUMS.format(
-                owner=owner, incidents=INCIDENTS.format(wanted=wanted)
+                owner=owner, incidents=incidents.format(wanted=wanted)
             ),
             params,
         ):
@@ -365,10 +395,21 @@ class Sums:
         """Latency buckets and causes, per monitor."""
         return self._over_days(MAPS, of)
 
-    def _page(self, statement: str, limit: int, offset: int) -> tuple[int, list[Row]]:
+    def _page(
+        self, statement: str, of: Of, limit: int, offset: int
+    ) -> tuple[int, list[Row]]:
         page = {"limit": limit, "offset": min(offset, LARGEST_OFFSET)}
-        rows = self._over_days(statement, self.of, page)
+        rows = self._over_days(statement, of, page)
         return rows[0]["total"], [row for row in rows if row["id"] is not None]
+
+    def _listed(self, limit: int, offset: int) -> tuple[int, list[int]]:
+        page: Row = {"limit": limit, "offset": min(offset, LARGEST_OFFSET)}
+        live = ""
+        if self._live_from is not None:
+            found, params = daily.with_a_row(self._live_from, self._last, self._now)
+            live, page = f"UNION ({found})", params | page
+        rows = self._rows(LISTED.format(live=live), page)
+        return rows[0]["total"], [row["id"] for row in rows if row["id"] is not None]
 
     def _over_days(
         self, statement: str, of: Of, more: Row | None = None, **names: str
@@ -407,8 +448,8 @@ class Sums:
         )
 
     def _some_alive(self, of: Of, live_from: date) -> list[int] | None:
-        """The monitors that can have a day of `of` since `live_from`, None for too many
-        to list: the days of any other would be computed only to be left out. By id: of
+        """The monitors that can have a day of `of` since `live_from`, None for all of
+        them: the days of any other would be computed only to be left out. By id: of
         a subquery Postgres guesses the size, and it took 55 s, not 2, for 2,000
         monitors it guessed to be one. By their open periods, one each: a monitor that
         left a team since `live_from` began its own since."""
@@ -420,5 +461,5 @@ class Sums:
         found = MonitorTeamPeriod.objects.filter(
             Q(team_id__in=teams) | Q(since__gte=daily.start_of(live_from)),
             until__isnull=True,
-        ).values_list("monitor_id", flat=True)[: MOST_GIVEN + 1]
-        return None if len(found) > MOST_GIVEN else list(found)
+        ).values_list("monitor_id", flat=True)
+        return list(found)

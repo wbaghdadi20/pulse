@@ -6,7 +6,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from django.conf import settings
 from django.db import connection
@@ -245,15 +245,49 @@ def statement(
 ) -> tuple[str, dict[str, Any]]:
     """DAILY over the days from `first` to `last`, of every monitor alive in them,
     deleted ones included, or of those of `ids`; up to `now`."""
+    by_hour, params = _time("hour", first, last, now, ids)
+    line = settings.PULSE_LOW_COVERAGE_PERCENT
+    return DAILY.format(time=by_hour), {**params, "coverage_line": line}
+
+
+# Postgres runs no CTE that nothing reads: neither the checks nor `time`. A check stands
+# only for monitored time, but an hour summed up can be one nobody monitored: a check
+# saved after its monitor's deletion.
+WITH_A_ROW = """
+    WITH {time}
+    SELECT monitor_id FROM monitored
+    UNION
+    SELECT id FROM picked WHERE EXISTS (
+        SELECT FROM check_hours
+        WHERE monitor_id = picked.id AND judged_ms IS NOT NULL
+          AND hour >= %(start)s::timestamptz
+          AND hour < least((SELECT raw_from FROM cut), %(until)s::timestamptz)
+    )
+    {waiting}
+"""
+
+
+def with_a_row(first: date, last: date, now: datetime) -> tuple[str, dict[str, Any]]:
+    """The monitors statement() has a row of, without computing one."""
+    ctes, params = _time("day", first, last, now)
+    waiting = "UNION SELECT monitor_id FROM still_waiting" if params["waiting"] else ""
+    return WITH_A_ROW.format(time=ctes, waiting=waiting), params
+
+
+def _time(
+    unit: Literal["hour", "day"],
+    first: date,
+    last: date,
+    now: datetime,
+    ids: list[int] | None = None,
+) -> tuple[str, dict[str, Any]]:
     start, end = start_of(first), start_of(last) + DAY
     alive = Monitor.all_objects.filter(
         Q() if ids is None else Q(pk__in=ids),
         Q(deleted_at__isnull=True) | Q(deleted_at__gte=start),
         created_at__lt=end,
     )
-    by_hour, params = uptime.time_statement(alive, start, min(end, now), "hour")
-    line = settings.PULSE_LOW_COVERAGE_PERCENT
-    return DAILY.format(time=by_hour), {**params, "coverage_line": line}
+    return uptime.time_statement(alive, start, min(end, now), unit)
 
 
 def figures(first: date, last: date, now: datetime | None = None) -> list[DayFigures]:
