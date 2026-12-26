@@ -144,7 +144,7 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
           for monitor in longer.iterator(chunk_size=1):
               answered = len(JSONRenderer().render(monitor.assertions))
               if answered > 2048:
-                  print(organization.slug, monitor.pk, answered, monitor.name)
+                  print(organization.slug, monitor.pk, answered, ascii(monitor.name))
 
   EOF
   ```
