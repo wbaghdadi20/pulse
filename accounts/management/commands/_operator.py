@@ -15,6 +15,16 @@ def one_line(option: str, value: str) -> str:
     return value
 
 
+def shown(stored: str) -> str:
+    """Text somebody else chose, in quotes: a line break, a terminal escape or a quote
+    in it is printed as its code, so it can forge no part of the output."""
+    escaped = "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode()
+        for c in stored.replace("\\", r"\\").replace('"', r"\"")
+    )
+    return f'"{escaped}"'
+
+
 def ran_by(given: str | None) -> str:
     """The option, else PULSE_RAN_BY (make passes the host's login), else this
     process's user."""
