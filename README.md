@@ -2541,8 +2541,8 @@ Webhook body, for example:
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
 is what Pulse wrote when it opened the incident. `severity` is `info`, `warning` or
-`critical`: its monitor's when the incident opened, kept until it ends. Every monitor is
-`critical` until the API can change it. `downtime_seconds`, `null` in
+`critical`: its monitor's when the incident opened, kept until it ends. A monitor is
+`critical` unless its `severity` is set, by whoever may change it. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow; for an intermittent fault, how
 long until it was steady again, not how long it was down. Its name stays until the

@@ -635,6 +635,7 @@ AUDITED_FIELDS = (
     "degraded_latency_ms",
     "availability_target",
     "assertions",
+    "severity",
     "maintenance_until",
     "maintenance_started_at",
     "team_id",

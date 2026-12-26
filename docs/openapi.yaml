@@ -4033,6 +4033,7 @@ paths:
                       time_to_detect_s: 180
                       time_to_resolve_s: 120
                       assertions: null
+                      severity: critical
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4075,6 +4076,7 @@ paths:
                       time_to_detect_s: 180
                       time_to_resolve_s: 120
                       assertions: null
+                      severity: critical
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4255,6 +4257,7 @@ paths:
                   availability_target: '99.5'
                   timeout_s: 10
                   interval_s: 60
+                  severity: warning
                 summary: erp-login, in a team
         required: true
       security:
@@ -4291,6 +4294,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: null
@@ -4330,6 +4334,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: warning
                     is_public: false
                     created_at: '2026-12-01T10:15:02Z'
                     last_checked_at: null
@@ -4647,6 +4652,7 @@ paths:
                       time_to_detect_s: 180
                       time_to_resolve_s: 120
                       assertions: null
+                      severity: critical
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4798,6 +4804,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -4895,6 +4902,8 @@ paths:
 
         Availability target: `availability_target`, a percent from 90 to 99.999, is what the reliability report judges this monitor by; `null` removes it. Its team's target does not apply to it. A change is dated from the next UTC day, `availability_target_from`; the last one of a day replaces those before it, and sending the target in force cancels it.
 
+        Severity: `severity` applies to the incidents that open after the change; one already open keeps its own. The organization's routes read it: lowering it can take the monitor's alerts away from a destination that gets only the more severe.
+
         Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many as always. After the deploy, send `null` to end it sooner.
 
         A member of the monitor's team may set an end at most 24 hours after the window's start, `maintenance_started_at`, which moving the end keeps: renewing a window does not go past it. A later end needs the lead of the team, an admin or the owner. Anyone who may change the monitor may shorten or end any window. Nobody sets an end more than 92 days from now.
@@ -4953,6 +4962,10 @@ paths:
                 value:
                   degraded_latency_ms: 1500
                 summary: slow above 1.5 s
+              NotWorthWakingAnyone:
+                value:
+                  severity: info
+                summary: not worth waking anyone
               A99.9%Target:
                 value:
                   availability_target: '99.9'
@@ -4991,6 +5004,7 @@ paths:
                     time_to_detect_s: 900
                     time_to_resolve_s: 600
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5423,6 +5437,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5634,6 +5649,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5856,6 +5872,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -13642,6 +13659,13 @@ components:
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'How much an incident of it matters: `info`, `warning` or `critical`
+            (a new monitor''s, unless sent). An incident keeps the one its monitor
+            had when it opened. The organization''s routes can send only the more
+            severe to a destination.'
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -13738,6 +13762,7 @@ components:
       - name
       - next_check_at
       - purge_after
+      - severity
       - stale
       - state
       - team
@@ -15147,6 +15172,13 @@ components:
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'How much an incident of it matters: `info`, `warning` or `critical`
+            (a new monitor''s, unless sent). An incident keeps the one its monitor
+            had when it opened. The organization''s routes can send only the more
+            severe to a destination.'
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -15227,6 +15259,7 @@ components:
       - method
       - name
       - next_check_at
+      - severity
       - stale
       - state
       - team
@@ -15382,6 +15415,13 @@ components:
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'How much an incident of it matters: `info`, `warning` or `critical`
+            (a new monitor''s, unless sent). An incident keeps the one its monitor
+            had when it opened. The organization''s routes can send only the more
+            severe to a destination.'
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -15918,6 +15958,13 @@ components:
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'How much an incident of it matters: `info`, `warning` or `critical`
+            (a new monitor''s, unless sent). An incident keeps the one its monitor
+            had when it opened. The organization''s routes can send only the more
+            severe to a destination.'
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -16794,6 +16841,12 @@ components:
       - id
       - label
       - last_used_at
+    SeverityEnum:
+      enum:
+      - info
+      - warning
+      - critical
+      type: string
     SignedUp:
       type: object
       description: The new account, and the organization it now owns or the invite's
