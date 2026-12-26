@@ -515,6 +515,9 @@ jobs:
       PULSE_ALLOWED_PRIVATE_HOSTS: localhost
       # The drill's catcher, on the host's port 8001, receives its alerts.
       PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS: 127.0.0.1
+      # The most both releases accept: the drill logs in more often than a person, and
+      # at the default (5) waits for the next minute. The compose job checks the default.
+      PULSE_AUTH_RATE_LIMIT_PER_MINUTE: "60"
       OASDIFF_VERSION: 1.41.0
       OASDIFF_SHA256: 96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7
 
