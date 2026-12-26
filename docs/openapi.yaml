@@ -67,8 +67,8 @@ info:
     4. Before it expires, `POST /token/refresh` with the refresh token answers new ones.
        Each refresh token works once: keep the newest, and refresh one at a time. One
        sent again ends the session, as a stolen copy would.
-    5. A session ends 30 days after its login, however often it is refreshed: then log
-       in again.
+    5. A session ends 30 days after its login, however often it is refreshed, or 7 days
+       after its last login, refresh or `POST /reauth`: then log in again.
     6. `POST /logout` ends it sooner. `GET /me/sessions` lists your sessions, and
        `DELETE /me/sessions/<id>` ends one, for example a lost device's. You have at
        most 10: an 11th login ends the one unused longest, unless it was used within
@@ -468,7 +468,7 @@ paths:
     post:
       operationId: login
       description: |-
-        Opens a session of 30 days and answers its first tokens. Send the access token on every other call as `Authorization: Bearer <access_token>`; on `/docs`, paste it into Authorize. It is valid for `expires_in` seconds, 15 minutes unless the server is set otherwise. Before it expires, send the refresh token to `POST /token/refresh` for new ones. The session ends 30 days after this login however often it is refreshed: then log in again.
+        Opens a session of 30 days and answers its first tokens. Send the access token on every other call as `Authorization: Bearer <access_token>`; on `/docs`, paste it into Authorize. It is valid for `expires_in` seconds, 15 minutes unless the server is set otherwise. Before it expires, send the refresh token to `POST /token/refresh` for new ones. The session ends 30 days after this login however often it is refreshed, or sooner, once 7 days pass without a refresh or a `POST /reauth`: then log in again. `refresh_expires_in` counts down to the 30 days only.
 
         While someone sends wrong passwords for your email, every login for it answers 429 until the minute ends, the right password included. If that keeps you out, the server's operator can give you a `recovery_proof`, after checking it is you: send it with your email and password. The password is still checked, and so is the limit per address.
 
@@ -712,7 +712,7 @@ paths:
     post:
       operationId: token_refresh
       description: |-
-        Answers a new access token and a new refresh token, as `POST /login` does; the refresh token sent stops working. No access token is needed. The session still ends 30 days after its login, and `refresh_expires_in` counts down to it.
+        Answers a new access token and a new refresh token, as `POST /login` does; the refresh token sent stops working. No access token is needed. The session still ends 30 days after its login, and `refresh_expires_in` counts down to it. A session not used for 7 days (no login, refresh or `POST /reauth`) ends sooner: its refresh token then answers 401, whatever `refresh_expires_in` said.
 
         **Refresh one at a time, and keep only the newest refresh token.** A refresh token sent a second time is taken for a stolen copy: the session ends, for whoever holds its tokens, and the answer is 401. Two refreshes at once with the same token, or a lost answer refreshed again, do that too: log in again. A 401 here is always the same answer.
       summary: 'Refresh: new tokens for a refresh token'
@@ -15908,13 +15908,14 @@ components:
           type: string
           format: date-time
           readOnly: true
-          description: The last login, refresh or password confirmation of it.
+          description: The last login, refresh or password confirmation of it. The
+            session ends 7 days after it, if that is before `expires_at`.
         expires_at:
           type: string
           format: date-time
           readOnly: true
-          description: '30 days after the login: it ends then, however often it is
-            refreshed.'
+          description: '30 days after the login: it ends then at the latest, however
+            often it is refreshed.'
         current:
           type: boolean
           readOnly: true
@@ -16422,8 +16423,9 @@ components:
           description: Send it to `POST /token/refresh` for new tokens. It works once.
         refresh_expires_in:
           type: integer
-          description: 'Seconds the refresh token is valid for: until 30 days after
-            the login, however often it is refreshed.'
+          description: Seconds until 30 days after the login, however often it is
+            refreshed. The refresh token stops working sooner if the session is not
+            used for 7 days.
       required:
       - access_token
       - expires_in

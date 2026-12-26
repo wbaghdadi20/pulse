@@ -881,8 +881,8 @@ erDiagram
         bigint user_id FK "cascade"
         varchar label "the User-Agent, 100 characters"
         timestamptz created_at "the login, the auth_time claim"
-        timestamptz last_used_at "login and refresh only"
-        timestamptz expires_at "created_at plus 30 days, never moved"
+        timestamptz last_used_at "login, refresh and /reauth only"
+        timestamptz expires_at "created_at plus 30 days, never moved; it ends sooner 7 days after last_used_at"
         timestamptz revoked_at "nullable"
         timestamptz mfa_at "nullable: when a second factor was last proven, database clock"
     }
@@ -1264,8 +1264,8 @@ monitor cascades to its checks, hourly sums, incidents and alerts. Deleting a te
 deletes its `team_members` rows in Postgres, and is refused while a monitor, or an
 API key neither revoked nor expired, is in it; its ended keys are deleted with it.
 An API key is kept 90 days after it is revoked or expires, then deleted by a daily
-task in each organization. A session is
-kept for 30 days after it ends, then deleted by a daily task with its refresh
+task in each organization. A session ends 30 days after its login, or 7 days after
+its last use, and is kept for 30 days after it ends, then deleted by a daily task with its refresh
 tokens; a person has at most 10 open, besides those used in the last access-token
 lifetime, and never more than 20. A check is kept
 for a week and its hour's sums for 91 days, so `checks` and `check_hours` depend on
@@ -1566,7 +1566,7 @@ sequenceDiagram
 
     Client->>T: POST /token/refresh, refresh_token, no access token
     T->>S: refresh(token), within the API's 60 a minute per address
-    S->>DB: BEGIN, then UPDATE refresh_tokens SET used_at = now WHERE hash = sha256(token) AND used_at IS NULL AND not past its end, of a session not revoked and not past its end, RETURNING the session
+    S->>DB: BEGIN, then UPDATE refresh_tokens SET used_at = now WHERE hash = sha256(token) AND used_at IS NULL AND not past its end, of a session not revoked, not past its end and used in the last 7 days, RETURNING the session
     alt a row came back: the first use
         S->>DB: UPDATE sessions SET last_used_at WHERE still open, INSERT the next refresh token, COMMIT
         S-->>Client: 200, a new access token (auth_time the login, via refresh) and refresh token
@@ -1586,8 +1586,8 @@ is one raw `UPDATE`: [ADR 0030](docs/adr/0030-sessions.md).
 ### Logout and ending a session
 
 `POST /logout`, `POST /logout/all` and `DELETE /me/sessions/<id>` each run one
-`UPDATE sessions SET revoked_at = now` (the token's session; every open one of the
-caller; the one named, if it is the caller's and open) and `INSERT` one `logout`
+`UPDATE sessions SET revoked_at = now` (the token's session; every one of the
+caller not past its 30 days, the unused ones too; the one named, if it is the caller's and open) and `INSERT` one `logout`
 event, in one transaction. Nothing else is needed: the session check of every
 request, in every process, refuses the ended session's access token from its next
 request, and the refresh claim refuses its refresh token. An id that matched no
@@ -2797,7 +2797,7 @@ table after them lists every record.
 | [0027](docs/adr/0027-cors-for-the-status-api.md) | CORS for the status API: every website may read it |
 | [0028](docs/adr/0028-api-documentation.md) | API documentation generated from the code, committed, checked by CI, public, with no CDN |
 | [0029](docs/adr/0029-backups.md) | A daily `pg_dump` of the whole database, kept a week, restored by make targets that can each be undone; amended 2026-12-03: an organization restored alone comes back without its invites; amended 2026-12-14: off-site copies are ADR 0052's; amended 2026-12-15: an account restored with its organization brings its second factor and recovery codes |
-| [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache |
+| [0030](docs/adr/0030-sessions.md) | Sessions of 30 days, fixed; access tokens of 15 minutes; refresh tokens that work once, and a reuse ends the session; amended: logout, at most 10 sessions a person, ended ones deleted after 30 days; amended: a recent password for sensitive actions, `/reauth`; amended: the limit spares sessions in use, account events kept 90 days, used refresh tokens kept with their session, the session list and activity kept by no cache; amended: a session ends after 7 days without use |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks |
 | [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | An organization is its integer id inside the database (schema `org_<id>`) and a random public id outside; the slug is only its name in URLs |
 | [0034](docs/adr/0034-teams.md) | Accepted, built in part (amended 2026-12-02: the tables, a monitor's team and contact, reading teams; amended 2026-12-03: creating, renaming and deleting teams, moving monitors; then a team's people, adding by email, leaving, the lock order and the caller's teams): teams in each organization's schema; a monitor in at most one, none meaning the organization's, changed by the owner and admins; no default team, no backfill; the assignee renamed `contact`, the person to ask |
@@ -2884,7 +2884,7 @@ request.
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep its ordinary logins waiting, the owner's too, for as long as they go on; open sessions keep working and can still confirm the password; an owner with none left asks the operator for a recovery proof | accepted: slow down, never lock; the operator's proof is the way in (ADR 0016) |
 | A wrong password on an existing account takes a little longer than on an unknown email | the `login_failed` INSERT, about 2 ms next to argon2's tens; signup's 409 already tells who has an account | accepted |
 | Account events are kept 90 days, and anyone can add some | `login_failed`, which anyone can cause, up to 10 a minute per email, and `reauth_failed`, up to 10 a minute per held session, grow the person's events and `/me/activity`'s count, up to about 1.3 million rows for an email failed at all day for 90 days | accepted: ADR 0030, amendment "Review follow-ups" |
-| A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), the owner ends it (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login | accepted: ADR 0030 |
+| A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), the owner ends it (`DELETE /me/sessions/<id>`), or the session's end: 7 days after its last use, whoever's, and 30 days after the login at the latest | accepted: ADR 0030 |
 | The used refresh tokens of an open session are kept | a session refreshed every 15 minutes holds about 2,880 rows, about 0.85 MB, for at most 60 days, and one refreshed sooner holds more: nothing caps a session's rows but the general limit, 60 refreshes a minute per address; deleting them sooner would let a thief who took over a session keep it when its owner comes back later than that | accepted: ADR 0030, amendment "Review follow-ups" |
 | A client that refreshes twice at once, or loses a refresh's answer, logs itself out | strict reuse detection cannot tell it from a theft | accepted: ADR 0030 |
 | Checks do not follow redirects | a URL that redirects records the 3xx | not scheduled: judge every hop, ADR 0015 |

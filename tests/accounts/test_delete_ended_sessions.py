@@ -26,14 +26,21 @@ def alice() -> User:
     return User.objects.create_user("alice@example.com")
 
 
-def opened(user: User, at: datetime, revoked: datetime | None = None) -> Session:
+def opened(
+    user: User,
+    at: datetime,
+    revoked: datetime | None = None,
+    last_used: datetime | None = None,
+) -> Session:
     """A session opened at `at` (it ends 30 days later), revoked at `revoked`, with
-    one refresh token used and the next one."""
+    one refresh token used and the next one. Used until it ended, or `last_used`."""
     login = services.start_session(user, now=at)
     services.refresh(login.refresh_token, now=at + timedelta(minutes=15))
     session = Session.objects.get(pk=session_id_of(login.access_token))
-    if revoked is not None:
-        Session.objects.filter(pk=session.pk).update(revoked_at=revoked)
+    end = min(session.expires_at, revoked or NOW)
+    Session.objects.filter(pk=session.pk).update(
+        revoked_at=revoked, last_used_at=last_used or end
+    )
     return session
 
 
@@ -63,6 +70,22 @@ def test_only_sessions_ended_more_than_30_days_ago_go(alice):
     assert revoked_31_days_ago not in left(alice)
     assert expired_31_days_ago not in left(alice)
     assert revoked_lately_expired_long_ago not in left(alice), "ended when it expired"
+
+
+def test_a_session_unused_for_a_week_ended_when_the_week_did(alice):
+    unused_36_days = opened(alice, NOW - 45 * DAY, last_used=NOW - 36 * DAY)
+    unused_37_days = opened(alice, NOW - 45 * DAY, last_used=NOW - 37 * DAY)
+    unused_38_days = opened(alice, NOW - 45 * DAY, last_used=NOW - 38 * DAY)
+    revoked_since = opened(
+        alice, NOW - 45 * DAY, revoked=NOW - DAY, last_used=NOW - 38 * DAY
+    )
+
+    with CaptureQueriesContext(connection) as queries:
+        assert services.delete_ended_sessions(now=NOW) == 2
+
+    assert len(queries) == 1
+    assert left(alice) == {unused_36_days, unused_37_days}
+    assert not {unused_38_days, revoked_since} & left(alice)
 
 
 def test_their_refresh_tokens_go_with_them_and_the_events_stay(alice):

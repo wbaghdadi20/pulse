@@ -122,14 +122,15 @@ fields are write-only; tokens never in a URL's path or query (mailed links carry
 ## 6. Authentication and sessions (ADRs 0013, 0030; SECURITY.md 1, 8)
 
 Every endpoint needs a token unless it is a `PublicAPIView`; HS256 with the algorithm and required claims fixed
-(`accounts/tokens.py`); the session checked on every request; a refresh token works once, and its reuse ends the
-session; sensitive actions need a password typed in the last 5 minutes, and for an account with a second factor a
-code typed for the same token (`mfa_time`, ADR 0056); `sessions.mfa_at` says whether a session proved the factor.
+(`accounts/tokens.py`); the session checked on every request, by one rule (`accounts.models.is_open`: not revoked,
+before its 30 days end, used in the last 7 days); a refresh token works once, and its reuse ends the session;
+sensitive actions need a password typed in the last 5 minutes, and for an account with a second factor a code typed
+for the same token (`mfa_time`, ADR 0056); `sessions.mfa_at` says whether a session proved the factor.
 
 - **Held by**: `tests/accounts/` (`test_authentication.py`, `test_refresh_race.py`, `test_reauth.py`,
   `test_recent_password.py`, `test_logout.py`, `test_session_limit.py`, `test_mfa_enrol.py`, `test_mfa_reauth.py`,
-  `test_mfa_secrets.py`, `test_mfa_login.py`, `test_mfa_races.py`), the public routes in the every-route test,
-  and for API keys `tests/apikeys/test_authentication.py`, `test_key_races.py` (a revoke on another connection ends
+  `test_mfa_secrets.py`, `test_mfa_login.py`, `test_mfa_races.py`, `test_unused_sessions.py`), the public routes in
+  the every-route test, and for API keys `tests/apikeys/test_authentication.py`, `test_key_races.py` (a revoke on another connection ends
   the key's next request) and the globex key caller in the every-route test (401 on every acme route).
 - **Look for**: a new `PublicAPIView` or `permission_classes = []`; the algorithm read from the token; a claim no
   longer required; a refresh that does not rotate; a sensitive action without `sensitive(...)`; a session check

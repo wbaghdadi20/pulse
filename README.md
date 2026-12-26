@@ -348,8 +348,8 @@ out are listed in _Moved sections_, at the end.
 
    The body is in double quotes so that the shell puts in `$REFRESH`; the `\"`
    are the JSON's own quotes. A refreshed token still acts as the owner, but never
-   counts as a recent password. After 30 days, or a 401 from the refresh, log in
-   again with the password and a code, as above.
+   counts as a recent password. After 30 days, 7 days without a refresh, or a 401
+   from the refresh, log in again with the password and a code, as above.
 
    Or, instead of this step and the next, `make seed` creates two development
    organizations with their owners, `acme` (with an account for each kind of
@@ -455,7 +455,10 @@ plus `IsAuthenticated` as the default permission
 "refresh_expires_in": 2592000}`. Before the access token expires,
 `POST /token/refresh` with `{"refresh_token": ...}` answers the same body with new
 tokens, and the refresh token sent stops working. However often it is refreshed,
-the session ends 30 days after the login; `refresh_expires_in` counts down to it
+the session ends 30 days after the login; `refresh_expires_in` counts down to it.
+It ends sooner once it is not used for 7 days: a use is a login, a refresh or a
+`POST /reauth`, not an ordinary request. A client left alone for a week then gets
+a 401 from its refresh and logs in again
 ([ADR 0030](docs/adr/0030-sessions.md)).
 
 - **Refresh one at a time, and keep only the newest refresh token.** A refresh
@@ -3470,9 +3473,10 @@ period; why, and what would repair the lost alert better:
   usual cause is an environment variable, or a host that is `localhost` on the
   runner and a service name in Compose.
 - **401 on every request**: the access token expired (15 minutes by default):
-  refresh it or log in again. Or its session ended: 30 days after the login, or
-  revoked because one of its refresh tokens was sent twice (a `refresh token
-  reused` warning in the api's log). Log in again.
+  refresh it or log in again. Or its session ended: 30 days after the login, 7
+  days after its last login, refresh or `/reauth`, or revoked because one of its
+  refresh tokens was sent twice (a `refresh token reused` warning in the api's
+  log). Log in again.
 - **429 Too Many Requests**: the rate limit. `Retry-After` says how many seconds
   are left in the minute. A 429 on `/login` with the right password, from an
   address that has not tried 5 times: someone has made 10 wrong guesses at that

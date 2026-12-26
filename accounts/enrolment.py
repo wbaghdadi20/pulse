@@ -24,7 +24,7 @@ from .errors import (
     SessionEnded,
     WrongConfirmationCode,
 )
-from .models import AccountEvent, Session, User, session_is_open
+from .models import AccountEvent, Session, User, is_revocable, session_is_open
 from .services import lock_person, record_event, require_recent_password_under_lock
 
 log = logging.getLogger(__name__)
@@ -105,12 +105,10 @@ def remove(
         if any(role_needs_second_factor(role) for role in roles_held_by(user)):
             raise MfaRequiredForRole
         mfa.forget(user.pk)
-        open_sessions = Session.objects.filter(
-            user_id=user.pk, revoked_at__isnull=True, expires_at__gt=now
-        )
+        sessions = Session.objects.filter(is_revocable(now), user_id=user.pk)
         session_id = access.claims.session_id
-        open_sessions.exclude(pk=session_id).update(revoked_at=now)
-        open_sessions.filter(pk=session_id).update(mfa_at=None)
+        sessions.exclude(pk=session_id).update(revoked_at=now)
+        sessions.filter(pk=session_id).update(mfa_at=None)
         mfa_notices.queue(
             record_event(user.pk, AccountEvent.Action.MFA_REMOVED, address, now)
         )
@@ -129,9 +127,9 @@ def reset_by_operator(
         if not mfa.is_enrolled(user.pk):
             raise NoSecondFactor
         mfa.forget(user.pk)
-        ended = Session.objects.filter(
-            user_id=user.pk, revoked_at__isnull=True, expires_at__gt=now
-        ).update(revoked_at=now)
+        ended = Session.objects.filter(is_revocable(now), user_id=user.pk).update(
+            revoked_at=now
+        )
         mfa_notices.queue(
             record_event(user.pk, AccountEvent.Action.MFA_RESET_BY_OPERATOR, None, now)
         )

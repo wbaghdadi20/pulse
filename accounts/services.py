@@ -49,14 +49,17 @@ from .errors import (
 )
 from .models import (
     LABEL_MAX_LENGTH,
+    SESSION_IDLE_LIFETIME,
+    SESSION_LIFETIME,
     AccountEvent,
     RefreshToken,
     Session,
     User,
+    is_open,
+    is_revocable,
     session_is_open,
 )
 
-SESSION_LIFETIME = timedelta(days=30)
 REFRESH_TOKEN_LIFETIME = timedelta(days=30)
 MAX_SESSIONS = 10
 MAX_SESSIONS_WITH_THOSE_IN_USE = 20
@@ -364,6 +367,7 @@ UPDATE refresh_tokens AS t SET used_at = %(now)s
 FROM sessions AS s
 WHERE t.token_hash = %(hash)s AND t.used_at IS NULL AND t.expires_at > %(now)s
   AND s.id = t.session_id AND s.revoked_at IS NULL AND s.expires_at > %(now)s
+  AND s.last_used_at > %(unused_since)s
 RETURNING s.id, s.user_id, s.created_at, s.expires_at
 """
 
@@ -378,7 +382,14 @@ def refresh(
     digest = tokens.refresh_token_hash(refresh_token)
     with transaction.atomic():
         with connection.cursor() as cursor:
-            cursor.execute(_CLAIM, {"now": now, "hash": digest})
+            cursor.execute(
+                _CLAIM,
+                {
+                    "now": now,
+                    "unused_since": now - SESSION_IDLE_LIFETIME,
+                    "hash": digest,
+                },
+            )
             claimed = cursor.fetchone()
         if claimed is not None:
             session_id, user_id, login_at, session_expires_at = claimed
@@ -555,9 +566,9 @@ def open_sessions(user_id: int, now: datetime | None = None) -> list[Session]:
 
 
 def _open_sessions_of(user_id: int, now: datetime) -> QuerySet[Session]:
-    return Session.objects.filter(
-        user_id=user_id, revoked_at__isnull=True, expires_at__gt=now
-    ).order_by("-last_used_at", "-created_at", "-pk")
+    return Session.objects.filter(is_open(now), user_id=user_id).order_by(
+        "-last_used_at", "-created_at", "-pk"
+    )
 
 
 def log_out(
@@ -595,7 +606,9 @@ def log_out_everywhere(
 ) -> int:
     now = now or timezone.now()
     with transaction.atomic():
-        ended = _open_sessions_of(user_id, now).update(revoked_at=now)
+        ended = Session.objects.filter(is_revocable(now), user_id=user_id).update(
+            revoked_at=now
+        )
         if ended:
             record_event(user_id, AccountEvent.Action.LOGOUT, address, now)
     return ended
@@ -605,7 +618,11 @@ def delete_ended_sessions(now: datetime | None = None) -> int:
     now = now or timezone.now()
     before = now - ENDED_SESSION_KEPT
     deleted = delete_at_once(
-        Session.objects.filter(Q(revoked_at__lt=before) | Q(expires_at__lt=before))
+        Session.objects.filter(
+            Q(revoked_at__lt=before)
+            | Q(expires_at__lt=before)
+            | Q(last_used_at__lt=before - SESSION_IDLE_LIFETIME)
+        )
     )
     log.info("deleted %d ended sessions", deleted)
     return deleted
@@ -623,8 +640,7 @@ def delete_old_account_events(now: datetime | None = None) -> int:
 def end_every_session(operator: str, ran_by: str, now: datetime | None = None) -> int:
     now = now or timezone.now()
     with transaction.atomic():
-        ended = Session.objects.filter(revoked_at__isnull=True, expires_at__gt=now)
-        count = ended.update(revoked_at=now)
+        count = Session.objects.filter(is_revocable(now)).update(revoked_at=now)
         operator_log.record(
             operator,
             OperatorAction.SESSIONS_ENDED,

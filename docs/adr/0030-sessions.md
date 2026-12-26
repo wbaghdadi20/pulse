@@ -1,8 +1,8 @@
 # 30. Sessions: 30 days fixed, access tokens of 15 minutes, refresh tokens that work once
 
 - Status: accepted, amended 2026-11-27 (Logout and session list), 2026-11-27
-  (Password check, guessing limits, activity), 2026-12-01 (Review follow-ups) and
-  2026-12-15 (A recent code)
+  (Password check, guessing limits, activity), 2026-12-01 (Review follow-ups),
+  2026-12-15 (A recent code) and 2026-12-26 (Unused sessions)
 - Date: 2026-11-27 (Rotating sessions)
 
 ## Context
@@ -125,7 +125,8 @@ and a way to notice a copy being used.
   amendment below.)
 - A stolen refresh token works until its owner next refreshes, which ends the
   session for both, or until the session's end if the owner never does. (Since
-  the amendment below, also until the owner ends that session.)
+  the amendment below, also until the owner ends that session; since "Unused
+  sessions", the end comes 7 days after the session's last use.)
 - Rotating `PULSE_JWT_SECRET` no longer logs everyone out: access tokens fail, but
   refresh tokens are not signed with it, so the next refresh answers tokens signed
   with the new secret. After a leak of the secret, change it first: only that stops
@@ -572,7 +573,7 @@ Raised in review and left out on purpose. Each comes back on its trigger:
   session to fill, and the id outlives its session's deletion. Signal: a client
   that shows the activity next to the session list, or a person asking which
   device a logout ended.
-- **Inactivity expiry**, which RFC 9700 §4.14.2 asks for ("Refresh tokens SHOULD
+- **Inactivity expiry** (done: see "Unused sessions"), which RFC 9700 §4.14.2 asks for ("Refresh tokens SHOULD
   expire if the client has been inactive for some time"). Accepted for now: a
   refresh token copied from a device that is then left unused works until its
   session's 30 days end, unless its owner ends that session. Signal: a theft found
@@ -645,3 +646,61 @@ it never counts as a recent password.
   without it, which reads as not proven (ADR 0041).
 
 When to revisit: as ADR 0056 says.
+
+## Amended 2026-12-26 (Unused sessions)
+
+A session now ends 7 days after its last use, as well as 30 days after its login.
+A refresh token copied from a laptop that is then put away used to work for up to
+30 days, and reuse detection never fired, because the owner never refreshed again.
+RFC 9700 §4.14.2 asks for this ("Refresh tokens SHOULD expire if the client has
+been inactive for some time"), and OWASP's session guidance asks for both an idle
+and an absolute timeout.
+
+- **Unused** means no login, refresh or `/reauth` for `SESSION_IDLE_LIFETIME`, 7
+  days: `last_used_at`, which each of the three sets. An ordinary request still
+  writes nothing. Whatever issues an access token sets it, and an access token
+  lives at most a day (the bound of `PULSE_JWT_TTL_SECONDS`), so one in
+  use is never cut short.
+- **One definition.** `accounts.models.is_open` holds the three conditions (not
+  revoked, before its end, used in the last 7 days). Every request, `/reauth`,
+  logging out, the session list and the limit of 10 use it; the claim of a refresh
+  repeats it in its SQL.
+- **Ended, not revoked.** Nothing is written when a session goes unused, as when it
+  passes its 30 days. Its refresh answers the 401 of every refused refresh and
+  writes nothing, and a used token of it sent again is not a reuse.
+- `expires_at` and `refresh_expires_in` stay the end 30 days after the login.
+- **Deleted 30 days after it ended**, like every ended session, in the same one
+  `DELETE`: 37 days after its last use at the latest.
+- No migration. Sessions already unused for 7 days when this release starts end
+  then.
+
+| How long a session lasts unused | Gives | Costs |
+| --- | --- | --- |
+| **7 days** | a copied token stops within a week of the last use; a weekend, or a long one, logs nobody out; Okta's default for unused refresh tokens | someone back from a week's holiday logs in again; an on-call engineer still gets alerts, which go to destinations |
+| 1 day | a copied token is worth a day | everybody logs in again every Monday |
+| 14 days | two weeks' holiday logs nobody out | twice as long for a thief |
+| No limit, as before | one login a month | a copied token works for up to 30 days, unseen |
+| A setting for each operator | tuned per installation | a bound, a check and a value to explain, which nobody has asked for; if one does, both lifetimes become settings together |
+| A limit per organization | a client sets its own | a session belongs to a person and reaches every organization they are in, so the rule would be checked on entering each one |
+
+| What ending every session does to the unused ones | Gives | Costs |
+| --- | --- | --- |
+| **Revokes them too** (`POST /logout/all`, `make end-sessions`, a second factor removed or reset; a password reset already did) | what was asked for is written: nothing opens one again | the count an operator sees includes sessions the person's list no longer shows |
+| Only the open ones | the count matches the list | nothing marks an unused session as ended, so a rollback to the previous release, which has no such limit, or a longer limit later, would open it again after a theft was answered with `make end-sessions` |
+
+Known limits:
+
+- A thief who refreshes at least once a week keeps the session until its 30 days
+  end, if the owner never refreshes or ends it.
+- The previous release does not know the limit: while it runs beside this one, and
+  after a rollback, it accepts a session unused for more than 7 days, and a refresh
+  there is a use, which this release then honours.
+- A client is not told when its session will go unused: it reads `last_used_at` in
+  `GET /me/sessions`, or handles the 401.
+
+When to revisit:
+
+- **The 7 days.** Signal: people asking to stay logged in longer on a device they
+  trust; or `refresh_reused` events that show stolen tokens being used within the
+  week, which asks for a shorter limit.
+- **A limit per organization.** Signal: a client that asks for its own.

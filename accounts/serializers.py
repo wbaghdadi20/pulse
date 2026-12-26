@@ -280,8 +280,9 @@ class TokenSerializer(AccessTokenSerializer):
         help_text="Send it to `POST /token/refresh` for new tokens. It works once."
     )
     refresh_expires_in = serializers.IntegerField(
-        help_text="Seconds the refresh token is valid for: until 30 days after the "
-        "login, however often it is refreshed."
+        help_text="Seconds until 30 days after the login, however often it is "
+        "refreshed. The refresh token stops working sooner if the session is not "
+        "used for 7 days."
     )
 
 
@@ -304,11 +305,13 @@ class SessionSerializer(serializers.ModelSerializer[Session]):
             },
             "created_at": {"help_text": "The login."},
             "last_used_at": {
-                "help_text": "The last login, refresh or password confirmation of it."
+                "help_text": "The last login, refresh or password confirmation of "
+                "it. The session ends 7 days after it, if that is before "
+                "`expires_at`."
             },
             "expires_at": {
-                "help_text": "30 days after the login: it ends then, however often "
-                "it is refreshed."
+                "help_text": "30 days after the login: it ends then at the latest, "
+                "however often it is refreshed."
             },
         }
 

@@ -47,7 +47,8 @@ credentials at all.
   on (404 otherwise): the first mails a link to an account's own address and
   answers the same 202 for every email; the second sets a password with that
   link's token (section 8).
-- Login opens a session of 30 days and returns an access token, a JWT (HS256,
+- Login opens a session of 30 days, which ends sooner after 7 days without use,
+  and returns an access token, a JWT (HS256,
   signed with `PULSE_JWT_SECRET`, valid for `PULSE_JWT_TTL_SECONDS`, 15 minutes by
   default), and a refresh token. `accounts.authentication.JWTAuthentication` reads
   the access token from `Authorization: Bearer <token>`.
@@ -64,8 +65,8 @@ credentials at all.
   until it expires. A recovery proof sent at the first step is spent by the
   second.
 - **Tokens can be revoked.** Each access token names its session (`sid`), and
-  every request checks in Postgres that the session is neither revoked nor past
-  its end, in the query that already loads the user: an ended session's token
+  every request checks in Postgres that the session is neither revoked, past
+  its end nor unused for 7 days, in the query that already loads the user: an ended session's token
   answers 401 from its next request, in every process. A token without `sid`, as
   issued before sessions, answers 401.
 - A refresh token works once (`POST /token/refresh`), and only its sha256 is
@@ -74,6 +75,12 @@ credentials at all.
   of a stolen refresh token and its owner's copy, whichever is used second ends
   the thief's access too ([ADR 0030](docs/adr/0030-sessions.md)). Tokens are never
   logged, and the login and refresh answers carry `Cache-Control: no-store`.
+- **A session nobody uses ends after 7 days**, counted from its last login, refresh
+  or `/reauth`: a refresh token copied from a device that is then put away stops
+  working within a week, not a month. Its 401 writes nothing and is not a reuse.
+  Ending every session (`POST /logout/all`, `make end-sessions`, a second factor
+  removed or reset, a password reset) revokes the unused ones too, so none comes
+  back under the previous release ([ADR 0030](docs/adr/0030-sessions.md)).
 - **A lost device can be cut off.** `GET /me/sessions` lists the caller's open
   sessions, each labelled with the User-Agent of its login, and
   `DELETE /me/sessions/<id>` ends one: from its next request, its access token and
@@ -175,7 +182,8 @@ not are exactly the ten above. A new route is protected unless that list changes
 `tests/accounts/test_tokens.py` covers expiry, a wrong secret, an edited payload,
 `alg: none`, another algorithm and missing or wrong claims.
 `tests/accounts/test_sessions.py` and `test_refresh.py` cover a revoked or expired
-session, reuse, and a refresh token past its own end; `test_refresh_race.py` sends
+session, reuse, and a refresh token past its own end; `test_unused_sessions.py` a
+session unused for 7 days; `test_refresh_race.py` sends
 one refresh token from several connections at once: exactly one gets tokens, and
 the session ends once. `test_logout.py` and `test_session_list.py` cover logging
 out, ending a session, and that another person's session is a 404 and stays open;
@@ -1185,8 +1193,8 @@ POST /token/refresh: 404
 the copy, on /t/acme/monitors/: 200
 ```
 
-**The fix.** A login is a session of 30 days in Postgres, with an access token
-of 15 minutes and a refresh token that works once
+**The fix.** A login is a session of 30 days in Postgres, or of 7 days without
+use, with an access token of 15 minutes and a refresh token that works once
 ([ADR 0030](docs/adr/0030-sessions.md)):
 
 - For an account with a second factor, the password alone gives no tokens (section
@@ -1884,7 +1892,7 @@ A restore must not hand an organization's data or access to someone else
 | A host's digests rest on GitHub | `deploy/release` trusts GitHub's TLS, immutable releases (a repository setting: turned off, the asset becomes editable) and the checkout's `origin`. Someone with write access to the repository can publish a new release with digests of their choosing; who may is a matter of tag rules and environments. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen access token less than 5 minutes after its owner's password can add a receiver of alerts | an admin's token from a password login counts as a recent password until then: it can make, restore or switch back on a destination, or give one a new URL. After that, or from a refresh, each of those answers `reauth_required` ([ADR 0046](docs/adr/0046-destinations.md)) |
-| A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
+| A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end: 7 days after its last use, by the owner or the thief, and 30 days after the login at the latest. A thief who refreshes at least once a week keeps it for the 30 days if the owner never comes back ([ADR 0030](docs/adr/0030-sessions.md)) |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
 | Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |
 | Whoever can run commands in the `api` container can reset a second factor | that is a host administrator, who already holds the database. A reset is what someone holding only a stolen password would ask for, so `make mfa-reset` waits for acksession's identity check (docs/OPERATIONS.md, _Resetting someone's second factor_); the person is mailed when Pulse sends mail, every session of theirs ends, and the operator event `mfa.reset` keeps the operator's name and login ([ADR 0044](docs/adr/0044-audit-log.md), [ADR 0056](docs/adr/0056-mfa.md)) |
