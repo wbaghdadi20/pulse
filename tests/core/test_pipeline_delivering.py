@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from core import pipeline
+from core import pipeline, redis_guard
 from core.db import database_clock
 from notifications import services, strategies
 from notifications.models import (
@@ -274,7 +274,7 @@ def test_one_organizations_receivers_failing_never_make_pulse_degraded(
 ):
     """No value an organization can write moves a signal (SECURITY.md 1): its own
     receivers, however many, and nothing sent anywhere."""
-    monkeypatch.setattr(pipeline, "ping", lambda url: None)
+    monkeypatch.setattr(redis_guard, "ping", lambda url, timeout_s: None)
     for _ in range(3):
         to = destination()
         if fails == "answer 500":
@@ -327,7 +327,7 @@ def test_one_webhook_sent_by_any_organization_holds(globex, monkeypatch):
 
 @pytest.mark.django_db
 def test_slack_unreachable_fails_from_one_destination(anon, monkeypatch):
-    monkeypatch.setattr(pipeline, "ping", lambda url: None)
+    monkeypatch.setattr(redis_guard, "ping", lambda url, timeout_s: None)
     unreached(destination(DestinationType.SLACK), 5)
 
     assert delivering().reason == (
@@ -481,7 +481,7 @@ def test_each_failure_counted_is_one_the_senders_record():
 
 @pytest.mark.django_db
 def test_delivering_is_listed_with_the_other_signals(monkeypatch):
-    monkeypatch.setattr(pipeline, "ping", lambda url: None)
+    monkeypatch.setattr(redis_guard, "ping", lambda url, timeout_s: None)
     delivery(destination(SHARED), due_ago_min=6)
 
     assert pipeline.verdicts() == {

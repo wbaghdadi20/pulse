@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from django.db import connection
 
-from core import pipeline
+from core import pipeline, redis_guard
 from core.db import database_clock
 from monitors import progress
 from monitors.models import NEVER_DUE, Monitor
@@ -49,7 +49,7 @@ def worker_record(monkeypatch) -> list[Progress]:
 def redis_up(monkeypatch) -> list[str]:
     """Both pings answer, without a Redis; each URL pinged is written here."""
     pinged: list[str] = []
-    monkeypatch.setattr(pipeline, "ping", pinged.append)
+    monkeypatch.setattr(redis_guard, "ping", lambda url, timeout_s: pinged.append(url))
     return pinged
 
 
@@ -281,11 +281,11 @@ def test_redis_pings_the_broker_and_the_cache(redis_up, settings):
 @pytest.mark.parametrize("broken", ["CELERY_BROKER_URL", "PULSE_REDIS_URL"])
 @pytest.mark.django_db
 def test_either_ping_failing_fails_redis(monkeypatch, settings, broken):
-    def ping(url: str) -> None:
+    def ping(url: str, timeout_s: float) -> None:
         if url == getattr(settings, broken):
             raise ConnectionError("Error 111 connecting to redis:6379. Refused.")
 
-    monkeypatch.setattr(pipeline, "ping", ping)
+    monkeypatch.setattr(redis_guard, "ping", ping)
 
     assert signals() == {
         "scheduler": True,

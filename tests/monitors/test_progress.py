@@ -11,7 +11,7 @@ from celery.signals import task_failure, task_postrun, task_prerun
 from celery.worker.request import Request
 
 from config.celery import app
-from core import pipeline
+from core import pipeline, redis_guard
 from monitors import clients, progress, tasks
 from monitors.progress import Progress
 from tests.conftest import create_monitor
@@ -161,7 +161,7 @@ def test_checks_all_killed_at_their_time_limit_leave_pulse_ok(
 ):
     """A tenant's targets that answer too slowly do not stop the worker: each kill
     is a check that ended (SECURITY.md 1)."""
-    monkeypatch.setattr(pipeline, "ping", lambda url: None)
+    monkeypatch.setattr(redis_guard, "ping", lambda url, timeout_s: None)
     create_monitor(None, name="slow target")
     queued_ago(redis_db, 200)
 
@@ -173,7 +173,7 @@ def test_checks_all_killed_at_their_time_limit_leave_pulse_ok(
 
 @pytest.mark.django_db
 def test_a_stopped_worker_fails_checking(redis_db, anon, monkeypatch):
-    monkeypatch.setattr(pipeline, "ping", lambda url: None)
+    monkeypatch.setattr(redis_guard, "ping", lambda url, timeout_s: None)
     queued_ago(redis_db, 200)
 
     assert anon.get("/ready/pipeline").status_code == 503
