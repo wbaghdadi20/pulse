@@ -193,3 +193,14 @@ def test_the_live_page_says_how_much_of_the_period_was_observed(anon):
     assert "monitor.coverage_percent == null ||" in page
     assert "monitor.coverage_percent >= 100" in page
     assert "observed ${monitor.coverage_percent}% of the period`" in page
+
+
+def test_the_live_page_says_all_in_maintenance_only_without_time_to_observe(anon):
+    """With coverage there was some, observed or not: none of it up is then no reason to
+    call it maintenance."""
+    page = anon.get("/status/live").content.decode()
+
+    assert (
+        "const none = share && monitor.coverage_percent == null"
+        ' ? "all in maintenance" : `no uptime yet${share}`;'
+    ) in page
