@@ -15,7 +15,7 @@ from hypothesis import example, given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
-from monitors import latency, retention, status_page, tasks, uptime
+from monitors import latency, retention, rollup, status_page, tasks, uptime
 from monitors.models import Check, CheckHour, Incident, Monitor
 from monitors.serializers import UPTIME_WINDOWS_DAYS
 from tests.conftest import another_checked_lately, create_monitor, mark_deleted
@@ -536,6 +536,47 @@ def test_deleting_old_hours_reads_none_of_them(monitor):
 
     (delete,) = [query["sql"] for query in queries]
     assert delete.startswith('DELETE FROM "check_hours"'), delete
+
+
+A_WEEK_OF_CHECKS = """
+INSERT INTO checks (monitor_id, checked_at, outcome, status_code, latency_ms)
+SELECT id, %(now)s::timestamptz - n * interval '5 minutes', 'up', 200, 100
+FROM generate_series(1, 7 * 24 * 12 + 12) AS n CROSS JOIN monitors
+"""
+NINETY_DAYS_OF_HOURS = """
+INSERT INTO check_hours (monitor_id, hour, checks, failures, latency_buckets,
+                         judged_ms, down_ms, degraded_ms, maintenance_ms)
+SELECT id, date_trunc('hour', %(now)s::timestamptz, 'UTC') - n * interval '1 hour',
+       12, 0, '{}', 3600000, 0, 0, 0
+FROM generate_series(2, 90 * 24) AS n CROSS JOIN monitors
+"""
+READ_IN_FULL = """
+SELECT relname, seq_tup_read FROM pg_stat_xact_user_tables
+WHERE schemaname = current_schema() AND relname IN ('checks', 'check_hours')
+ORDER BY relname
+"""
+
+
+def test_the_hourly_job_reads_neither_large_table_in_full():
+    """Each hour it writes one hour's rows and deletes another's, whatever is kept."""
+    now = timezone.now()
+    for n in range(10):
+        create_monitor(name=f"service-{n}")
+    with connection.cursor() as cursor:
+        cursor.execute(A_WEEK_OF_CHECKS, {"now": now})
+        cursor.execute(NINETY_DAYS_OF_HOURS, {"now": now})
+        cursor.execute("ANALYZE checks, check_hours, monitors")
+        cursor.execute(READ_IN_FULL)
+        before = cursor.fetchall()
+
+        done = rollup.hourly()
+
+        cursor.execute(READ_IN_FULL)
+        assert cursor.fetchall() == before
+    assert done is not None
+    hours, _, checks_deleted, _, _ = done
+    assert hours >= 10
+    assert checks_deleted > 0
 
 
 def test_hours_are_kept_longer_than_the_longest_window_read():

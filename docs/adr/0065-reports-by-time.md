@@ -310,7 +310,7 @@ million), on a shared development machine:
 | Two hours summed up, counts and time | 0.3 s |
 | One estimate of 31 days (372,000 rows) | 3.2 to 5 s |
 | 48 hours summed up again after a rollback (1.4 million checks) | 6 s |
-| Looking for hours to estimate when there are none, twice a run | 0.3 s each |
+| Looking for hours to estimate when there are none, twice a run | 0.3 s each; one page since `check_hours_without_time_idx` ([ADR 0024](0024-check-retention.md), amended 2026-12-26) |
 | `check_hours` before, after the estimate | 208 MB, 435 MB; later rows reuse the space |
 
 ### Known limits
@@ -333,7 +333,7 @@ million), on a shared development machine:
 
 | Not done | Why | When to revisit |
 | --- | --- | --- |
-| Removing the estimate, and making the columns `NOT NULL` (`time_estimated` can go once the last estimated hour has, 91 days later) | v0.2.0 can still write rows without them | the release after 0.3.0, when v0.2.0 is no longer the previous release |
+| Removing the estimate and its index, `check_hours_without_time_idx`, and making the columns `NOT NULL` (`time_estimated` can go once the last estimated hour has, 91 days later) | v0.2.0 can still write rows without them | the release after 0.3.0, when v0.2.0 is no longer the previous release |
 | A history of maintenance windows | each check's mark is enough at normal intervals | someone disputes the maintenance of a slow monitor |
 | Correcting v0.2.0's hours by guessing old intervals | no known installation with real data | one turns up |
 
