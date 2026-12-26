@@ -28,6 +28,8 @@ from .serializers import (
     DestinationCreateSerializer,
     DestinationSerializer,
     NewDestinationSerializer,
+    RotatedSerializer,
+    RotateSerializer,
 )
 
 NO_STORE = {"Cache-Control": "no-store"}
@@ -152,6 +154,31 @@ class DestinationPingView(ActionsByMethod):
         destination = services.destination_by_id(pk)
         ping.request_ping(current_actor(request), destination)
         return Response(status=status.HTTP_202_ACCEPTED, headers=NO_STORE)
+
+
+class DestinationRotateView(ActionsByMethod):
+    """/t/<slug>/destinations/<pk>/rotate/ : a webhook's new signing secret. Needs a
+    recent password, asked before the lookup."""
+
+    actions = {"POST": MANAGE}
+
+    def get_permissions(self) -> list[Any]:
+        permissions = super().get_permissions()
+        if self.request.method == "POST":
+            permissions.append(RecentPassword())
+        return permissions
+
+    @openapi.destinations_rotate
+    def post(self, request: Request, pk: int) -> Response:
+        services.destination_by_id(pk)
+        serializer = RotateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        rotated = services.rotate_secret(
+            current_actor(request),
+            pk,
+            services.RotationMode(serializer.validated_data["mode"]),
+        )
+        return Response(RotatedSerializer(rotated).data, headers=NO_STORE)
 
 
 class DestinationRestoreView(ActionsByMethod):

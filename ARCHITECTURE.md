@@ -831,8 +831,9 @@ one, by id and without a foreign key (`monitors.contact_id`,
 `team_members.membership_id`, `api_keys.created_by_id`,
 `destinations.membership_id`); a shared one never points into a tenant.
 A column that holds a sealed secret is declared on its model (`ENCRYPTED`,
-ADR 0046): `destinations.credentials_ciphertext` and
-`mfa_factors.secret_ciphertext`, each with its `key_id`.
+ADR 0046): `destinations.credentials_ciphertext`,
+`destinations.previous_secret_ciphertext` (ADR 0068) and
+`mfa_factors.secret_ciphertext`, each with its key id.
 
 ```mermaid
 erDiagram
@@ -1003,6 +1004,9 @@ erDiagram
         bytea credentials_ciphertext "Fernet token; null for email"
         varchar key_id "the sealing key's id; blank for email"
         timestamptz secret_created_at "nullable"
+        bytea previous_secret_ciphertext "a replaced webhook secret that still signs; nullable"
+        varchar previous_key_id "blank without one"
+        timestamptz previous_secret_valid_until "24 h after a planned rotation; nullable"
         timestamptz created_at
         timestamptz deleted_at "nullable"
         timestamptz purge_after "set with deleted_at"
@@ -1829,7 +1833,9 @@ sequenceDiagram
     R->>D: send_delivery(delivery_id): the claim sends, takes over, skips or expires it
 ```
 
-The sweep takes no lock and writes no row. A message for a delivery that was only
+The sweep takes no lock on a delivery and writes none. Once it has queued them, it
+erases the webhook secrets whose overlap ended (ADR 0068), passing over a destination
+another transaction holds. A message for a delivery that was only
 slow finds it in flight, ended or not due, and does nothing. A claim refused for
 pacing or a busy lock sets the delivery's `next_attempt_at` to its own time, its
 message coming again in 2 s, so the sweep never queues a second one beside it.
@@ -2833,6 +2839,7 @@ table after them lists every record.
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Accepted, built in steps: the README is a front page of at most 15 KB with a map of the docs by reader; every other section has one home by its reader (`docs/guide/`, `docs/API.md`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/BACKUPS.md`, `docs/HEALTH.md`, `docs/DEPLOY.md`, `docs/DEVELOPMENT.md`, `docs/RELEASES.md`), moved unchanged once its facts are right; the README keeps a _Moved sections_ table for good, for the names released code prints |
 | [0065](docs/adr/0065-reports-by-time.md) | Accepted, parts 1 and 2 and the recording of part 3 built. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones. Part 2: the time each check stands for (until the next one, at most its interval and a grace), in milliseconds per hour on `check_hours`, written by the roll-up; v0.2.0's hours measured again from their raw checks after a rollback, the others estimated from their counts and marked (`time_estimated`), 31 days a run. No figure reads either yet. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report still judges by the target set now |
+| [0068](docs/adr/0068-secret-rotation.md) | Accepted, built: an owner or admin replaces a webhook's secret (`POST .../rotate/`, a recent password): `planned` signs with both for 24 hours, `immediate` destroys the old one at once and refused alerts are retried in the window, without a pause; at most one previous secret, in its own sealed columns, its end judged at each attempt and erased by the sweep; a URL change reads the secret it keeps under the row's lock; an attempt in flight with a destroyed secret is logged; `ENCRYPTED` names every sealed column of a model |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2944,7 +2951,7 @@ request.
 | An entry's `request_id` may be chosen by the caller (`X-Request-ID`) | grouping entries by it is a hint, not proof | accepted: ADR 0044 |
 | A whole-database restore rewinds the operator log to the dump; `restore-tenant` brings an organization's audit entries back as of the dump | the entries after the dump are lost with the rows they describe; the restore itself is an operator event | accepted: ADR 0044 |
 | Changes made with SQL or outside the services write no audit entry | a change made in the database shell leaves no trace in the log; `seed_demo` writes its people and team directly (its monitors are recorded) | accepted: ADR 0044, with the signal for triggers |
-| Removals, deleting and restoring organizations and monitors, limits, secret rotation and private targets have no actions yet | none of them exists; the guard test makes each ticket that builds one add its actions | tickets 45 to 48, 58, 37 and 54 |
+| Removals, deleting and restoring organizations and monitors, limits and private targets have no actions yet | none of them exists; the guard test makes each ticket that builds one add its actions | tickets 45 to 48, 58 and 54 |
 | Backups are `pg_dump`s on the same disk, copied off-site | a restore loses the writes since the newest dump with a checked off-site copy (hourly in production, daily in development); without `.env.backup` a lost disk takes the dumps too | accepted (ADR 0052); WAL archiving is a research note (ADR 0029) |
 | A dump holds a lock on every table and sequence | 34 per organization and 232 more (measured 2026-12-17), out of 51,200 slots (`max_locks_per_transaction=512`): about 1,500 organizations | raise `max_locks_per_transaction` as organizations grow (README, _Backups_) |
 | Nobody outside Docker is told when dumps or their off-site copies fail | `backup` turns unhealthy from a failed dump until one succeeds, or after two intervals without a dump, from a failed off-site copy until one succeeds, or after the interval and 2 hours without a checked copy, and restarts if it stops; nothing watches either | until ticket 39's metric and alert rule read `.offsite` (ADR 0052), and a monitor of the host exists (ADR 0029, amended 2026-12-01) |
@@ -2982,6 +2989,7 @@ request.
 | `alerts.status`, `attempts` and `sent_at` stay unused | the previous release still writes them | dropped by the next release (ADR 0054, ADR 0041) |
 | A lost delivery message is sent about 3 minutes late | broker down at the commit, Redis emptied, a worker killed mid-attempt: the sweep queues it 2 minutes after it was due, or once its lease ran out, within a minute, plus its wait in the queue | accepted: ADR 0062 |
 | No sweep runs while the `deliveries` queue is more than a minute deep | its message expires unread, so a lost message waits until the backlog drains | a column saying when a row was last swept, if the queue stays deep (ADR 0062) |
+| A receiver that misses a planned rotation's 24 hours refuses alerts | they are retried for the window, then `failed`, until it has the new secret; the old one cannot be brought back | an overlap of another length, if clients miss it (ADR 0068) |
 | An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s; a mail's 13 reads), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
 | A delivery past its age limit with a future `next_attempt_at` expires when due | a `Retry-After` or an hourly slot, up to 60 minutes after the limit | accepted: the claim is the one decider (ADR 0062) |
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |

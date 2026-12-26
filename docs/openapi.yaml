@@ -10635,7 +10635,8 @@ paths:
                 CredentialsUnreadable:
                   value:
                     detail: Destination 6 was sealed with a key Pulse no longer has,
-                      so its URL cannot be changed. Delete it and create it again.
+                      so its URL and its secret cannot be changed. Delete it and create
+                      it again.
                   summary: credentials unreadable
                 OpenIncidents:
                   value:
@@ -11220,6 +11221,232 @@ paths:
                     detail: A destination named "On-call" exists.
                   summary: name taken
           description: A live destination of the organization has this name.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/destinations/{id}/rotate/:
+    post:
+      operationId: destinations_rotate
+      description: '`planned`: for 24 hours each request carries two signatures, the
+        new secret''s and the old one''s, so the receiver installs the new one without
+        refusing an alert. `immediate`, for a leaked secret: the old one is destroyed
+        and stops signing at once, except for a request already being sent; alerts
+        the receiver refuses with 401, 403 or 404 until it has the new one are retried
+        like any other temporary failure, then `failed`, and can be sent again by
+        hand. Pulse only stops signing with the old secret: remove it from the receiver
+        too. Rotating again destroys a previous secret still signing: at most two
+        exist. A Slack URL is replaced by changing `url`. Needs a recent password.
+        Order of answers: 403 `reauth_required`, then 404, then 400, then 409. For
+        the owner and admins; the role is checked before any lookup or body. An API
+        key gets 403 `key_not_allowed`.'
+      summary: Replace a webhook's signing secret
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The destination's `id`, from `GET /t/<slug>/destinations/`.
+        required: true
+        examples:
+          '6':
+            value: 6
+      tags:
+      - destinations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotateRequest'
+            examples:
+              Planned:
+                value:
+                  mode: planned
+              AfterALeak:
+                value:
+                  mode: immediate
+                summary: After a leak
+        required: true
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: '`no-store`: no cache keeps addresses or the secret.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rotated'
+              examples:
+                Planned:
+                  value:
+                    secret: whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+                    previous_valid_until: '2026-12-27T09:00:00Z'
+                AfterALeak:
+                  value:
+                    secret: whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+                    previous_valid_until: null
+                  summary: After a leak
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadMode:
+                  value:
+                    mode:
+                    - '"forced" is not a valid choice.'
+                  summary: bad mode
+                NoSecret:
+                  value:
+                    type:
+                    - A Slack or email destination has no secret to rotate; change
+                      its URL instead.
+                  summary: no secret
+          description: '`mode` is missing or unknown, or the destination is not a
+            webhook.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                ReauthRequired:
+                  value:
+                    detail: Confirm your password.
+                    code: reauth_required
+                  summary: reauth required
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `reauth_required`:
+            This action needs your password typed in the last 5 minutes: at a login,
+            or with `POST /reauth`, which answers a token that does. Once you have
+            set up a second factor, a code of it typed for that token in the same
+            5 minutes too (one of a factor since replaced counts for nothing): send
+            it with the password to `POST /reauth`. A token from `POST /token/refresh`
+            never does. Confirm, then send the action again with the new token. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDestination:
+                  value:
+                    detail: Destination 6 not found.
+                  summary: no destination
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no destination of this
+            organization has this id.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                CredentialsUnreadable:
+                  value:
+                    detail: Destination 6 was sealed with a key Pulse no longer has,
+                      so its URL and its secret cannot be changed. Delete it and create
+                      it again.
+                  summary: credentials unreadable
+          description: 'No configured key opens the webhook''s sealed URL: delete
+            it and create it again.'
         '429':
           headers:
             Retry-After:
@@ -14351,6 +14578,11 @@ components:
       - GET
       - HEAD
       type: string
+    ModeEnum:
+      enum:
+      - planned
+      - immediate
+      type: string
     Monitor:
       type: object
       description: A URL Pulse checks every `interval_s` seconds.
@@ -15884,6 +16116,31 @@ components:
       - email
       - id
       - role
+    RotateRequest:
+      type: object
+      properties:
+        mode:
+          allOf:
+          - $ref: '#/components/schemas/ModeEnum'
+          description: '`planned`: requests carry a signature with each secret for
+            24 hours. `immediate`, after a leak: the old secret stops signing at once.'
+      required:
+      - mode
+    Rotated:
+      type: object
+      properties:
+        secret:
+          type: string
+          description: The new signing secret, in this answer only.
+        previous_valid_until:
+          type: string
+          format: date-time
+          nullable: true
+          description: Until when requests are signed with the old secret too; null
+            after an immediate rotation.
+      required:
+      - previous_valid_until
+      - secret
     Session:
       type: object
       description: 'One open session: a login, on one device or client, until it is

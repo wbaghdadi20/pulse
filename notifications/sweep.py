@@ -1,15 +1,18 @@
 """The sweep (docs/adr/0062): a delivery whose queue message was lost is queued again.
-It changes no row; the claim decides what each message does: send it, take it over,
-skip it or let it expire."""
+It changes no delivery; the claim decides what each message does: send it, take it
+over, skip it or let it expire. Then it erases the webhook secrets whose overlap ended
+(docs/adr/0068)."""
 
 import logging
 import time
 from datetime import datetime, timedelta
 
+from django.db import transaction
+
 from core.db import database_clock
 
 from . import deliveries
-from .models import Delivery, DeliveryStatus
+from .models import Delivery, DeliveryStatus, Destination
 
 log = logging.getLogger(__name__)
 
@@ -23,9 +26,15 @@ SWEEP_TIME_LIMIT_S = 60
 
 def sweep() -> int:
     """In the organization the connection is in: queue the overdue deliveries, then
-    those whose worker died. How many were queued."""
-    started = time.perf_counter()
+    those whose worker died, then erase what ended. How many were queued."""
     now = database_clock()
+    queued = queue_lost(now)
+    erase_ended_overlaps(now)
+    return queued
+
+
+def queue_lost(now: datetime) -> int:
+    started = time.perf_counter()
     heads = overdue_heads(now)
     leases = lost_leases(now)
     if not heads and not leases:
@@ -42,6 +51,32 @@ def sweep() -> int:
         },
     )
     return queued
+
+
+def erase_ended_overlaps(now: datetime) -> list[int]:
+    """The destinations whose replaced secret was erased. Signing stopped using it at
+    its end already. One a claim or a change holds waits for the next run."""
+    ended = Destination.objects.filter(previous_secret_valid_until__lte=now)
+    if not ended.exists():
+        return []
+    with transaction.atomic():
+        ids = list(
+            ended.select_for_update(no_key=True, skip_locked=True)
+            .order_by("pk")
+            .values_list("pk", flat=True)[:BATCH]
+        )
+        Destination.objects.filter(pk__in=ids).update(
+            previous_secret_ciphertext=None,
+            previous_key_id="",
+            previous_secret_valid_until=None,
+        )
+    if ids:
+        log.info(
+            "secret_overlap_ended: %s destinations",
+            len(ids),
+            extra={"destination_ids": ids},
+        )
+    return ids
 
 
 def overdue_heads(now: datetime) -> list[int]:

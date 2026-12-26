@@ -32,6 +32,9 @@ EMPTIED: dict[str, Any] = {
     "credentials_ciphertext": None,
     "key_id": "",
     "secret_created_at": None,
+    "previous_secret_ciphertext": None,
+    "previous_key_id": "",
+    "previous_secret_valid_until": None,
     "config": {},
 }
 

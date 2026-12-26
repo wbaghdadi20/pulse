@@ -68,6 +68,9 @@ class DestinationQuerySet(models.QuerySet["Destination"]):
 class Destination(models.Model):
     ENCRYPTED: ClassVar[tuple[EncryptedColumns, ...]] = (
         EncryptedColumns(ciphertext="credentials_ciphertext", key_id="key_id"),
+        EncryptedColumns(
+            ciphertext="previous_secret_ciphertext", key_id="previous_key_id"
+        ),
     )
 
     scope = models.CharField(max_length=16, choices=Scope.choices)
@@ -86,6 +89,11 @@ class Destination(models.Model):
     credentials_ciphertext = models.BinaryField(null=True, blank=True)
     key_id = models.CharField(max_length=16, blank=True, db_default="")
     secret_created_at = models.DateTimeField(null=True, blank=True)
+    # A webhook's secret before a planned rotation, which signs too until this time
+    # (docs/adr/0068). The sweep erases it after.
+    previous_secret_ciphertext = models.BinaryField(null=True, blank=True)
+    previous_key_id = models.CharField(max_length=16, blank=True, db_default="")
+    previous_secret_valid_until = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(db_default=Now())
     deleted_at = models.DateTimeField(null=True, blank=True)
     purge_after = models.DateTimeField(null=True, blank=True)
@@ -156,6 +164,22 @@ class Destination(models.Model):
                     key_id="",
                 ),
                 name="ck_destination_credentials",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    previous_secret_ciphertext__isnull=True,
+                    previous_key_id="",
+                    previous_secret_valid_until__isnull=True,
+                )
+                | (
+                    Q(
+                        type=DestinationType.WEBHOOK,
+                        previous_secret_ciphertext__isnull=False,
+                        previous_secret_valid_until__isnull=False,
+                    )
+                    & ~Q(previous_key_id="")
+                ),
+                name="ck_destination_previous_secret",
             ),
             models.CheckConstraint(
                 condition=Q(purged_at__isnull=True) | Q(deleted_at__isnull=False),

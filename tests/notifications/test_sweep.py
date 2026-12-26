@@ -559,7 +559,7 @@ def test_one_organization_failing_does_not_stop_the_others(
 
 
 @pytest.mark.parametrize("count", [1, 50])
-def test_a_sweep_that_finds_work_takes_four_queries_however_much(
+def test_a_sweep_that_finds_work_takes_five_queries_however_much(
     general, published, count, django_assert_num_queries
 ):
     for n in range(count):
@@ -567,11 +567,11 @@ def test_a_sweep_that_finds_work_takes_four_queries_however_much(
     lost(published)
     Delivery.objects.update(next_attempt_at=F("next_attempt_at") - OVERDUE)
 
-    with django_assert_num_queries(4):
+    with django_assert_num_queries(5):
         assert sweep.sweep() == count
 
 
-def test_a_sweep_that_finds_nothing_takes_three_queries_and_writes_nothing(
+def test_a_sweep_that_finds_nothing_takes_four_queries_and_writes_nothing(
     general, published
 ):
     only(notify([general]))
@@ -580,12 +580,12 @@ def test_a_sweep_that_finds_nothing_takes_three_queries_and_writes_nothing(
     with CaptureQueriesContext(connection) as queries:
         assert sweep.sweep() == 0
 
-    assert len(queries) == 3
+    assert len(queries) == 4
     assert all(q["sql"].lstrip().startswith("SELECT") for q in queries)
     assert published == []
 
 
-def test_the_sweep_only_reads(acme, general, clock, published):
+def test_queueing_what_was_lost_only_reads(acme, general, clock, published):
     only(notify([general], dedup_key="report:1"))
     sending = only(notify([webhook("other", "other.example")], dedup_key="report:2"))
     assert isinstance(deliveries.claim(acme, sending.pk), deliveries.Claimed)
