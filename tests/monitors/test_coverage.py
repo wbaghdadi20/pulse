@@ -394,7 +394,7 @@ def test_the_uptime_endpoint_takes_the_same_queries_whatever_the_hours_checked(
 
     # SET search_path, the caller, the monitor, how far the roll-up got, the
     # checks, the time
-    with django_assert_num_queries(6):
+    with django_assert_num_queries(7):
         response = api.get(f"/monitors/{monitor.pk}/uptime/?days=30")
 
     assert response.status_code == 200
@@ -472,6 +472,38 @@ def test_a_slow_monitor_reads_the_same_before_and_after_the_upgrades_first_runs(
         assert time.coverage is not None and time.coverage > Fraction(98, 100)
 
 
+def test_a_slow_monitor_reads_the_same_alone_and_beside_others_after_a_rollback():
+    """Its one check, measured before the rollback, covers the day after it. v0.2.0
+    wrote no row for those hours: only the other monitor has hours waiting."""
+    now = at(TENTH + "20:00")
+    slow, busy = (
+        alive_from(create_monitor(name=name, interval_s=interval_s), at("2026-11-07"))
+        for name, interval_s in (("slow", 86_400), ("busy", 60))
+    )
+    for days in (3, 2, 1):
+        one(slow, f"{(now - timedelta(days=days)).date()}T09:30")
+    one(slow, TENTH + "09:30")
+    retention.roll_up(at(TENTH + "10:30"))
+    CheckHour.objects.bulk_create(
+        CheckHour(
+            monitor=busy,
+            hour=at(TENTH + f"{hour}:00"),
+            checks=60,
+            failures=0,
+            latency_buckets={},
+        )
+        for hour in range(10, 20)
+    )
+
+    alone = in_window(slow, 7, now)
+    together = uptime.in_all(uptime.time_per_day(Q(), 7, now)[slow.pk])
+
+    assert alone == together
+    while estimates.fill():
+        pass
+    assert in_window(slow, 7, now) == alone
+
+
 def rows_of_v0_2_0(random: Random, first: datetime, hours: int) -> None:
     """At random hours, more or fewer for each monitor."""
     for monitor in Monitor.objects.all():
@@ -527,8 +559,12 @@ def test_whatever_v0_2_0_summed_up_a_read_gives_what_the_job_will_store(
 
     def read() -> list[Any]:
         some_days = daily.figures(date(2026, 11, 7), date(2026, 11, 8), now)
+        together = uptime.time_per_day(Q(), 7, now)
+        for pk in Monitor.objects.values_list("pk", flat=True):
+            alone = uptime.time_per_day(Q(pk=pk), 7, now)
+            assert alone.get(pk) == together.get(pk)
         return [
-            uptime.time_per_day(Q(), 7, now),
+            together,
             uptime.time_per_day(Q(), 2, now),
             [day.time for day in some_days],
         ]

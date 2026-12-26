@@ -17,87 +17,145 @@ PER_RUN = timedelta(days=31)
 # of its row; an invalid check's share is unknown. A check at an interval over an hour
 # also covers the hours without a row after it: up to the shortest interval in force in
 # its hour, and to a deletion, so never more than was measured where this release did.
-# CTEs after `rows`, the hourly rows to read, and timeline.ALIVE, up to `estimated`: the
+# CTEs after FIRST_READ, `rows`, the hourly rows from there on, and timeline.ALIVE, up to `estimated`: the
 # hours without a time, and those a check of a row covers after it, which can have a time
 # already. The hourly job stores them (ESTIMATE), a read before it gives the same ones
-# (uptime.TIME).
+# (uptime.TIME). `waiting`: first_missing(); no check from before REACH covers its hour.
+# Periods and runs are cut into hours and added up with the rows, never joined to them,
+# so the cost is their sum (as timeline.MEASURED).
+REACH = "interval '2 days'"
+FIRST_READ = f"""
+    first_read AS (
+        SELECT greatest(
+                   periods_from, %(waiting)s::timestamptz - {REACH}
+               ) AS hour
+        FROM cut
+    )"""
 HOURS = f"""
-    intervals AS (
-        SELECT monitor_id, interval_s,
-               CASE WHEN lag(starts) OVER by_start IS NULL
-                    THEN '-infinity' ELSE starts END AS starts,
-               coalesce(lead(starts) OVER by_start, 'infinity') AS ends
-        FROM alive
-        WINDOW by_start AS (PARTITION BY monitor_id ORDER BY starts, ends)
-    ),
-    runs AS (
-        SELECT *, lag(run_ends) OVER (
-                   PARTITION BY monitor_id ORDER BY run_starts, run_ends
-               ) AS previous_ends
-        FROM (
-            SELECT monitor_id, min(starts) AS run_starts, counts_from, run_ends
-            FROM alive
-            GROUP BY monitor_id, counts_from, run_ends
-        ) AS each_run
-    ),
     stored AS (
         SELECT monitor_id, hour, checks, checks + invalid_checks AS made,
                maintenance_checks, failures - maintenance_failures AS down,
                degraded - maintenance_degraded AS slow, judged_ms,
                lead(hour) OVER (PARTITION BY monitor_id ORDER BY hour) AS next_hour
         FROM rows
-        WHERE (SELECT waiting FROM to_estimate)
-          AND (checks + invalid_checks > 0 OR judged_ms IS NULL)
+        WHERE checks + invalid_checks > 0 OR judged_ms IS NULL
+    ),
+    intervals AS (
+        SELECT monitor_id, interval_s, starts, ends,
+               date_trunc('hour', starts, 'UTC') AS hour
+        FROM (
+            SELECT monitor_id, interval_s,
+                   CASE WHEN lag(starts) OVER by_start IS NULL
+                        THEN '-infinity' ELSE starts END AS starts,
+                   coalesce(lead(starts) OVER by_start, 'infinity') AS ends
+            FROM alive
+            WINDOW by_start AS (PARTITION BY monitor_id ORDER BY starts, ends)
+        ) AS periods
+    ),
+    runs AS (
+        SELECT monitor_id, min(starts) AS run_starts, counts_from, run_ends
+        FROM alive
+        GROUP BY monitor_id, counts_from, run_ends
+    ),
+    each_hour AS (
+        SELECT monitor_id, hour, max(checks) AS checks, max(made) AS made,
+               max(maintenance_checks) AS maintenance_checks, max(down) AS down,
+               max(slow) AS slow, max(judged_ms) AS judged_ms,
+               max(next_hour) AS next_hour, min(shortest_s) AS shortest_s,
+               bool_or(from_the_top) AS from_the_top, max(last_s) AS last_s,
+               max(ms) AS ms, min(run_ends) AS run_ends, min(counts_from) AS counts_from
+        FROM (
+            SELECT monitor_id, hour, checks, made, maintenance_checks, down, slow,
+                   judged_ms, next_hour, NULL::int AS shortest_s,
+                   NULL::boolean AS from_the_top, NULL::int AS last_s,
+                   NULL::bigint AS ms, NULL::timestamptz AS run_ends,
+                   NULL::timestamptz AS counts_from
+            FROM stored
+            UNION ALL
+            SELECT monitor_id, hour, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                   min(interval_s) FILTER (WHERE ends > hour), bool_or(starts = hour),
+                   (array_agg(interval_s ORDER BY starts DESC, ends DESC))[1],
+                   NULL, NULL, NULL
+            FROM intervals
+            GROUP BY 1, 2
+            UNION ALL
+            SELECT folded.monitor_id, folded.hour, NULL, NULL, NULL, NULL, NULL, NULL,
+                   NULL, folded.shortest_interval_s, NULL, NULL, NULL, NULL, NULL
+            FROM picked
+            CROSS JOIN LATERAL (
+                SELECT * FROM folded_hours
+                WHERE folded_hours.monitor_id = picked.id
+                  AND folded_hours.hour >= (SELECT hour FROM first_read)
+                  AND folded_hours.hour < %(until)s::timestamptz
+                OFFSET 0
+            ) AS folded
+            UNION ALL
+            SELECT runs.monitor_id, hours.hour, NULL, NULL, NULL, NULL, NULL, NULL,
+                   NULL, NULL, NULL, NULL,
+                   sum(greatest(0, {
+    timeline.milliseconds(
+        "least(runs.run_ends, hours.hour + interval '1 hour')"
+        " - greatest(runs.counts_from, hours.hour)"
+    )
+}))::bigint, min(runs.run_ends), min(runs.counts_from)
+            FROM runs
+            CROSS JOIN LATERAL generate_series(
+                date_trunc('hour', greatest(
+                    runs.run_starts, (SELECT hour FROM first_read)
+                ), 'UTC'),
+                runs.run_ends - interval '1 microsecond',
+                interval '1 hour'
+            ) AS hours (hour)
+            GROUP BY 1, 2
+        ) AS parts
+        GROUP BY 1, 2
     ),
     reaches AS (
-        SELECT stored.monitor_id, stored.hour, stored.checks, stored.made,
-               stored.maintenance_checks, stored.down, stored.slow, stored.judged_ms,
-               least(
-                   stored.hour + make_interval(
-                       secs => greatest(
-                           least(min(intervals.interval_s),
-                                 min(folded_hours.shortest_interval_s)),
-                           3600
-                       )
-                   ),
-                   stored.next_hour
+        SELECT *, least(
+                   hour + make_interval(secs => greatest(
+                       least(shortest_s,
+                             CASE WHEN from_the_top IS NOT TRUE THEN before_s END),
+                       3600
+                   )),
+                   next_hour,
+                   run_ends
                ) AS ends
-        FROM stored
-        LEFT JOIN intervals
-          ON intervals.monitor_id = stored.monitor_id
-         AND intervals.starts < stored.hour + interval '1 hour'
-         AND intervals.ends > stored.hour
-        LEFT JOIN folded_hours
-          ON folded_hours.monitor_id = stored.monitor_id
-         AND folded_hours.hour = stored.hour
-        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, stored.next_hour
+        FROM (
+            SELECT *, lag(newest_s) OVER (
+                       PARTITION BY monitor_id ORDER BY hour
+                   ) AS before_s
+            FROM (
+                SELECT *, max(last_s) OVER (PARTITION BY monitor_id, nth) AS newest_s
+                FROM (
+                    SELECT *, count(last_s) OVER (
+                               PARTITION BY monitor_id ORDER BY hour
+                           ) AS nth
+                    FROM each_hour
+                ) AS numbered
+            ) AS in_force
+        ) AS in_order
+        WHERE made IS NOT NULL
     ),
     spread AS (
-        SELECT reaches.monitor_id, reaches.hour AS checked_hour, hours.hour,
-               made, checks, maintenance_checks, down, slow
+        SELECT monitor_id, hour AS checked_hour, hour, made, checks,
+               maintenance_checks, down, slow, coalesce(ms, 0) AS ms
+        FROM reaches
+        WHERE judged_ms IS NULL
+        UNION ALL
+        SELECT monitor_id, reaches.hour, hours.hour, made, checks,
+               maintenance_checks, down, slow, {
+    timeline.milliseconds(
+        "least(reaches.run_ends, hours.hour + interval '1 hour')"
+        " - greatest(reaches.counts_from, hours.hour)"
+    )
+}
         FROM reaches
         CROSS JOIN LATERAL generate_series(
-            reaches.hour, reaches.ends - interval '1 microsecond', interval '1 hour'
+            reaches.hour + interval '1 hour',
+            reaches.ends - interval '1 microsecond',
+            interval '1 hour'
         ) AS hours (hour)
-        WHERE reaches.judged_ms IS NULL OR hours.hour > reaches.hour
-    ),
-    in_force AS (
-        SELECT spread.*,
-               coalesce(sum({
-    timeline.milliseconds(
-        "least(runs.run_ends, spread.hour + interval '1 hour')"
-        " - greatest(runs.counts_from, spread.hour)"
-    )
-}) FILTER (WHERE runs.monitor_id IS NOT NULL), 0)::bigint AS ms
-        FROM spread
-        LEFT JOIN runs
-          ON runs.monitor_id = spread.monitor_id
-         AND runs.counts_from < spread.hour + interval '1 hour'
-         AND runs.run_ends > greatest(spread.hour, runs.counts_from)
-         AND (spread.hour = spread.checked_hour
-              OR runs.run_starts < spread.checked_hour + interval '1 hour'
-                 AND coalesce(runs.previous_ends <= spread.checked_hour, true))
-        GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+        WHERE reaches.run_ends IS NOT NULL
     ),
     estimated AS (
         SELECT monitor_id, hour, checked_hour,
@@ -106,7 +164,7 @@ HOURS = f"""
                coalesce(ms * down / nullif(made, 0), 0) AS down_ms,
                coalesce(ms * slow / nullif(made, 0), 0) AS degraded_ms,
                coalesce(ms * maintenance_checks / nullif(made, 0), 0) AS maintenance_ms
-        FROM in_force
+        FROM spread
         WHERE hour = checked_hour OR ms > 0
     )"""
 
@@ -117,15 +175,15 @@ ESTIMATE = f"""
         SELECT id, created_at FROM monitors
     ),
     cut AS (
-        SELECT %(start)s::timestamptz - interval '2 days' AS periods_from
+        SELECT %(waiting)s::timestamptz - {REACH} AS periods_from
     ),
     {timeline.ALIVE},
+    {FIRST_READ},
     rows AS (
         SELECT * FROM check_hours
-        WHERE hour >= (SELECT periods_from FROM cut)
+        WHERE hour >= (SELECT hour FROM first_read)
           AND hour < %(stop)s::timestamptz + interval '1 day'
     ),
-    to_estimate AS (SELECT true AS waiting),
     {HOURS}
     INSERT INTO check_hours (
         monitor_id, hour, checks, failures, latency_buckets,
@@ -146,7 +204,8 @@ ESTIMATE = f"""
 
 
 def first_missing() -> datetime | None:
-    """The oldest hour with a row that has no time yet."""
+    """The oldest hour with a row that has no time yet. One look into an index of
+    those rows alone."""
     return (
         CheckHour.objects.filter(judged_ms__isnull=True)
         .order_by("hour")
@@ -166,5 +225,5 @@ def fill() -> int:
     # No slot of a check before `stop` reaches further.
     until = min(until, stop + timedelta(days=1))
     with connection.cursor() as cursor:
-        cursor.execute(ESTIMATE, {"start": start, "stop": stop, "until": until})
+        cursor.execute(ESTIMATE, {"waiting": start, "stop": stop, "until": until})
         return int(cursor.rowcount)

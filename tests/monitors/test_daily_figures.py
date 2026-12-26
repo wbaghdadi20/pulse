@@ -401,5 +401,5 @@ def test_the_queries_do_not_grow_with_monitors(django_assert_num_queries):
     for n in range(5):
         alive_from(create_monitor(name=f"m{n}", interval_s=60), at(0, day=-1))
 
-    with django_assert_num_queries(1):
+    with django_assert_num_queries(2):
         daily.figures(DAY, DAY + timedelta(days=6), NOW)

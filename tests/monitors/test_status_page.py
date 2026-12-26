@@ -239,7 +239,7 @@ def test_deleting_a_public_monitor_takes_it_off_the_cached_page(
 
 
 @pytest.mark.parametrize("monitors", [1, 20])
-def test_building_the_page_takes_six_queries_whatever_the_number_of_monitors(
+def test_building_the_page_takes_seven_queries_whatever_the_number_of_monitors(
     db, django_assert_num_queries, monitors
 ):
     for n in range(monitors):
@@ -250,9 +250,9 @@ def test_building_the_page_takes_six_queries_whatever_the_number_of_monitors(
     add_check(deleted, outcome="up", latency_ms=10, age=timedelta(hours=1))
     soft_delete(deleted)
 
-    # how far the roll-up got, the checks, coverage, the open incidents, the latest
-    # incidents, the monitors. Eight once hours are summed up: test_retention.py
-    with django_assert_num_queries(6):
+    # how far the roll-up got, the checks, whether an hour waits for its estimate,
+    # coverage, the open incidents, the latest incidents, the monitors. Nine once hours are summed up: test_retention.py
+    with django_assert_num_queries(7):
         page = status_page.build_status_page()
 
     assert len(page["monitors"]) == monitors
@@ -307,8 +307,8 @@ def test_zero_seconds_turns_the_cache_off(
     settings.PULSE_STATUS_CACHE_SECONDS = 0
     api.get("/status")
 
-    # SET search_path, the organization's row (docs/adr/0061), then the page's six
-    with django_assert_num_queries(1 + 1 + 6):
+    # SET search_path, the organization's row (docs/adr/0061), then the page's seven
+    with django_assert_num_queries(1 + 1 + 7):
         api.get("/status")
 
 

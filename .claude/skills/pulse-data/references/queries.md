@@ -35,6 +35,7 @@ large tables, in every organization's schema. Everything else is small.
    A check meets its interval period in one sorted pass, never a join: whatever the condition, Postgres can compare
    every check with every period when it expects few. The periods inside an hour summed up are folded into
    `folded_hours` (`monitors/folding.py`): time or checks due read from `monitor_interval_periods` alone miss them.
+   While an hour from v0.2.0 waits for its time, the read adds `estimates.HOURS`: one pass over hours, no join either.
 6. **Idempotent upserts** use `INSERT ... ON CONFLICT (...) DO UPDATE` on a unique constraint (`retention.roll_up`);
    a row stored once and never changed uses `ON CONFLICT ON CONSTRAINT <name> DO NOTHING` (`daily.roll_up_days`).
 7. **Many rows at once**: `core.db.delete_at_once(qs)` (one DELETE, database cascades, no signals), `QuerySet.update`

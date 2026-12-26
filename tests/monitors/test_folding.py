@@ -163,6 +163,69 @@ def test_the_cost_of_a_read_follows_the_hours_not_the_changes():
     assert rows_read(plan["Plan"]) < 2_000
 
 
+def test_a_monitor_deleted_in_a_folded_hour_gets_no_time_after_it():
+    """Restored for twenty minutes, checked once a day: the check would cover the next
+    hours. A rollback left another monitor's hours to estimate."""
+    gone = alive(86_400, at("2026-11-08"))
+    deleted_at(gone, at(TENTH + "08:50"))
+    restored_at(gone, at(TENTH + "09:20"))
+    one(gone, TENTH + "09:30")
+    deleted_at(gone, at(TENTH + "09:40"))
+    restored_at(gone, at(TENTH + "12:20"))
+    one(gone, TENTH + "12:30")
+    busy = alive_from(create_monitor(name="busy", interval_s=60), at("2026-11-08"))
+    retention.roll_up(at(TENTH + "13:30"))
+    assert folding.fold() == 1
+    CheckHour.objects.create(
+        monitor=busy,
+        hour=at(TENTH + "13:00"),
+        checks=60,
+        failures=0,
+        latency_buckets={},
+    )
+    before = figures()
+
+    assert estimates.fill() == 2, "13:00 of both"
+
+    deleted_hours = [at(TENTH + "10:00"), at(TENTH + "11:00")]
+    assert not CheckHour.objects.filter(monitor=gone, hour__in=deleted_hours).exists()
+    assert figures() == before
+
+
+def test_while_hours_wait_for_an_estimate_a_read_adds_hours_and_changes_up():
+    """v0.2.0's hours, and a change every two minutes of them. Twice as many of both
+    read twice as much, not four times."""
+    monitor = alive(10, at("2026-10-31"))
+
+    def rows_read_with(days: int) -> int:
+        CheckHour.objects.all().delete()
+        start, end = at("2026-10-31"), at("2026-10-31") + timedelta(days=days)
+        CheckHour.objects.bulk_create(
+            CheckHour(
+                monitor=monitor,
+                hour=start + n * HOUR,
+                checks=360,
+                failures=n % 7,
+                latency_buckets={},
+            )
+            for n in range(days * 24)
+        )
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM monitor_interval_periods")
+            cursor.execute(MANY_CHANGES, [monitor.pk, start, "2 minutes"])
+        MonitorIntervalPeriod.objects.filter(since__gte=end).delete()
+        ctes, params = uptime.time_statement(Monitor.objects.all(), start, end, "day")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"EXPLAIN (ANALYZE, FORMAT JSON) WITH {ctes} SELECT * FROM time",
+                params,
+            )
+            (([plan],),) = cursor.fetchall()
+        return rows_read(plan["Plan"])
+
+    assert rows_read_with(8) < 2.5 * rows_read_with(4)
+
+
 def test_it_stops_when_its_time_is_spent_and_the_next_run_goes_on(
     acme, monkeypatch, caplog
 ):
