@@ -450,6 +450,38 @@ docker compose exec {api|worker|beat} celery -A config call apikeys.tasks.delete
 
 Run twice, the second deletes nothing.
 
+### What the grace period keeps
+
+`PULSE_GRACE_DAYS` (default 30) is how long a deleted monitor, destination or
+organization can be restored. It is not how long raw checks or backups are kept:
+each has its own setting. The one exception is a deleted organization's raw checks,
+which stay for the whole grace period.
+
+| Data | How long | After a restore |
+|---|---|---|
+| Raw checks of a deleted monitor | `PULSE_RAW_CHECK_DAYS` (7) from the check, as if it were live | restored later than that, it has its hourly sums, daily figures and incidents, no raw checks, and `latest_check` null until its next check |
+| Raw checks of a deleted organization | until its restore or its purge: no job runs in it, the hourly roll-up included | the first hourly run sums them up, then deletes those older than `PULSE_RAW_CHECK_DAYS` |
+| Hourly sums | 91 days from their hour (a deleted organization's wait for its restore or its purge, for the same reason) | a 30- or 90-day window reads them; the time it was deleted has no checks |
+| Dumps | `PULSE_BACKUP_KEEP_DAYS` (7) and the off-site retention (35), counted from the dump | not used: a restore within the grace period reads the database, never a dump |
+
+The end of the grace period is not a date by which everything is erased:
+
+- **What the purge removes** (_The purge_, below) goes the night after `purge_after`
+  at the earliest. A monitor or a destination can wait for a later night, and
+  `PULSE_PURGE_ENABLED=false` removes nothing.
+- **What stays in the database after it**: a monitor's name, URL origin and assertions,
+  and a destination's name and configuration (an email destination's address), in the
+  organization's audit entries, until audit retention is built or the organization is
+  purged; a destination's name on its row while a delivery names it; and the figures
+  and stripped delivery history that _The purge_ lists. A purged organization leaves its
+  ids, dates and slug, and its entries in the operator log.
+- **Dumps on the host** hold what was purged until the last dump made before the
+  purge expires (`PULSE_BACKUP_KEEP_DAYS`).
+- **Off-site copies** hold it at least as long as their own retention, and longer where
+  the storage decides: an append-only server prunes on its own schedule, and Object
+  Lock keeps old versions until the lock and the bucket's lifecycle rule let them go
+  ([README, _The off-site copy_](../README.md#the-off-site-copy)).
+
 ### The purge
 
 A deleted monitor is kept until its `purge_after` ([README, _Deleting a monitor_](../README.md#deleting-a-monitor)); then

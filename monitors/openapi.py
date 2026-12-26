@@ -385,7 +385,7 @@ DELETED_SHOP = {
     **SHOP,
     "next_check_at": None,
     "deleted_at": "2026-11-30T08:15:00Z",
-    "purge_after": "2026-12-07T08:15:00Z",
+    "purge_after": "2026-12-30T08:15:00Z",
 }
 
 monitors_deleted_list = extend_schema(
@@ -394,7 +394,8 @@ monitors_deleted_list = extend_schema(
     description=(
         "The organization's deleted monitors that can still be restored (until "
         "`purge_after`), newest deletion first, each with what the monitor list "
-        "shows plus `deleted_at` and `purge_after`; `next_check_at` is null. Every "
+        "shows plus `deleted_at` and `purge_after`; `next_check_at` is null, and so "
+        "is `latest_check` once its raw checks are past their retention. Every "
         "member reads them all. Pages with `limit` and `offset`; follow `next` until "
         "it is null."
     ),

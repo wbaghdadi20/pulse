@@ -203,6 +203,26 @@ def test_starts_with_the_default_settings(run, process):
     )
 
 
+def test_a_host_that_sets_no_grace_period_gets_the_templates_30_days(tmp_path):
+    read = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from config import settings; print(settings.PULSE_GRACE_DAYS)",
+        ],
+        cwd=ROOT,
+        env=base_env(tmp_path),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert read.stdout.strip() == "30"
+    for template in (".env.example", ".env.production.example"):
+        lines = (ROOT / template).read_text().splitlines()
+        assert "PULSE_GRACE_DAYS=30" in lines, template
+
+
 @pytest.mark.parametrize("process", PROCESSES)
 def test_starts_with_both_thresholds_at_the_largest_allowed_value(run, process):
     outcome = run(process, PULSE_FAIL_THRESHOLD="7", PULSE_OK_THRESHOLD="7")

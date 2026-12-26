@@ -5,7 +5,7 @@
   checked, keeps its history until `purge_after`, and closes its open
   incidents). Part 3 built 2026-12-14 (the deleted list and restore).
   Amended 2026-12-15: the purge removes a monitor past `purge_after`
-  ([ADR 0059](0059-purge.md)).
+  ([ADR 0059](0059-purge.md)). Amended 2026-12-25: the grace period is 30 days.
   The ticket's product rules (deletion keeps everything for a grace period, frees
   the name at once, closes open incidents as "closed because the monitor was
   deleted", never as recovered, and tells the receiver once) were accepted by the
@@ -182,8 +182,9 @@ answers 409 as before, counting live monitors only.
 
 #### The grace period
 
-`PULSE_GRACE_DAYS` (1 to 90, default 7, system check `pulse.E034`) is the one
-grace period of every soft delete (destinations and organizations use it too).
+`PULSE_GRACE_DAYS` (1 to 90, default 30 since 2026-12-25, 7 before, system check
+`pulse.E034`) is the one grace period of every soft delete (destinations and
+organizations use it too).
 `purge_after` is stored on the row at deletion, so changing the setting never
 shortens or extends what was already deleted. Destinations (ticket 32) adds the
 same setting; whichever merges second drops its copy.
@@ -369,3 +370,36 @@ workers ignore `restored_at` and judge a monitor restored then on the old window
   a mistaken deletion.
 - Restore is needed for a lead of a team that was deleted: a "former team" on the
   monitor, judged then.
+
+## Amended 2026-12-25: a grace period of 30 days
+
+With 7 days, a mistaken deletion noticed after a week could not be undone, only
+looked up in a dump.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **30 days for monitors, destinations and organizations (chosen)** | a month to notice a mistake; still one setting | deleted data, a destination's sealed credentials included, stays in the database up to 30 days, and in dumps after that; a deleted organization's slug is taken about 120 days (30, then `PULSE_SLUG_REUSE_DAYS`) instead of 97; each release migrates up to 30 days of deleted organizations |
+| 30 days for organizations, 7 for the rest | monitors' and destinations' data goes sooner | a second setting, with its check and docs, and two rules to remember |
+| 7 days for everything, as before | the least data kept | a mistake noticed after a week cannot be undone |
+
+The limits stay 1 to 90: an installation that must erase sooner sets fewer days.
+Only the default moved. What was deleted before keeps the `purge_after` stored on it,
+and a `.env` that says `PULSE_GRACE_DAYS=7` still gives 7. No release had the setting
+before (v0.2.0 erases a deleted monitor at once).
+
+The grace period is how long something can be restored, not how long raw checks or
+backups are kept. It is now longer than `PULSE_RAW_CHECK_DAYS` (7), so a monitor
+restored after a week has its hourly sums, daily figures and incidents but no raw
+checks, and `latest_check` is null until its next check. Its hourly sums age as a live
+monitor's do, 91 days from their hour. The table by kind of data:
+[OPERATIONS.md, _What the grace period keeps_](../OPERATIONS.md#what-the-grace-period-keeps).
+
+Known limit: the time a monitor was deleted counts as hours without checks in its
+uptime window, while the reliability report has no row for the days stored
+meanwhile ([ADR 0055](0055-reliability-reporting.md), part 2, Known limits). A longer
+grace period lets that gap grow to 30 days.
+
+When to revisit: a customer's contract or a privacy rule asks for deleted data to be
+erased within a shorter time than an installation's setting allows for its other
+customers (then a grace period per organization); or restores asked for after
+`purge_after`, as above.

@@ -272,7 +272,7 @@ destinations_deleted = extend_schema(
                     {
                         **WEBHOOK,
                         "deleted_at": "2026-12-14T10:00:00Z",
-                        "purge_after": "2026-12-21T10:00:00Z",
+                        "purge_after": "2027-01-13T10:00:00Z",
                     }
                 ],
             },

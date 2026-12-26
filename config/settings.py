@@ -422,9 +422,9 @@ CELERY_TIMEZONE = TIME_ZONE
 # A task runs in the schema it was queued from (tenant-schemas-celery). The tenant
 # row it loads for that is kept this long instead of read again for every task.
 CELERY_TASK_TENANT_CACHE_SECONDS = 60
-# Days a deleted monitor or destination can be restored, stored on it when it is
-# deleted.
-PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=7)
+# Days a deleted monitor, destination or organization can be restored, stored on it
+# when it is deleted.
+PULSE_GRACE_DAYS = env_int("PULSE_GRACE_DAYS", default=30)
 # The daily purge of what is past its grace period (orgs/purge.py, docs/adr/0059).
 # Off: it says what it would remove and removes nothing.
 PULSE_PURGE_ENABLED = env_bool("PULSE_PURGE_ENABLED", default=True)

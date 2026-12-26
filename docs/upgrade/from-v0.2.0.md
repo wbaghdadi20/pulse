@@ -33,7 +33,7 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   [CONFIGURATION.md](../CONFIGURATION.md)): mail (`PULSE_EMAIL_*`, `PULSE_PUBLIC_URL`, the
   password reset limits; a blank `PULSE_EMAIL_HOST` keeps mail off, as in v0.2.0), deliveries
   (`PULSE_DELIVERY_TIMEOUT_S`, `PULSE_DELIVERY_RETRY_MINUTES`, `PULSE_DELIVERY_MAX_AGE_HOURS`), destinations
-  (`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, `PULSE_SLACK_WEBHOOK_BASE`), deleting (`PULSE_GRACE_DAYS`,
+  (`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`, `PULSE_SLACK_WEBHOOK_BASE`), deleting (`PULSE_GRACE_DAYS`, 30,
   `PULSE_PURGE_ENABLED`, `PULSE_SLUG_REUSE_DAYS`), `PULSE_DAILY_ROLLUP_DAYS`, `PULSE_LOW_COVERAGE_PERCENT`,
   `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`, `PULSE_METRICS_TOKEN`. A value outside its bounds stops the services at
   start, naming it.
@@ -64,6 +64,14 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   only: every change, and the member list, invites, keys and destinations, answer 403
   `mfa_enrollment_required` until they do (`POST /me/mfa`, then its confirmation). Members, leads and API keys
   are not asked. A script acting as an owner or admin with a password moves to an API key or sets up a factor.
+- **A deleted monitor is kept 30 days, then purged** ([ADR 0048](../adr/0048-soft-deleted-monitors.md)). v0.2.0
+  erased it at once. Now `DELETE /t/<slug>/monitors/<id>/` hides it and frees its name, whoever may delete it can
+  restore it until its `purge_after`, and the night after that the purge removes it. Destinations and organizations
+  follow the same rule. To keep deleted data for less time, set `PULSE_GRACE_DAYS` (1 to 90) before upgrading: it
+  counts for deletions made from then on, and each one keeps the deadline it was given. An installation built from
+  untagged `main` whose `.env` says `PULSE_GRACE_DAYS=7` keeps 7 until the line is changed. The setting is how long
+  something can be restored, not how long raw checks or backups are kept
+  ([OPERATIONS.md → What the grace period keeps](../OPERATIONS.md#what-the-grace-period-keeps)).
 - **New values in answers.** A client that rejects values it does not know must accept: `invalid` in a check's
   `outcome` and `tls` in its `error_type` (monitor answers and `POST …/check/`), `unknown` in a monitor's
   `state` on `GET /t/<slug>/status`, and `password_reset` and the `mfa_*` actions in `GET /me/activity`.

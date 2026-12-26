@@ -36,6 +36,8 @@ from tests.conftest import (
     client_for,
     create_monitor,
     default_owner,
+    mark_deleted,
+    mark_restored,
     membership_of,
     schema_of,
     token_for,
@@ -495,6 +497,33 @@ def test_the_roll_up_sums_and_prunes_in_every_organization(acme, globex, setting
             assert list(Check.objects.values_list("checked_at", flat=True)) == [
                 two_hours_ago
             ], f"the old check is pruned in {org.slug}"
+
+
+@pytest.mark.starts_in_public
+def test_a_deleted_organizations_raw_checks_wait_for_its_restore(acme, settings):
+    """Nothing runs in it, so raw checks outlive PULSE_RAW_CHECK_DAYS, and the first
+    roll-up after the restore sums them up before it removes them."""
+    long_ago = timezone.now() - timedelta(days=settings.PULSE_RAW_CHECK_DAYS + 13)
+    with acme:
+        Check.objects.create(
+            monitor=create_monitor(None),
+            checked_at=long_ago,
+            outcome="up",
+            status_code=200,
+            latency_ms=10,
+        )
+
+    mark_deleted(acme)
+    tasks.roll_up_checks()
+
+    with acme:
+        assert (Check.objects.count(), CheckHour.objects.count()) == (1, 0)
+
+    mark_restored(acme)
+    tasks.roll_up_checks()
+
+    with acme:
+        assert (Check.objects.count(), CheckHour.objects.count()) == (0, 1)
 
 
 @pytest.mark.starts_in_public

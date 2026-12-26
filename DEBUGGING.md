@@ -532,11 +532,12 @@ times; nothing else is wrong.
 
 ## A deleted monitor is not purged
 
-A monitor deleted more than `PULSE_GRACE_DAYS` ago is still in the database. The
-purge runs at 03:30 UTC and leaves a monitor for a later run, with a line saying
-why, while its last days are not stored yet or a delivery about it is being sent
-under its lease ([ADR 0059](docs/adr/0059-purge.md)). What the last runs said, on the host,
-in the checkout the stack runs from:
+A monitor past its `purge_after` (stored at its deletion, whatever
+`PULSE_GRACE_DAYS` says now) is still in the database. The purge runs at 03:30 UTC
+and leaves a monitor for a later run, with a line saying why, while its last days are
+not stored yet or a delivery about it is being sent under its lease
+([ADR 0059](docs/adr/0059-purge.md)). What the last runs said, on the host, in the
+checkout the stack runs from:
 
 ```bash
 docker compose logs worker | grep "purge"
