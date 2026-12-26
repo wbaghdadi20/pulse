@@ -117,7 +117,7 @@ ACME_DELETED = {
     "slug": "acme",
     "name": "Acme",
     "deleted_at": "2026-12-17T09:00:00Z",
-    "purge_after": "2026-12-24T09:00:00Z",
+    "purge_after": "2027-01-16T09:00:00Z",
 }
 
 organization_destroy = extend_schema(
@@ -128,7 +128,7 @@ organization_destroy = extend_schema(
         "as an unknown slug does, and nothing of it runs: no check, no alert, no "
         "delivery, including those already queued. Everything in it is kept as it "
         "is: members, teams, monitors and their history, destinations, deliveries "
-        "and API keys. Until `purge_after` (the server's grace period, 7 days "
+        "and API keys. Until `purge_after` (the server's grace period, 30 days "
         "unless it is set otherwise, fixed at the deletion) you can restore it with "
         "`POST /me/organizations/<slug>/restore`; after that nobody can. The slug stays taken. No body is read.\n\n"
         "For the owner only, with the password typed in the last 5 minutes. "

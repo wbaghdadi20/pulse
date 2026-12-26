@@ -3,7 +3,7 @@
 - Status: accepted, built in three parts. Part 1 built 2026-12-15 (what a deleted
   organization keeps, and the work that stops). Part 2 built 2026-12-15 (every
   request answers as an unknown slug). Part 3 built 2026-12-17 (deleting and
-  restoring through the API).
+  restoring through the API). Amended 2026-12-25: the grace period is 30 days.
   The ticket's product rules (a deletion is soft and restorable by the owner for a
   grace period, then purged; memberships are kept; "active" is never cached; the
   database clock decides) were accepted by the owner with the phase 2 plan on
@@ -436,3 +436,25 @@ wraps `migrate_organization` in an advisory lock per organization and reads
 stop a task or a request whose schema is dropped under it (a WARNING, the unknown
 slug's 404 for a request, no retry for a task); everything that starts after the
 purge stops on this ADR's checks, as for any deleted organization.
+
+## Amended 2026-12-25: a grace period of 30 days
+
+`PULSE_GRACE_DAYS` is 30 by default, 7 before; the options and the choice are in
+[ADR 0048](0048-soft-deleted-monitors.md), amended the same day. An organization
+deleted before keeps the `purge_after` its deletion was answered with.
+
+What a longer grace period changes here:
+
+- **Raw checks outlive `PULSE_RAW_CHECK_DAYS` in a deleted organization.** The hourly
+  roll-up does not run in it (Part 1), so they stay until its restore or its purge:
+  at the defaults, up to about 37 days old. The first hourly run after a restore sums
+  them up, then deletes the old ones. Running the roll-up in deleted organizations
+  was the alternative: it frees the space sooner, and costs an exemption to "nothing
+  of it runs".
+- **The slug is taken longer**: the 30 days, then `PULSE_SLUG_REUSE_DAYS` (90) after
+  the purge.
+- **Its data leaves later**: its schema the night after `purge_after` at the earliest,
+  and the backups as their own retention lets it go.
+
+When to revisit: the raw checks of deleted organizations take a noticeable share of
+the database (compare the schemas' sizes): run the roll-up in them too.

@@ -1118,7 +1118,7 @@ minutes (and the second factor proven, as for every owner action), answers 202:
   "slug": "acme",
   "name": "Acme",
   "deleted_at": "2026-12-17T09:00:00Z",
-  "purge_after": "2026-12-24T09:00:00Z"
+  "purge_after": "2027-01-16T09:00:00Z"
 }
 ```
 
@@ -1136,7 +1136,7 @@ recent password 403 `reauth_required`.
 - Everything is kept as it is until `purge_after`: members and their roles,
   teams, monitors with their checks and incidents, destinations, deliveries
   (still `pending`, not sent), API keys and the audit log.
-  `purge_after` is `deleted_at` plus `PULSE_GRACE_DAYS` days (default 7), on the
+  `purge_after` is `deleted_at` plus `PULSE_GRACE_DAYS` days (default 30), on the
   database's clock, stored at the deletion: changing the setting later changes
   nothing already deleted. Past it, the night's purge removes it for good
   ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)).
@@ -1293,7 +1293,7 @@ alerted.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
   `?confirm=true` while it has open incidents (the same `409`); what it was still
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
-  with its `purge_after`, 7 days later (`PULSE_GRACE_DAYS`), and
+  with its `purge_after`, 30 days later (`PULSE_GRACE_DAYS`), and
   `POST /t/<slug>/destinations/<id>/restore/` brings it back as it was until then;
   `409` when a live one took its name meanwhile. The night after `purge_after` the
   purge clears its deliveries' error text and shown targets, then deletes it, or,
@@ -1879,7 +1879,7 @@ admin or the owner), answers 204. The monitor is not erased:
   and so do the status page and `status/live`. It is never checked again, and a
   check already running saves nothing.
 - Its checks, hourly rows, incidents and alerts stay, with the monitor, until its
-  `purge_after`: `deleted_at` plus `PULSE_GRACE_DAYS` days (default 7), stored when
+  `purge_after`: `deleted_at` plus `PULSE_GRACE_DAYS` days (default 30), stored when
   it is deleted, so changing the setting later changes nothing already deleted.
   Until then it can be restored (_Restoring a deleted monitor_). The night after,
   the purge removes it for good, keeping its daily figures for the reliability
@@ -1913,6 +1913,10 @@ ignored.
   made since the restore count toward a new incident: if the target is still
   down, it takes `PULSE_FAIL_THRESHOLD` failed checks (3 by default) to open one,
   as for a new monitor. Uptime still includes the checks from before.
+- Raw checks are kept `PULSE_RAW_CHECK_DAYS` days (7 by default), deleted or not. A
+  monitor restored later than that has their hourly sums, which uptime reads, and
+  `latest_check` null until its next check
+  ([docs/OPERATIONS.md, _What the grace period keeps_](docs/OPERATIONS.md#what-the-grace-period-keeps)).
 - It is checked again at the next tick. A public monitor is back on the status
   page with the incidents it had there.
 - It comes back in its team. If that team was deleted meanwhile, it comes back at

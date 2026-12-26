@@ -2334,7 +2334,7 @@ paths:
     delete:
       operationId: organization_destroy
       description: |-
-        From this answer on, every URL under `/t/<slug>/` answers 404 to everyone, as an unknown slug does, and nothing of it runs: no check, no alert, no delivery, including those already queued. Everything in it is kept as it is: members, teams, monitors and their history, destinations, deliveries and API keys. Until `purge_after` (the server's grace period, 7 days unless it is set otherwise, fixed at the deletion) you can restore it with `POST /me/organizations/<slug>/restore`; after that nobody can. The slug stays taken. No body is read.
+        From this answer on, every URL under `/t/<slug>/` answers 404 to everyone, as an unknown slug does, and nothing of it runs: no check, no alert, no delivery, including those already queued. Everything in it is kept as it is: members, teams, monitors and their history, destinations, deliveries and API keys. Until `purge_after` (the server's grace period, 30 days unless it is set otherwise, fixed at the deletion) you can restore it with `POST /me/organizations/<slug>/restore`; after that nobody can. The slug stays taken. No body is read.
 
         For the owner only, with the password typed in the last 5 minutes. An API key gets 403 `key_not_allowed`.
       summary: Delete the organization
@@ -2373,7 +2373,7 @@ paths:
                     slug: acme
                     name: Acme
                     deleted_at: '2026-12-17T09:00:00Z'
-                    purge_after: '2026-12-24T09:00:00Z'
+                    purge_after: '2027-01-16T09:00:00Z'
           description: ''
         '401':
           headers:
@@ -4533,9 +4533,10 @@ paths:
       operationId: monitors_deleted_list
       description: The organization's deleted monitors that can still be restored
         (until `purge_after`), newest deletion first, each with what the monitor list
-        shows plus `deleted_at` and `purge_after`; `next_check_at` is null. Every
-        member reads them all. Pages with `limit` and `offset`; follow `next` until
-        it is null.
+        shows plus `deleted_at` and `purge_after`; `next_check_at` is null, and so
+        is `latest_check` once its raw checks are past their retention. Every member
+        reads them all. Pages with `limit` and `offset`; follow `next` until it is
+        null.
       summary: List the deleted monitors
       parameters:
       - in: path
@@ -4622,7 +4623,7 @@ paths:
                       state: up
                       stale: false
                       deleted_at: '2026-11-30T08:15:00Z'
-                      purge_after: '2026-12-07T08:15:00Z'
+                      purge_after: '2026-12-30T08:15:00Z'
                   summary: one deleted
           description: ''
         '401':
@@ -10077,7 +10078,7 @@ paths:
                         observed_at: '2026-12-14T09:40:12Z'
                         reason: null
                       deleted_at: '2026-12-14T10:00:00Z'
-                      purge_after: '2026-12-21T10:00:00Z'
+                      purge_after: '2027-01-13T10:00:00Z'
                   summary: One deleted
           description: ''
         '400':

@@ -226,7 +226,7 @@ rows are listed or found.
   URL itself, opened under the row's lock, not on what is shown of it, which
   every URL of one host shares.
 - **Delete** stamps `deleted_at` on the database's clock and `purge_after` that
-  plus `PULSE_GRACE_DAYS` (7, at most 90; one grace period for every soft
+  plus `PULSE_GRACE_DAYS` (30, at most 90; one grace period for every soft
   delete, ADR 0048). **Restore** works until `purge_after`,
   as it was (an inactive one stays inactive); a live destination holding the name
   makes it a `409`. Names are unique among live rows (`uq_destination_org_name`);

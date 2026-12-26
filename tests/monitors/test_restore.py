@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from core.db import database_clock
-from monitors import services
+from monitors import rollup, services
 from monitors.models import Alert, Check, CheckHour, Incident, Monitor
 from orgs.models import Membership
 from orgs.policy import Actor, SecondFactor
@@ -173,13 +173,54 @@ def test_once_purge_after_is_reached_it_is_a_404(api, gone, monkeypatch):
     assert restore(api, gone).status_code == 404
 
 
-def test_purge_after_stored_at_deletion_decides_not_the_setting(api, gone, settings):
-    settings.PULSE_GRACE_DAYS = 1
-    assert gone.purge_after is not None
+@pytest.mark.parametrize("days_now", [1, 30])
+def test_a_deletion_keeps_the_deadline_it_was_given_when_the_setting_changes(
+    api, erp, settings, monkeypatch, days_now
+):
+    settings.PULSE_GRACE_DAYS = 7
+    gone = delete(create_monitor(name="erp-login", team=erp))
     assert gone.deleted_at is not None
-    assert gone.purge_after - gone.deleted_at == timedelta(days=7)
+    deadline = gone.deleted_at + timedelta(days=7)
+    assert gone.purge_after == deadline
 
+    settings.PULSE_GRACE_DAYS = days_now
+
+    monkeypatch.setattr(services, "database_clock", lambda: deadline)
+    assert restore(api, gone).status_code == 404
+    last_moment = deadline - timedelta(seconds=1)
+    monkeypatch.setattr(services, "database_clock", lambda: last_moment)
     assert restore(api, gone).status_code == 200
+
+
+def test_restored_after_its_raw_checks_went_it_has_their_hourly_sums(
+    api, erp, settings
+):
+    """Deleted 20 days ago: longer than raw checks are kept, within the grace period."""
+    settings.PULSE_RAW_CHECK_DAYS, settings.PULSE_GRACE_DAYS = 7, 30
+    deleted_at = timezone.now() - timedelta(days=20)
+    monitor = create_monitor(
+        name="erp-login", team=erp, created_at=deleted_at - timedelta(days=1)
+    )
+    for minutes, outcome in ((10, "up"), (20, "down")):
+        Check.objects.create(
+            monitor=monitor,
+            checked_at=deleted_at - timedelta(minutes=minutes),
+            outcome=outcome,
+            latency_ms=10,
+        )
+    delete(monitor)
+    Monitor.all_objects.filter(pk=monitor.pk).update(
+        deleted_at=deleted_at, purge_after=deleted_at + timedelta(days=30)
+    )
+
+    rollup.hourly()
+    response = restore(api, monitor)
+
+    assert response.status_code == 200
+    assert response.json()["latest_check"] is None
+    assert not Check.objects.filter(monitor=monitor).exists()
+    uptime = api.get(f"/monitors/{monitor.pk}/uptime/", {"days": 30}).json()
+    assert uptime["checks"] == 2
 
 
 def test_a_taken_name_is_a_409(api, gone):

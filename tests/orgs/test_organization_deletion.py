@@ -85,10 +85,13 @@ def test_the_owner_deletes_it_and_is_told_until_when_it_can_be_restored(
 def test_changing_the_grace_period_later_does_not_move_purge_after(
     acme, alice, settings
 ):
+    settings.PULSE_GRACE_DAYS = 7
     assert delete(alice).status_code == 202
     kept = deletion_of(acme)
+    assert acme.deleted_at is not None
+    assert acme.purge_after == acme.deleted_at + timedelta(days=7)
 
-    settings.PULSE_GRACE_DAYS = settings.PULSE_GRACE_DAYS + 5
+    settings.PULSE_GRACE_DAYS = 30
 
     assert deletion_of(acme) == kept
 

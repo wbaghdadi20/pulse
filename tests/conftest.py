@@ -701,7 +701,9 @@ def create_destination(
     seal_credentials(destination, {"url": url, "secret": "whsec_test"})
     if deleted:
         destination.deleted_at = timezone.now()
-        destination.purge_after = destination.deleted_at + timedelta(days=7)
+        destination.purge_after = destination.deleted_at + timedelta(
+            days=django_settings.PULSE_GRACE_DAYS
+        )
     destination.save()
     return destination
 

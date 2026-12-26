@@ -573,7 +573,9 @@ def test_delete_needs_a_recent_password_even_for_an_unknown_id(stale_admin, admi
 # --- C-T7: delete and restore --------------------------------------------------------
 
 
-def test_a_deleted_destination_waits_seven_days_and_comes_back_as_it_was(admin):
+def test_a_deleted_destination_waits_its_grace_period_and_comes_back_as_it_was(
+    admin, settings
+):
     made = create(admin, url=WEBHOOK_URL).json()
     admin.patch(f"/destinations/{made['id']}/", {"status": "inactive"}, format="json")
     place = f"/destinations/{made['id']}/"
@@ -587,7 +589,7 @@ def test_a_deleted_destination_waits_seven_days_and_comes_back_as_it_was(admin):
     (deleted,) = admin.get("/destinations/deleted/").json()["results"]
     row = Destination.objects.get(pk=made["id"])
     assert row.deleted_at is not None
-    assert row.purge_after == row.deleted_at + timedelta(days=7)
+    assert row.purge_after == row.deleted_at + timedelta(days=settings.PULSE_GRACE_DAYS)
     assert deleted["id"] == made["id"]
 
     restored = admin.post(f"{place}restore/")
@@ -617,9 +619,10 @@ def test_a_grace_days_change_keeps_the_purge_after_already_stored(admin, setting
     settings.PULSE_GRACE_DAYS = 7
     made = create(admin, url=WEBHOOK_URL).json()
     admin.delete(f"/destinations/{made['id']}/")
-    kept = Destination.objects.get(pk=made["id"]).purge_after
-    assert kept is not None
-    settings.PULSE_GRACE_DAYS = 1
+    gone = Destination.objects.get(pk=made["id"])
+    assert gone.deleted_at is not None
+    kept = gone.deleted_at + timedelta(days=7)
+    settings.PULSE_GRACE_DAYS = 30
 
     (listed,) = admin.get("/destinations/deleted/").json()["results"]
 
