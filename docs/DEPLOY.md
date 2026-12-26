@@ -176,6 +176,11 @@ From nothing to a running release, `v0.3.0` standing for it.
    keeps to HTTPS until it runs out).
 11. The first account and its organization: `POST /signup` at your host name over
     HTTPS, as in README, _Quick start_, step 8.
+12. Before the host is relied on: `curl -s -w ' [%{http_code}]\n' localhost:8100/ready/backups`
+    answers `[200]`, which it does once a dump and its off-site copy exist
+    ([HEALTH.md, _The backups_](HEALTH.md#the-backups-readybackups)). `[503]` on a new host is
+    usually the off-site copy, not set up yet. A restore has been tried too
+    ([RESTORE.md](RESTORE.md)). Nothing to undo.
 
 Never prune the images of the release that runs, nor those of the one before it,
 until the next upgrade has succeeded: a rollback reuses them when the registry
@@ -230,7 +235,7 @@ things keep it that way on a production host:
 
 What `PULSE_HTTPS=true` does in Pulse: a request that did not come through HTTPS
 (no `X-Forwarded-Proto: https`) is answered `301` to the same URL in `https://`,
-before anything else, except `/health`, `/ready` and `/ready/pipeline`, which
+before anything else, except `/health`, `/ready`, `/ready/pipeline`, `/ready/backups` and `/metrics`, which
 Docker's health check, monitors and Pulse's self-watch call directly over HTTP.
 Answers over HTTPS carry `Strict-Transport-Security: max-age=<PULSE_HSTS_SECONDS>`,
 the links Pulse builds (pagination's `next` and `previous`) start with `https://`,
@@ -477,6 +482,15 @@ they ask of `.env` is done in step 2, before step 4 checks it.
    Nothing to undo.
 8. `make releases`: every schema should be `ready` at the new version; it ends
    with an error naming how many are not. Nothing to undo.
+9. Three minutes after step 6,
+   `curl -s -w ' [%{http_code}]\n' localhost:8100/ready/pipeline`: `[200]` says that checks
+   are queued and run, Redis answers and alerts leave. Sooner, a stopped `scheduler` or
+   `worker` may not show yet. `[503]`:
+   [DEBUGGING.md, _`/ready/pipeline` answers 503_](../DEBUGGING.md#readypipeline-answers-503).
+   Then `curl -s -w ' [%{http_code}]\n' localhost:8100/ready/backups`: `[503]` is no reason to
+   roll back, since the upgrade did not cause it, but something to act on
+   ([DEBUGGING.md, _`/ready/backups` answers 503_](../DEBUGGING.md#readybackups-answers-503)).
+   Nothing to undo.
 
 `migrate_all` runs the preflight's checks again before it moves any schema, so a
 skipped preflight changes nothing either: `make up` stops at the same list. A

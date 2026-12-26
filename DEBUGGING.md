@@ -750,6 +750,28 @@ revisit_). When Postgres cancelled a statement for it, the line before is
 `pipeline: the budget ran out in <organization>`, with the cancelled statement's
 error.
 
+## `/ready/backups` answers 503
+
+The log says which copies, and since when: each change is one WARNING. In the checkout the
+stack runs from:
+
+```bash
+docker compose logs --no-log-prefix api | jq -R -c 'fromjson? | select(.message | startswith("backups are")) | [.time, .message]'
+```
+
+prints, for example,
+`["2026-12-27T14:30:05.710350+00:00","backups are now failed: dumps late, the last good one at 2026-12-27T06:24:05+00:00; off-site copies off"]`.
+Nothing is logged while nobody asks, and each API process logs its own changes. With
+`PULSE_METRICS_TOKEN` set, the answer itself has both states.
+
+| In the message | First look | What it usually is |
+| --- | --- | --- |
+| `dumps failing`, `dumps late` | `docker compose exec backup python3 backup.py health`, then `make logs SERVICE=backup` | the steps of [docs/RUNBOOK.md, _Backups fail or are old_](docs/RUNBOOK.md#backups-fail-or-are-old) |
+| `dumps missing` | `docker compose ps backup` | a new installation before its first dump: `make backup` makes one now, and it goes with the others after `PULSE_BACKUP_KEEP_DAYS` |
+| `dumps unknown` | `docker compose exec api cat /backup-status/status.json` | `backup` has not run since the volume `backup-status` exists: `make up` |
+| `off-site copies failing`, `late` or `missing` | [_Backups unhealthy: the off-site copy_](#backups-unhealthy-the-off-site-copy) | the storage, its password or its lock |
+| `off-site copies off` | `make logs SERVICE=backup`: `off-site copy off`, or the setting of `.env.backup` it refuses | none is set up. Set one up ([README, _The off-site copy_](README.md#the-off-site-copy)), or say that none is wanted: `PULSE_OFFSITE_BACKUP_REQUIRED=false` in `.env`, then `make up`; undo: `true`, then `make up` |
+
 ## An alert did not reach a destination
 
 First, the destination's `health` (`GET /t/<slug>/destinations/<id>/`, owner or

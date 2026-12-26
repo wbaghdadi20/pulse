@@ -120,6 +120,10 @@ credentials at all.
   so none can be told from another. A revoked key answers 401 from its next
   request, in every process: each request looks the key up
   (`tests/apikeys/test_key_races.py` revokes it on another connection).
+- **`/metrics` names no organization** (ADR 0066): it is for the holder of
+  `PULSE_METRICS_TOKEN` alone (401 without it, 404 when none is set, compared in constant
+  time), in totals over every organization, and each label is one of a fixed set: never
+  a name, a slug, a host or anything a person wrote (`tests/core/test_metrics.py`).
 - **`/ready/pipeline` tells anyone only `ok` or `degraded`** (ADR 0058): no signal,
   host, organization, count, reason or time. Which signal failed is shown only to
   `Authorization: Bearer <PULSE_METRICS_TOKEN>`, compared in constant time; a missing,
@@ -139,6 +143,10 @@ credentials at all.
   fail it (`tests/core/test_pipeline_delivering.py`,
   `tests/notifications/test_channels.py`). Each
   organization is read in a transaction of its own, so no lock outlives its visit.
+- **`/ready/backups` tells anyone only `ok` or `degraded`** (ADR 0066): which copy failed,
+  and that an off-site copy is off, only to the metrics token's holder, under the same rules
+  as `/ready/pipeline`. It reads one file of times and a dump's name, and answers no name and
+  no time (`tests/core/test_ready_backups.py`).
 - **A deleted organization is an unknown slug** (since 2026-12-15,
   [ADR 0061](docs/adr/0061-deleted-organizations.md)): every request under its
   slug, with a token, a key or nothing, answers the unknown slug's 404, from the
@@ -158,8 +166,8 @@ credentials at all.
   any query, as the routing middleware does.
 - `IsAuthenticated` is the default for every view. A view is public only by
   subclassing `core.views.PublicAPIView`: `/health`, `/ready` (since D9),
-  `/ready/pipeline`, `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is
-  its credential). `/t/<slug>/status/live` is a plain Django view, public too, and
+  `/ready/pipeline`, `/ready/backups`, `/metrics` (the metrics token is its credential),
+  `/t/<slug>/status`, `/signup`, `/login`, `/token/refresh` (the refresh token is its credential). `/t/<slug>/status/live` is a plain Django view, public too, and
   so are the API's docs, `/schema` and `/docs` (_The API documentation_ below).
 - A missing, malformed, expired or forged token, one whose session ended, or one
   whose account was deleted, answers 401 with `WWW-Authenticate: Bearer`.
@@ -785,7 +793,12 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   api: `compose.yaml` publishes it on the host's loopback (`127.0.0.1:8100`), which
   holds only on Docker Engine 28.3.3 or later, and nothing but the proxy may join
   Pulse's networks (docs/DEPLOY.md, _TLS in front of Pulse_).
-- `/health`, `/ready`, `/ready/pipeline` and `/t/<slug>/status` are not limited.
+- `/health`, `/ready`, `/ready/pipeline`, `/ready/backups`, `/metrics` and
+  `/t/<slug>/status` are not limited. `/ready/backups` costs one small file read.
+  `/metrics` compares the token before it computes anything, so without it a
+  request reads nothing; with it, each process computes at most every 15 s, for at most
+  10 s of reads, and one process at a time (429), so scrapes never hold a second one
+  (ADR 0066).
 - `/password-reset` (only while mail is on) counts the address against
   `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` in a scope of its own, then the email, 3 an
   hour, known or not (an HMAC of the email names the counter, as for wrong
@@ -1443,10 +1456,12 @@ On a production host `.env` holds every secret: it is the deploy account's, mode
 off the host (docs/DEPLOY.md, _First deployment_).
 
 `PULSE_METRICS_TOKEN`, optional, lets its holder see which part of Pulse failed in
-`/ready/pipeline`, and nothing else (no data, no write). At least 32 characters or
+`/ready/pipeline`, which copy in `/ready/backups`, and read `/metrics`: totals over every organization, such as how many
+monitors, deliveries and messages there are, and the database's size. No name, no
+organization's data, no write. At least 32 characters or
 blank (`pulse.E041`, whose message never prints it); it is never logged. Rotating it:
-a new value in `.env`, `make up`, then the new value in the poller; between the two,
-the poller sees only `ok` or `degraded`.
+a new value in `.env`, `make up`, then the new value in the poller and the scraper;
+between the two, the poller sees only `ok` or `degraded` and the scraper gets 401.
 
 ### In the audit log
 
@@ -1676,9 +1691,11 @@ every dump.
 
 A dump holds every organization's data and every account's email and password
 hash ([ADR 0029](docs/adr/0029-backups.md)). The `backups` volume is mounted by the
-`backup` service only, whose user alone can open the directory (mode 0700), and
-each dump is mode 0600, written under that user's umask of 077 so no other
-process can read a half-written one. The service gets only the database's login
+`backup` service only (`api` reads when the last dump was made from a volume of its own,
+`backup-status`, read-only: times and a dump's name, no data. `backup` waits for nothing
+in it: a read-only mount still lets `api` hold a lock, so its lock is beside the dumps),
+whose user alone can open the directory (mode 0700), and each dump is mode 0600, written
+under that user's umask of 077 so no other process can read a half-written one. The service gets only the database's login
 from `.env`, not `PULSE_JWT_SECRET` or `DJANGO_SECRET_KEY`, and those keys are
 never in the database: a stolen dump cannot sign a token. Nor does it get `PULSE_SECRETS_KEY`: the destinations' secrets in a stolen
 dump stay sealed (_Sealed in the database_). Keep the keys apart from the dumps.
@@ -1937,8 +1954,10 @@ A restore must not hand an organization's data or access to someone else
 | `api` is allow-listed in development, by host and not by path | any user can point a monitor at any path of Pulse's own API from inside the network. The check carries no token, so it gets what an anonymous caller gets, and each one costs Pulse a request to itself. In production the self-watch needs it too; the production template leaves it out until per-organization grants exist. See [ADR 0015](docs/adr/0015-ssrf-guard.md) and [ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md) |
 | The API's docs are public | anyone can list every route, its fields and its errors, as the repository already shows; building the schema costs CPU, bounded by the rate limit ([ADR 0028](docs/adr/0028-api-documentation.md)) |
 | `/ready` is public | anyone can learn that Postgres or Redis is down, and each call opens a connection to both. The reason for a failure is logged, not returned |
+| `/metrics` answers over plain HTTP inside the host | whoever can read the traffic of `pulse_default` or `pulse_edge` can read the token, which opens totals only. From outside, the TLS proxy carries it ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), amended 2026-12-27) |
 | `/ready/pipeline` is public | anyone can learn that Pulse is not monitoring right now, the moment an attacker would like to know. Which part stopped needs the metrics token. Each API process reads the database at most every 10 s for it, whoever calls. The time an uncached answer takes grows with the number of organizations, one query each per signal, so a caller can roughly estimate how many there are ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)) |
-| Nothing outside Pulse watches it | a complete outage (host, network, Postgres, hosting account) silences every alert, and a stopped `scheduler`, `worker` or `deliveries` shows only to whoever polls `/ready/pipeline`, which nobody does yet. Choosing an outside monitor is acksession's decision (the owner's of 2026-12-10); until then this is an accepted risk (README, _What Pulse can and cannot detect about itself_) |
+| `/ready/backups` is public | anyone can learn that this installation has no good backup now, when destroying it would cost most. Not which copy, nor since when, nor that there is none off-site: 503 says any of these. It is public because a monitor in Pulse, the one watcher every installation has, sends no token. A proxy that refuses the path from outside closes it, and a monitor on `api` still reads it ([ADR 0066](docs/adr/0066-metrics.md#who-sees-which-copy-failed)) |
+| Nothing outside Pulse watches it | a complete outage (host, network, Postgres, hosting account) silences every alert, and a stopped `scheduler`, `worker` or `deliveries` shows only to whoever polls `/ready/pipeline` or scrapes `/metrics`, which nobody does yet. Choosing an outside monitor is acksession's decision (the owner's of 2026-12-10); until then this is an accepted risk (README, _What Pulse can and cannot detect about itself_) |
 | One person with 3 organizations can fail `delivering` | its webhook rule takes 3 organizations for 3 actors: with `PULSE_SIGNUP=open`, or a customer holding 3 organizations, webhooks to a closed port in each fail it on an installation where no webhook was sent in 15 minutes. Signup is closed by default; revisit when it is opened ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md), Known limits) |
 | One organization can starve others' checks while `/ready/pipeline` stays `ok` | a member's monitors, as many as they like, at 10 s intervals against targets that answer slowly, can fill every worker process up to a check's 75 s time limit; other organizations' checks then wait or expire unrun, and their monitors turn `unknown`. `checking` sees the checks end, so it stays `ok`: the status pages show it, the signal does not. No limit on monitors per organization exists yet ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md), _When to revisit_) |
 | Audit entries and operator events can be changed or deleted by anyone with database access, and are kept without end | the log is as trustworthy as the database's access; emails and the origins of monitor URLs in it stay until the organization is deleted (operator events: for good). An append-only trigger and retention are ticket 60's ([ADR 0044](docs/adr/0044-audit-log.md)) |
@@ -1959,7 +1978,7 @@ A restore must not hand an organization's data or access to someone else
 | Redis keeps its queue on disk | the `redisdata` volume holds queued and retrying tasks (ids, not data), the locks and the cache, which holds public status pages; whoever reads the host's volumes reads them, as `pgdata` is read |
 | Dumps are not encrypted on the server | whoever reads the `backups` volume, or a copy made by hand with `make backup-export`, reads every organization's data and password hashes; the off-site copies are encrypted, but the server holds their password ([ADR 0052](docs/adr/0052-offsite-backups.md)) |
 | The off-site copies' immutability is the storage's | Pulse cannot see how the storage the operator chose is set up: versioning and Object Lock on a bucket, `--append-only` on a rest-server; an SSH server's account can delete. Checking the storage in use is a handover task (docs/RESTORE.md, _To do at handover_), not done yet. Objects hidden behind delete markers are recovered by hand with the provider's tools |
-| Until ticket 39, only Docker's health shows an off-site failure | nobody is paged when copies fail or go stale; an unreachable storage shows about 18 minutes late (restic retries for 15 minutes, and 0.20 has no option to shorten it) |
+| Nobody is told of a failed dump or off-site copy until something scrapes `/metrics` or polls `/ready/backups` | both answer it, with example alert rules ([ADR 0066](docs/adr/0066-metrics.md)), and nothing reads them yet; an unreachable storage shows about 18 minutes late (restic retries for 15 minutes, and 0.20 has no option to shorten it) |
 | A snapshot dated in the future moves retention's reference | `--keep-within` counts from the newest copy: a skewed clock, or whoever holds the server (and so the password), can make good copies be forgotten early |
 | A dump keeps purged or deleted data for `PULSE_BACKUP_KEEP_DAYS` | data removed from the database stays in the dumps until they are removed: up to one interval longer, since the newest dump at least that old is kept |
 | A dump is accepted by its name, `<POSTGRES_DB>-<time>.dump` | a dump of another stack with the same `POSTGRES_DB` brought in with `make backup-import` would be restored, with that stack's data and accounts; `make restore-check` names its organizations first (ADR 0029, amended 2026-12-01) |

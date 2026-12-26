@@ -266,7 +266,7 @@ out are listed in _Moved sections_, at the end.
    token itself as its last line instead: `INVITE_TOKEN=<that line>`. Undo:
    `make drop-unclaimed-organization SLUG=my-team CONFIRM=yes`. Then, as the owner,
    sign up with it and your own password, and log in. Everything except `/health`,
-   `/ready`, `/ready/pipeline`, `/signup`, `/login`, `/login/mfa`,
+   `/ready`, `/ready/pipeline`, `/ready/backups`, `/signup`, `/login`, `/login/mfa`,
    `/token/refresh`, `/password-reset`, `/password-reset/confirm`, the API
    documentation (`/docs`, `/schema`) and an organization's status page needs the
    access token:
@@ -439,7 +439,7 @@ request ids. This section is only how to make a first call.
 second factor, logs in, adds a destination and a monitor, reads the status page
 and logs out.
 
-**Authentication.** `/health`, `/ready`, `/ready/pipeline`, `/signup`, `/login`,
+**Authentication.** `/health`, `/ready`, `/ready/pipeline`, `/ready/backups`, `/signup`, `/login`,
 `/login/mfa`, `/token/refresh`, `/password-reset`, `/password-reset/confirm`, the
 status API and the docs (`/docs`, `/schema`) need no token. Everything else needs
 `Authorization: Bearer <token>`, with the `access_token` that `POST /login` (or,
@@ -2257,8 +2257,10 @@ commands refuse.
   health` names the newest checked copy, or why copies fail. A failed prune is
   logged and shown there too, but leaves the service healthy: the copies are still
   fresh; the storage grows. DEBUGGING.md, _Backups unhealthy: the off-site copy_,
-  gives each reason with its fix. Nothing outside Docker is told yet: ticket 39
-  publishes `.offsite`'s fields as a metric with an alert rule.
+  gives each reason with its fix. `/ready/backups` and `/metrics` say it
+  outside Docker ([docs/HEALTH.md](docs/HEALTH.md#the-backups-readybackups)). While no
+  off-site copy is set up, `/ready/backups` answers 503 outside development; an
+  installation that decides against one sets `PULSE_OFFSITE_BACKUP_REQUIRED=false`.
 - **Seeing and fetching them.** `make backups-offsite` lists the copies;
   `make backup-offsite-fetch FILE=<dump|latest>` brings one into the `backups`
   volume, whole or not at all, for `make restore-check` and the restores.
@@ -2971,6 +2973,20 @@ paused container, 4 s for a stopped one (the name lookup is slow to fail), 8 s
 with both stopped. The reason for a failure is in the log, with its traceback and
 the request id, and not in the response: `/ready` is public.
 
+### How late, how many, since when: `/metrics`
+
+Pulse's own numbers for Prometheus or a tool that reads its format, behind
+`PULSE_METRICS_TOKEN`: what each says, when to worry, example alert rules and how to
+scrape it are in [docs/HEALTH.md](docs/HEALTH.md), and what to do when a rule fires in
+[docs/RUNBOOK.md](docs/RUNBOOK.md).
+
+### Could what was lost be restored: `/ready/backups`
+
+200 while the last dump and its off-site copy are good and in time, 503 otherwise, apart
+from `/ready/pipeline` so that a missing backup never hides a stopped worker. Its states,
+an installation without off-site copies, and what a monitor or a deployment script asks
+where: [docs/HEALTH.md](docs/HEALTH.md#the-backups-readybackups).
+
 ### Is Pulse doing its work: `/ready/pipeline`
 
 `/ready` stays 200 with `scheduler` or `worker` stopped: the API can still serve, and
@@ -2998,7 +3014,7 @@ The record, in the cache's Redis (`PULSE_REDIS_URL`), each key kept a day:
 $ curl -s -w ' [%{http_code}]\n' localhost:8100/ready/pipeline
 {"status":"ok"} [200]
 $ grep '^PULSE_METRICS_TOKEN=' .env | sed 's/^PULSE_METRICS_TOKEN=/Authorization: Bearer /' | curl -s -H @- localhost:8100/ready/pipeline
-{"status":"ok","signals":{"scheduler":"ok","checking":"ok","redis":"ok","delivering":"ok"}}
+{"status":"ok","signals":{"redis":"ok","checking":"ok","scheduler":"ok","delivering":"ok"}}
 ```
 
 - **Without the token** the body is only `{"status": "ok"}` or
@@ -3104,6 +3120,9 @@ Slack channel beside the email, say. It is a setup, not code (ADR 0058).
   without it, because that allow-list is shared by every organization: adding `api`
   there lets any organization check Pulse's own API (ADR 0015). A grant for one
   organization only is not built yet.
+- **The backups too**: a second monitor on `http://api:8000/ready/backups`, `interval_s` 900.
+  A failed backup stops neither checks nor alerts, so this one misses nothing while Pulse
+  runs ([docs/HEALTH.md](docs/HEALTH.md#who-asks-which-address)).
 - **What it catches and misses** is in the table below: it needs the tick, the worker
   and `deliveries` running to check and to alert, so it reports a relay or a channel
   down and the API gone, not a stopped part of the pipeline itself.
@@ -3178,7 +3197,7 @@ What notices each failure, and who is told. "The self-watch" is the monitor abov
 | Network down | no answer from outside | from outside, no answer; inside, `delivering` once the relay, Slack or receivers are unreachable | no: its alert cannot leave | nobody |
 | Hosting account lost | no answer | no answer | no | nobody |
 
-`/metrics` adds its column when it is built (ticket 39).
+What `/metrics` adds, with example alert rules: [docs/HEALTH.md](docs/HEALTH.md).
 
 **During a complete Pulse outage** (its host, network, database or hosting account
 gone), no monitor is checked and no notification is sent. Missed checks are not made
