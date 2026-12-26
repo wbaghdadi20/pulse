@@ -14,6 +14,7 @@ import signal
 import subprocess
 import threading
 import time
+import tracemalloc
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -2823,14 +2824,14 @@ def test_ssh_and_google_keys_are_files_only_while_restic_runs(directory):
         key = Path(words[words.index("-i") + 1])
         known = Path(words[words.index("-o") + 1].removeprefix("UserKnownHostsFile="))
         assert {"StrictHostKeyChecking=yes", "BatchMode=yes"} <= set(words)
-        assert (
-            ssh_errors
-            == Path(words[words.index("-E") + 1])
-            == key.parent / "ssh-errors"
-        )
-        assert key.parent.stat().st_mode & 0o777 == 0o700
-        with offsite.prepared(directory) as (_, _, of_another_call):
-            assert ssh_errors != of_another_call
+        assert ssh_errors is not None
+        pipe = Path(words[words.index("-E") + 1])
+        assert pipe.parent == key.parent
+        assert pipe.parent.stat().st_mode & 0o777 == 0o700
+        assert pipe.is_fifo(), "nothing ssh writes reaches a disk"
+        assert pipe.stat().st_mode & 0o777 == 0o600
+        with offsite.prepared(directory) as (_, (_, of_another_call), _):
+            assert str(pipe) not in of_another_call
         credentials = Path(env["GOOGLE_APPLICATION_CREDENTIALS"])
         for file, content in [
             (key, "-----BEGIN KEY-----\nbody\n"),
@@ -2846,65 +2847,167 @@ def test_ssh_and_google_keys_are_files_only_while_restic_runs(directory):
     assert not credentials.exists()
 
 
-SSH_FAILS = """#!/bin/sh
+def instead_of_restic(monkeypatch: pytest.MonkeyPatch, folder: Path, does: str) -> None:
+    """A restic that does this, `$errors` being where its ssh writes its errors."""
+    restic = folder / "bin" / "restic"
+    restic.parent.mkdir()
+    restic.write_text(
+        f"""#!/bin/sh
 for word in $2; do
   case "$before" in *-E) errors=$word ;; esac
   before=$word
 done
-echo "$errors" > '{seen}'
-{writes}
-echo 'subprocess ssh: a line of ssh, passed on' >&2
-echo 'Fatal: unable to start the sftp session: unexpected EOF' >&2
-exit 1
+{does}
 """
+    )
+    restic.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{restic.parent}:{os.environ['PATH']}")
 
 
-@pytest.mark.parametrize(
-    ("writes", "reason"),
-    [
-        (
-            "echo 'Host key verification failed.' >> $errors",
-            "Host key verification failed.",
-        ),
-        ("yes noise | head -n 1000000 > $errors; echo 'the end' >> $errors", "the end"),
-        ('echo "no entry for $RESTIC_PASSWORD" >> $errors', "no entry for ***"),
-        ("printf '\\377\\n' >> $errors", "\ufffd"),
-        (": > $errors", "a line of ssh, passed on"),
-        (":", "a line of ssh, passed on"),
-    ],
-    ids=["refused", "much", "a-secret", "not-text", "nothing", "no-file"],
-)
-def test_a_refused_copy_says_why_in_sshs_own_words(
-    directory, tmp_path, monkeypatch, capsys, writes, reason
-):
-    """restic may exit before it has passed on ssh's last lines: they are read from
-    the file ssh writes, which is gone after the call."""
-    monkeypatch.setenv("PGDATABASE", "pulse")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    seen = tmp_path / "seen"
-    failing = bin_dir / "restic"
-    failing.write_text(SSH_FAILS.format(seen=seen, writes=writes))
-    failing.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    offsite = backup.Offsite(
+def over_ssh() -> backup.Offsite:
+    return backup.Offsite(
         repository="sftp://pulse@storage.example/copies",
         password="the-repository-password",
         ssh_key="a key",
         ssh_known_hosts="storage.example ssh-ed25519 AAAA",
     )
+
+
+REFUSED = "Host key verification failed."
+
+
+@pytest.mark.parametrize(
+    ("by_ssh", "by_the_server", "reason"),
+    [
+        (f"echo '{REFUSED}'", ":", f" ({REFUSED})"),
+        (":", "echo 'account expired'", " (account expired)"),
+        ("echo warning", "echo 'account expired'", " (warning; account expired)"),
+        ("echo 'the same'", "echo 'the same'", " (the same)"),
+        (":", ":", ""),
+        (f"yes noise | head -n 1000000; echo '{REFUSED}'", ":", f" ({REFUSED})"),
+        ('echo "a $RESTIC_PASSWORD"', 'echo "b $RESTIC_PASSWORD"', " (a ***; b ***)"),
+        ("printf '\\377\\n'", ":", " (\ufffd)"),
+        (
+            "yes a | head -n 900 | tr -d '\\n'",
+            "yes b | head -n 900 | tr -d '\\n'",
+            f" ({'a' * 500}; {'b' * 500})",
+        ),
+    ],
+    ids="refused server both same none much secret not-text long".split(),
+)
+def test_a_failed_copy_says_why_in_the_words_of_ssh_and_of_the_server(
+    directory, tmp_path, monkeypatch, capsys, by_ssh, by_the_server, reason
+):
+    """restic passes on what the server says; it may exit before it has passed on
+    ssh's own last line, which comes from ssh itself."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    instead_of_restic(
+        monkeypatch,
+        tmp_path,
+        f"""({by_ssh}) > $errors
+said=$({by_the_server})
+[ -z "$said" ] || echo "subprocess ssh: $said" >&2
+echo 'Fatal: unable to start the sftp session: unexpected EOF' >&2
+exit 1""",
+    )
     fake_dump(directory, DAY)
 
-    assert not backup.offsite_sync(directory, offsite)
+    assert not backup.offsite_sync(directory, over_ssh())
 
-    said = f"unable to start the sftp session: unexpected EOF ({reason})"
+    said = f"unable to start the sftp session: unexpected EOF{reason}"
     assert offsite_record(directory)["reason"] == said
     assert f"offsite copy failed: {said}" in [
         line["message"] for line in logged(capsys)
     ]
-    errors = Path(seen.read_text().strip())
-    assert errors.name == "ssh-errors"
-    assert not errors.parent.exists()
+
+
+# As restic's ssh, in a process group of its own; it writes to both of its ways out for
+# ever, and only a kill ends it. 30 s, should a test fail to.
+NEVER_STOPS = """
+import os, signal, sys, time
+os.setpgid(0, 0)
+for ignored in (signal.SIGTERM, signal.SIGHUP, signal.SIGPIPE):
+    signal.signal(ignored, signal.SIG_IGN)
+errors, told = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND), sys.argv[2]
+written, until = 0, time.monotonic() + 30
+while time.monotonic() < until:
+    for out in (errors, 2):
+        try:
+            written += os.write(out, b"subprocess ssh: noise\\n" * 1000)
+        except OSError:  # nobody reads any more: as ssh, it goes on
+            time.sleep(0.01)
+    with open(told + ".new", "w") as file:
+        file.write(f"{os.getpid()} {written}")
+    os.rename(told + ".new", told)
+"""
+MUCH = 20_000_000
+
+
+@pytest.mark.parametrize("ending", ["timeout", "error", "stop"])
+def test_an_ssh_that_never_stops_costs_nothing_and_ends_with_its_call(
+    directory, tmp_path, monkeypatch, ending
+):
+    """The storage's server can keep ssh writing, and running, for as long as it likes."""
+    told, folder = tmp_path / "told", tmp_path / "folder"
+    (tmp_path / "ssh.py").write_text(NEVER_STOPS)
+    ends = {"timeout": "sleep 60", "stop": "sleep 60", "error": "exit 1"}[ending]
+    instead_of_restic(
+        monkeypatch,
+        tmp_path,
+        f"""dirname $errors > {folder}
+python3 {tmp_path}/ssh.py $errors {told} >/dev/null &
+trap 'exit 130' TERM
+until [ -f {told} ] && [ "$(cut -d' ' -f2 {told})" -gt {MUCH} ]; do sleep 0.1; done
+touch {tmp_path}/much
+{ends} & wait $!
+exit 1""",
+    )
+    a_restore = subprocess.Popen(["sleep", "60"])
+    failed: list[backup.OffsiteFailed] = []
+
+    def call() -> None:
+        with pytest.raises(backup.OffsiteFailed) as caught:
+            timeout = 5 if ending == "timeout" else 60
+            backup.restic(directory, over_ssh(), "unlock", timeout=timeout)
+        failed.append(caught.value)
+
+    tracemalloc.start()
+    try:
+        calling = threading.Thread(target=call)
+        calling.start()
+        if ending == "stop":
+            eventually(lambda: (tmp_path / "much").exists())
+            backup.stop_restic()
+        calling.join(20)
+        _, peak = tracemalloc.get_traced_memory()
+
+        assert failed
+        assert (tmp_path / "much").exists()
+        assert peak < MUCH / 20, "what it wrote was not kept"
+        assert not running(int(told.read_text().split()[0]))
+        assert not Path(folder.read_text().strip()).exists()
+        assert backup.RESTIC_RUNNING == set()
+        assert a_restore.poll() is None, "only restic's own session is ended"
+    finally:
+        tracemalloc.stop()
+        a_restore.kill()
+        a_restore.wait()
+
+
+def eventually(happened: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 20
+    while not happened():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+def running(pid: int) -> bool:
+    """Not ended: one that waits to be collected by its parent has ended."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rpartition(")")[2].split()[0] not in "ZX"
 
 
 def test_an_ssh_server_whose_host_key_is_not_the_known_one_is_refused(

@@ -41,11 +41,13 @@ import getpass
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -657,8 +659,11 @@ TRUE_WORDS = ("true", "1", "yes", "on")
 FALSE_WORDS = ("false", "0", "no", "off", "")
 USERINFO = re.compile(r"(?<=://)[^/\s]*@")
 SSH_SAID = "subprocess ssh: "
-# Of ssh's errors, enough for its last line; a refused host key makes about 1 KB.
-SSH_ERRORS_READ = 4096
+# What restic may still pass on of ssh's words after its own last line: what a pipe
+# holds. A reason shows one line of it.
+PIPE_HOLDS = 64 * 1024
+# A refused host key makes ssh write 907 bytes.
+SSH_ERRORS_KEPT = 4096
 
 
 class OffsiteFailed(Refused):
@@ -669,9 +674,53 @@ class OffsiteStopped(OffsiteFailed):
     """A restic call stopped at its deadline: the next dump comes first."""
 
 
+class Tail:
+    """The end of what others write to a pipe, read as they write it. The rest is
+    thrown away: one that never stops costs no disk and no memory."""
+
+    def __init__(self, pipe: int, keep: int) -> None:
+        self.pipe, self.keep, self.kept = pipe, keep, b""
+        self.ended, self.end = os.pipe()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self) -> None:
+        os.set_blocking(self.pipe, False)
+        while True:
+            ready, _, _ = select.select([self.pipe, self.ended], [], [])
+            if self.ended in ready:
+                # What was written before the end; not what a writer still adds.
+                for _ in range(PIPE_HOLDS // self.keep):
+                    self.take()
+                return
+            if self.take() == b"":
+                return
+
+    def take(self) -> bytes | None:
+        try:
+            read = os.read(self.pipe, self.keep)
+        except BlockingIOError:
+            return None
+        self.kept = (self.kept + read)[-self.keep :]
+        return read
+
+    def close(self) -> None:
+        if self.end >= 0:
+            os.close(self.end)
+            self.end = -1
+            self.reader.join()
+            os.close(self.ended)
+            os.close(self.pipe)
+
+    def text(self) -> str:
+        self.close()
+        return self.kept.decode(errors="replace")
+
+
 RESTIC_RUNNING: set[subprocess.Popen[str]] = set()
-# Docker's stop waits 10 s before it kills the container.
+# Docker's stop waits 10 s before it kills the container: less, together.
 RESTIC_STOP_S = 8
+SESSION_END_S = 1
 
 
 def run_restic(
@@ -679,21 +728,76 @@ def run_restic(
 ) -> subprocess.CompletedProcess[str]:
     """subprocess.run, but a restic stopped by its timeout or by stop_restic() gets
     SIGTERM, on which it removes its lock: a killed one leaves a lock that holds
-    every check and prune until a later copy removes it (offsite_sync)."""
-    with subprocess.Popen(args, **kwargs) as process:
-        RESTIC_RUNNING.add(process)
+    every check and prune until a later copy removes it (offsite_sync). Of its
+    errors only the end is kept, and no ssh it started outlives the call."""
+    errors, writing = os.pipe()
+    tail = Tail(errors, PIPE_HOLDS)
+    try:
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.terminate()
-            try:
-                process.wait(RESTIC_STOP_S)
-            except subprocess.TimeoutExpired:
-                process.kill()
-            raise
+            kwargs |= {"stderr": writing, "start_new_session": True}
+            process = subprocess.Popen(args, **kwargs)
         finally:
-            RESTIC_RUNNING.discard(process)
-    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+            os.close(writing)
+        with process:
+            RESTIC_RUNNING.add(process)
+            try:
+                stdout, _ = process.communicate(timeout=timeout)
+            except BaseException:
+                process.terminate()
+                wait_or_kill(process)
+                raise
+            finally:
+                end_session(process.pid)
+                RESTIC_RUNNING.discard(process)
+        return subprocess.CompletedProcess(
+            args, process.returncode, stdout, tail.text()
+        )
+    finally:
+        tail.close()
+
+
+def wait_or_kill(process: subprocess.Popen[str]) -> None:
+    try:
+        process.wait(RESTIC_STOP_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def end_session(leader: int) -> None:
+    """Kill what a restic that has ended left running, and wait until it is gone.
+    restic starts ssh in a process group of its own, so only their session tells
+    whose it is."""
+    deadline = time.monotonic() + SESSION_END_S
+    while left := session_of(leader):
+        for pid in left:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        if time.monotonic() > deadline:
+            log("WARNING", f"still running after its restic ended: {left}")
+            return
+        time.sleep(0.01)
+
+
+def session_of(leader: int) -> list[int]:
+    """What still runs in its session, itself left out. One that has ended is
+    collected: backup.py, its container's first process, inherits it from restic."""
+    running = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        pid = int(stat.parent.name)
+        try:
+            # "pid (name) state ppid pgrp session ...": a name may hold spaces and ")".
+            state, _, _, session = stat.read_text().rpartition(")")[2].split()[:4]
+        except OSError:  # it ended while this looked
+            continue
+        if int(session) != leader or pid == leader:
+            continue
+        if state in "ZX":
+            with suppress(ChildProcessError):
+                os.waitpid(pid, os.WNOHANG)
+        else:
+            running.append(pid)
+    return running
 
 
 def stop_restic() -> None:
@@ -704,10 +808,8 @@ def stop_restic() -> None:
     for process in running:
         process.terminate()
     for process in running:
-        try:
-            process.wait(RESTIC_STOP_S)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        wait_or_kill(process)
+        end_session(process.pid)
 
 
 def stopped_at(
@@ -804,11 +906,11 @@ class Offsite:
     @contextmanager
     def prepared(
         self, directory: Path
-    ) -> Iterator[tuple[dict[str, str], list[str], Path | None]]:
+    ) -> Iterator[tuple[dict[str, str], list[str], Tail | None]]:
         """restic's whole environment and options: these values, never restic's
-        own variables from the container's; and the file of ssh's errors, with
-        sftp:. Keys that ssh and Google's client read from files, and that file,
-        are there for this call only, outside the volume."""
+        own variables from the container's; and the end of ssh's errors, with
+        sftp:. Keys that ssh and Google's client read from files, and the pipe ssh
+        writes its errors to, are there for this call only, outside the volume."""
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": os.environ.get("HOME", "/var/lib/postgresql"),
@@ -847,20 +949,25 @@ class Offsite:
                 for name in RESTIC_BACKEND_FILES
                 if name in written
             }
-            options = []
-            ssh_errors = None
-            if self.ssh_key:
-                ssh_errors = Path(folder) / "ssh-errors"
-                ssh = [
-                    f"-E {ssh_errors}",
-                    f"-i {written['key']}",
-                    f"-o UserKnownHostsFile={written['known_hosts']}",
-                    "-o StrictHostKeyChecking=yes",
-                    "-o BatchMode=yes",
-                    "-o IdentitiesOnly=yes",
-                ]
-                options = ["--option", f"sftp.args={' '.join(ssh)}"]
-            yield env, options, ssh_errors
+            if not self.ssh_key:
+                yield env, [], None
+                return
+            pipe = Path(folder) / "ssh-errors"
+            os.mkfifo(pipe, 0o600)
+            ssh = [
+                f"-E {pipe}",
+                f"-i {written['key']}",
+                f"-o UserKnownHostsFile={written['known_hosts']}",
+                "-o StrictHostKeyChecking=yes",
+                "-o BatchMode=yes",
+                "-o IdentitiesOnly=yes",
+            ]
+            # Open for writing too: ssh never waits for a reader, nor ends the reading.
+            ssh_errors = Tail(os.open(pipe, os.O_RDWR), SSH_ERRORS_KEPT)
+            try:
+                yield env, ["--option", f"sftp.args={' '.join(ssh)}"], ssh_errors
+            finally:
+                ssh_errors.close()
 
     def environment(self, directory: Path) -> dict[str, str]:
         with self.prepared(directory) as (env, _, _):
@@ -912,44 +1019,38 @@ def restic(
                 errors="replace",
                 timeout=timeout,
             )
-            ssh_said = end_of(ssh_errors) if result.returncode != 0 else ""
+            ssh_said = ssh_errors.text() if ssh_errors else ""
     except subprocess.TimeoutExpired as exc:
         raise OffsiteFailed(f"timed out after {exc.timeout} s") from None
     except OSError as exc:
         raise OffsiteFailed(offsite.redact(str(exc))) from None
     if result.returncode != 0:
         said = RESTIC_EXITS.get(result.returncode) or restic_reason(
-            result.stderr, ssh_said
+            result.stderr, ssh_said, offsite.redact
         )
-        raise OffsiteFailed(
-            offsite.redact(said or f"restic exited {result.returncode}")
-        )
+        raise OffsiteFailed(said or f"restic exited {result.returncode}")
     return result.stdout or ""
 
 
-def end_of(ssh_errors: Path | None) -> str:
-    if ssh_errors is None or not ssh_errors.exists():
-        return ""
-    with ssh_errors.open("rb") as file:
-        file.seek(max(0, ssh_errors.stat().st_size - SSH_ERRORS_READ))
-        return file.read(SSH_ERRORS_READ).decode(errors="replace")
-
-
-def restic_reason(stderr: str | None, ssh_said: str = "") -> str:
+def restic_reason(
+    stderr: str | None, ssh_said: str, redact: Callable[[str], str]
+) -> str:
     """restic's own reason, its last line, after its retries and advice; with
-    sftp:, ssh's last word, from its own file: restic may exit before it has passed
-    on ssh's lines. What ssh writes past that file, restic's lines still give."""
+    sftp:, ssh's last line, from its own pipe (restic may exit before it has passed
+    it on), and the server's, which restic passes on. Each redacted, then cut."""
     lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
     fatal = [
         re.sub(r"^(Fatal: )+", "", line) for line in lines if line.startswith("Fatal:")
     ]
     said = (fatal or lines or [""])[-1]
-    ssh = [line.strip() for line in ssh_said.splitlines() if line.strip()] or [
+    of_ssh = [line.strip() for line in ssh_said.splitlines() if line.strip()]
+    of_server = [
         line.removeprefix(SSH_SAID) for line in lines if line.startswith(SSH_SAID)
     ]
-    if ssh and ssh[-1] != said.removeprefix(SSH_SAID):
-        said = f"{said} ({ssh[-1]})"
-    return said[:500]
+    others = dict.fromkeys(of_ssh[-1:] + of_server[-1:])
+    others.pop(said.removeprefix(SSH_SAID), None)
+    said, *more = [redact(text)[:500] for text in (said, *others)]
+    return f"{said} ({'; '.join(more)})" if more else said
 
 
 @dataclass(frozen=True)
