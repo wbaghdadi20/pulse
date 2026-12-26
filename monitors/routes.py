@@ -34,6 +34,7 @@ from orgs.limits import require_below
 from orgs.models import Organization
 from orgs.policy import Action, Actor
 from orgs.tenancy import on_commit
+from teams.services import given_team
 
 from . import preview
 from .errors import (
@@ -199,10 +200,13 @@ def _insert(org: Organization, actor: Actor, route: AlertRoute) -> AlertRoute:
 
 def _hold_what_is_named(data: Mapping[str, Any]) -> None:
     """What a change names exists, and stays until the commit: a purge of the monitor
-    skips it meanwhile, a deletion of the destination waits. The foreign keys alone
-    would refuse a row gone meanwhile at the commit, as a 500."""
+    skips it meanwhile, a deletion of the destination waits, and one of the team waits
+    for the organization's lock, held here. The foreign keys alone would refuse a row
+    gone meanwhile at the commit, as a 500."""
     if data.get("contact_id") is not None:
         members.require_active_member(data["contact_id"], "contact_id")
+    if data.get("team_id") is not None:
+        given_team(data["team_id"], "team_id")
     if data.get("monitor_id") is not None:
         monitor = _first(
             Monitor.all_objects.raw(

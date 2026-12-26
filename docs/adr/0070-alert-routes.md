@@ -3,9 +3,9 @@
 - Status: accepted. Built 2026-12-26: the tables, who an opening goes to, an incident's
   severity, what a purge does to a route; then the organization's routes and a monitor's
   severity through the API, the default route and its warning; then the
-  preview of who would be told; then the fallback. Not built: tags, teams, personal and
-  monitors' own routes, and making a fallback route or setting `alert_mode` through the
-  API: until then nobody can have a fallback.
+  preview of who would be told; then the fallback; then routes by team. Not built: tags,
+  personal and monitors' own routes, and making a fallback route or setting `alert_mode`
+  through the API: until then nobody can have a fallback.
   Changed 2026-12-27, before the merge: filters are judged before a destination's state,
   and a destination's purge leaves the routes to it enabled; a fallback tells only the
   backups chosen when the incident opened.
@@ -123,6 +123,9 @@ another organization's.
 | --- | --- | --- |
 | **Lock what is named** (chosen) | a deleted row is seen, not only one that is gone; nothing to map from a database error | one short lock each |
 | Check the foreign keys at each statement | no lock | a destination deleted (its row stays) a moment before would be accepted |
+
+Of a team, reading it is enough: its deletion takes the organization's lock too, so none
+goes between the reading and the commit.
 
 ### Deleting a destination that routes name
 
@@ -427,6 +430,25 @@ answer.
 `notifications` and 0012 `deliveries.fallback`: one served table each, as below. The
 previous release leaves them at their defaults and decides nothing.
 
+### The team
+
+`team_id` matches the monitors that are in the team **when the incident opens**, read from
+the monitor row the opening locks. A monitor added to the team later is covered with no
+new route; one moved out goes by its new team from its next incident on. An incident open
+during the move keeps those it told and the backups it chose (_The fallback_). One in no
+team matches no route with a team.
+
+A team that a route names cannot be deleted: `409`, with how many routes, disabled ones
+too. They are counted under the organization's lock, which every change of a route takes,
+so the count is exact and a route made meanwhile gets a `400`. The foreign key stays
+underneath.
+
+| Option for deleting a team that routes name | Gives | Costs |
+| --- | --- | --- |
+| **Refuse it** (chosen) | nothing stops being alerted, and nothing widens, without somebody deciding | the routes must be changed first; monitors and API keys ask the same |
+| Disable them with a reason, as a purge does | one call | a team's on-call channel goes silent as a side effect of tidying up. A purge has nobody to ask; here the caller is there |
+| Only empty the filter | one call | the route now matches **every** monitor |
+
 ## Options
 
 ### What a filter and a destination's state decide
@@ -502,7 +524,7 @@ An opening reads its routes in one query and its monitor's tags in another.
 Every change is in the audit log, by `system`, in the purge's transaction, with the old
 `monitor_id`. A purge that must wait changes no route.
 
-A team that a route names cannot be deleted: its foreign key refuses.
+A team is never purged, and one that a route names is not deleted (_The team_).
 
 ### After a rollback
 
@@ -694,6 +716,8 @@ What they add up to:
 - `alert_routes.contact_id` is a membership id in another schema, with no foreign key
   (ADR 0026). It is checked when written and when the route is enabled. Nothing ends a
   membership yet: the change that does also disables the routes that name it.
+- A route may name a monitor and a team that the monitor is not in. It matches nothing
+  until the monitor moves there, and nothing says so.
 - A route changes who hears of the next opening only. Who was told an opening still
   hears its ending, even with the route deleted.
 - An `incidents` row from before this release, or written by the previous one, is

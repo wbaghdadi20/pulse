@@ -18,7 +18,7 @@ from audit.actions import Action as Audited
 from audit.recording import Target
 from core.db import check_at_each_statement, delete_at_once, violated_constraint
 from monitors import target_history
-from monitors.models import TEAM_FOREIGN_KEY, Monitor
+from monitors.models import TEAM_FOREIGN_KEY, AlertRoute, Monitor
 from orgs import members, policy
 from orgs.models import Membership, Organization
 from orgs.policy import Action, Actor, SecondFactor
@@ -27,6 +27,7 @@ from .errors import (
     AlreadyInTeam,
     TeamHasKeys,
     TeamHasMonitors,
+    TeamHasRoutes,
     TeamMemberNotFound,
     TeamNameTaken,
     TeamNotFound,
@@ -173,8 +174,9 @@ def change_team(actor: Actor, team: Team, changes: dict[str, Any]) -> None:
 
 def delete_team(actor: Actor, pk: int) -> None:
     """The role is checked before the organization's lock too, so a caller who may
-    not delete never holds it. A team with a usable API key is refused; its ended
-    keys go with it."""
+    not delete never holds it. A team with a usable API key is refused, its ended
+    keys go with it; so is one an alert route filters on, enabled or not: without its
+    team the route would match every monitor (docs/adr/0070)."""
     team_by_id(pk)
     policy.require(actor, Action.DELETE_TEAM)
     with transaction.atomic():
@@ -189,6 +191,10 @@ def delete_team(actor: Actor, pk: int) -> None:
         usable = ApiKey.objects.usable().filter(team=team).count()
         if usable:
             raise TeamHasKeys(usable)
+        # Exact: every change of a route takes the organization's lock too.
+        routes = AlertRoute.objects.filter(team=team).count()
+        if routes:
+            raise TeamHasRoutes(routes)
         delete_at_once(ApiKey.objects.filter(team=team))
         _move_out_deleted_monitors(actor, team)
         audit.record(

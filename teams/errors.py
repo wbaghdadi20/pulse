@@ -37,6 +37,14 @@ class TeamHasKeys(ConflictError):
         self.count = count
 
 
+class TeamHasRoutes(ConflictError):
+    def __init__(self, count: int) -> None:
+        them = "it" if count == 1 else "them"
+        routes = "1 route filters" if count == 1 else f"{count} routes filter"
+        super().__init__(f"{routes} on this team. Change or delete {them} first.")
+        self.count = count
+
+
 class TeamMemberNotFound(NotFoundError):
     def __init__(self, team_pk: int, membership_pk: int) -> None:
         super().__init__(f"Membership {membership_pk} is not in team {team_pk}.")

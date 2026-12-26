@@ -14,7 +14,7 @@ from django.utils import timezone
 from accounts.models import User
 from apikeys.models import ApiKey
 from audit.models import AuditEvent
-from monitors.models import Monitor
+from monitors.models import AlertRoute, Monitor
 from orgs import services as orgs
 from orgs.errors import RoleNotAllowed
 from orgs.models import Membership
@@ -26,7 +26,9 @@ from tests.conftest import (
     client_for,
     client_with_key,
     create_api_key,
+    create_destination,
     create_monitor,
+    create_route,
     create_team,
     membership_of,
     team_member_problems,
@@ -507,6 +509,61 @@ def test_the_keys_conflict_comes_before_the_monitors(erp, admin):
     assert then.json()["detail"].startswith("This team has 1 monitor.")
 
 
+# --- with alert routes --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("enabled", [True, False], ids=["enabled", "disabled"])
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_team_that_routes_filter_on_is_not_deleted(erp, admin, count, enabled):
+    """A disabled one counts too: enabled later, it must still mean the team."""
+    general = create_destination("general", routed=False)
+    for _ in range(count):
+        create_route(general, team=erp, enabled=enabled)
+    detail = {
+        1: "1 route filters on this team. Change or delete it first.",
+        2: "2 routes filter on this team. Change or delete them first.",
+    }[count]
+
+    response = admin.delete(f"/teams/{erp.pk}/")
+
+    assert (response.status_code, response.json()) == (409, {"detail": detail})
+    assert Team.objects.filter(pk=erp.pk).exists()
+    assert AlertRoute.objects.filter(team=erp, enabled=enabled).count() == count
+
+
+@pytest.mark.parametrize("how", ["changed", "deleted"])
+def test_once_no_route_filters_on_it_the_team_goes(erp, admin, how):
+    general = create_destination("general", routed=False)
+    place = f"/routes/{create_route(general, team=erp).pk}/"
+    others = create_route(general, team=create_team("Payroll"))
+    if how == "changed":
+        admin.patch(place, {"team_id": None}, format="json")
+    else:
+        admin.delete(place)
+
+    assert admin.delete(f"/teams/{erp.pk}/").status_code == 204
+    assert AlertRoute.objects.filter(pk=others.pk, team=others.team).exists()
+
+
+def test_the_keys_conflict_comes_first_then_the_routes_then_the_monitors(erp, admin):
+    """And a refused deletion takes none of its ended keys."""
+    create_api_key("lead", team=erp)
+    create_route(create_destination("general", routed=False), team=erp)
+    create_monitor(team=erp)
+
+    first = admin.delete(f"/teams/{erp.pk}/")
+    ApiKey.objects.update(revoked_at=Now())
+    second = admin.delete(f"/teams/{erp.pk}/")
+    keys_left = ApiKey.objects.count()
+    AlertRoute.objects.all().delete()
+    third = admin.delete(f"/teams/{erp.pk}/")
+
+    assert first.json()["detail"].startswith("This team has 1 API key in use.")
+    assert second.json()["detail"].startswith("1 route filters on this team.")
+    assert keys_left == 1
+    assert third.json()["detail"].startswith("This team has 1 monitor.")
+
+
 def test_an_admin_key_deletes_a_team_and_the_log_names_the_key(erp, acme, caplog):
     stored, secret = create_api_key("admin")
 
@@ -557,15 +614,15 @@ def test_deleting_takes_the_same_queries_however_many_people(
     """SET search_path, the token's user with their membership, the team, a
     savepoint, SET CONSTRAINTS for monitors and for API keys, the organization's row
     locked, the caller's membership again, the team's row locked, its usable keys
-    counted, its ended keys deleted, its deleted monitors locked (none to move), the
-    audit entry (the admin's team roles and account, its INSERT), the DELETE in a
+    counted, the routes that filter on it counted, its ended keys deleted, its deleted
+    monitors locked (none to move), the audit entry (the admin's team roles and account, its INSERT), the DELETE in a
     savepoint of its own (Postgres deletes the team's people with it), and the two
     releases."""
     erp = create_team(
         "ERP", {person(f"p{n}@example.com"): TeamRole.MEMBER for n in range(people)}
     )
 
-    with django_assert_num_queries(19):
+    with django_assert_num_queries(20):
         assert admin.delete(f"/teams/{erp.pk}/").status_code == 204
 
     assert not TeamMember.objects.exists()

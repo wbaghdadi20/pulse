@@ -739,13 +739,17 @@ so another organization's teams are out of reach (_Database_).
   organization level with the team's deletion, one `monitor.moved` audit entry
   each. A team with API keys in use is not deleted either: 409
   `{"detail": "This team has 2 API keys in use. Revoke them first."}`; its revoked
-  and expired keys are deleted with it. Each deletion writes a log line,
+  and expired keys are deleted with it. Nor is one that alert routes filter on,
+  disabled ones too (_Alert routes_): 409
+  `{"detail": "2 routes filter on this team. Change or delete them first."}`. A team
+  with several of these hears of its keys first, then routes, then monitors. Each deletion writes a log line,
   `team_deleted`, with who did it.
 - **Moving a monitor**: `PUT /t/<slug>/monitors/<id>/team/` with
   `{"team_id": <a team's id>}`, or `{"team_id": null}` for organization level, by
   the owner or an admin. Only its team changes: its checks, uptime, incidents,
   alerts and contact stay, and an open incident stays open. From then on the new
-  team's lead and members may change it, and the old team's may not. The same team
+  team's lead and members may change it, and the old team's may not, and its next
+  incidents go by the new team's routes (_Alert routes_). The same team
   again changes nothing.
 - **Creating a monitor needs `team_id`**: the id of one of the organization's
   teams, or `null` for a monitor of the organization's own. A script then says
@@ -1349,8 +1353,9 @@ and delete them at `/t/<slug>/routes/`; a member and every API key get `403` on 
 the list too. No recent password is asked: a route sends only to a destination that
 exists.
 
-- **Filters.** `monitor_id`, `contact_id` (a membership: monitors whose contact that
-  person is), `incident_kind` (`availability` or `latency`), each `null` for any, and
+- **Filters.** `monitor_id`, `team_id` (monitors that are in that team when the incident
+  opens, those added to it later too), `contact_id` (a membership: monitors whose contact
+  that person is), `incident_kind` (`availability` or `latency`), each `null` for any, and
   `min_severity` (`info`, for any, `warning` or `critical`). An alert must match them
   all; several routes to one destination say "or", and it is told once.
 - **Severity** belongs to the monitor: `severity`, `critical` unless set, by whoever
@@ -1372,6 +1377,9 @@ exists.
   nothing: its `destination.usable` is `false`, as while the destination is switched
   off. Give it another `destination_id`, or delete it: a purged destination that
   nothing else names is then removed for good the next night.
+- **A team stays** while a route filters on it, a disabled one too: deleting it answers
+  `409`. Change or delete the route first. A monitor in no team matches no route with a
+  team.
 - At most 200 (`max_organization_routes`), then `409` `limit_reached`. Every change is
   in the audit log.
 
@@ -1385,6 +1393,15 @@ curl localhost:8100/t/my-team/routes/ -H "Authorization: Bearer $TOKEN"
 ```
 
 The first answers 201 with the route; the second lists both.
+
+One team's critical alerts to its own channel, whatever monitors it gets later
+(`team_id` from `GET /t/<slug>/teams/`):
+
+```bash
+curl -X POST localhost:8100/t/my-team/routes/ -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"destination_id": 8, "team_id": 3, "min_severity": "critical"}'
+```
 
 #### Sending to a destination
 

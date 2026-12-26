@@ -169,6 +169,54 @@ def test_of_two_routes_at_the_limit_one_is_refused(scene: Scene, monkeypatch):  
     assert AlertRoute.objects.count() == 2
 
 
+# --- a route and its team ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("change", [False, True], ids=["create", "change"])
+def test_a_route_named_after_a_team_being_deleted_is_a_400(scene: Scene, change):  # noqa: F811
+    _, client = owner_of(scene)
+    team = create_team("ERP")
+    existing = AlertRoute.objects.get()
+
+    def delete() -> None:
+        assert client.delete(f"/teams/{team.pk}/").status_code == 204
+
+    def named() -> Any:
+        if change:
+            return client.patch(
+                f"/routes/{existing.pk}/", {"team_id": team.pk}, format="json"
+            )
+        body = {"destination_id": existing.destination_id, "team_id": team.pk}
+        return client.post("/routes/", body, format="json")
+
+    answer = while_the_first_holds(delete, named)
+
+    assert (answer.status_code, list(answer.json())) == (400, ["team_id"])
+    assert [route.team_id for route in AlertRoute.objects.all()] == [None]
+
+
+@pytest.mark.parametrize("change", [False, True], ids=["create", "change"])
+def test_a_team_deleted_while_a_route_is_made_for_it_stays(scene: Scene, change):  # noqa: F811
+    actor, client = owner_of(scene)
+    team = create_team("ERP")
+    existing = AlertRoute.objects.get()
+
+    def name_it() -> None:
+        if change:
+            routes.change_route(actor, existing.pk, {"team_id": team.pk})
+        else:
+            body = {"destination_id": existing.destination_id, "team_id": team.pk}
+            routes.create_route(actor, body)
+
+    answer = while_the_first_holds(name_it, lambda: client.delete(f"/teams/{team.pk}/"))
+
+    assert (answer.status_code, answer.json()) == (
+        409,
+        {"detail": "1 route filters on this team. Change or delete it first."},
+    )
+    assert AlertRoute.objects.filter(team=team).count() == 1
+
+
 # --- a route and what a purge removes ------------------------------------------------------
 
 

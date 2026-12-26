@@ -5637,8 +5637,9 @@ paths:
       description: 'Into one of the organization''s teams, by its id, or to organization
         level with `null`. Only its team changes: its checks, uptime, incidents, alerts
         and contact stay with it, and an open incident stays open. Its team''s people
-        may then change it, where before its old team''s did. The same team again
-        changes nothing. Who may: an admin or the owner.'
+        may then change it, where before its old team''s did, and the incidents that
+        open from then on go by the routes of the new one. The same team again changes
+        nothing. Who may: an admin or the owner.'
       summary: Move a monitor to a team
       parameters:
       - in: path
@@ -7672,7 +7673,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/RoutePage'
               examples:
-                EverythingToOne,TheCriticalToAnother,AndOneSwitchedOffByAPurge:
+                EverythingToOne,TheCriticalToAnother,OneSwitchedOffByAPurge,AndOneTeam'sCritical:
                   value:
                     next: null
                     results:
@@ -7683,6 +7684,7 @@ paths:
                         name: general
                         usable: true
                       monitor_id: null
+                      team_id: null
                       contact_id: null
                       incident_kind: null
                       min_severity: info
@@ -7697,6 +7699,7 @@ paths:
                         name: On-call
                         usable: true
                       monitor_id: null
+                      team_id: null
                       contact_id: null
                       incident_kind: null
                       min_severity: critical
@@ -7711,6 +7714,7 @@ paths:
                         name: general
                         usable: true
                       monitor_id: null
+                      team_id: null
                       contact_id: null
                       incident_kind: null
                       min_severity: info
@@ -7718,8 +7722,23 @@ paths:
                       disabled_reason: target_purged
                       is_default: false
                       created_at: '2027-01-11T09:00:00Z'
-                  summary: Everything to one, the critical to another, and one switched
-                    off by a purge
+                    - id: 15
+                      layer: organization
+                      destination:
+                        id: 8
+                        name: ERP on-call
+                        usable: true
+                      monitor_id: null
+                      team_id: 3
+                      contact_id: null
+                      incident_kind: null
+                      min_severity: critical
+                      enabled: true
+                      disabled_reason: null
+                      is_default: false
+                      created_at: '2027-01-11T09:00:00Z'
+                  summary: Everything to one, the critical to another, one switched
+                    off by a purge, and one team's critical
           description: ''
         '400':
           content:
@@ -7868,6 +7887,12 @@ paths:
                   destination_id: 7
                   min_severity: critical
                 summary: critical only
+              OneTeam'sCriticalAlerts:
+                value:
+                  destination_id: 8
+                  team_id: 3
+                  min_severity: critical
+                summary: one team's critical alerts
               OneMonitor,WhenItIsDown:
                 value:
                   destination_id: 7
@@ -7894,6 +7919,7 @@ paths:
                       name: On-call
                       usable: true
                     monitor_id: null
+                    team_id: null
                     contact_id: null
                     incident_kind: null
                     min_severity: critical
@@ -7919,6 +7945,11 @@ paths:
                     monitor_id:
                     - No monitor of this organization has this id.
                   summary: unknown monitor
+                UnknownTeam:
+                  value:
+                    team_id:
+                    - No team of this organization has this id.
+                  summary: unknown team
                 NotAMember:
                   value:
                     contact_id:
@@ -7930,8 +7961,8 @@ paths:
                     - '"fatal" is not a valid choice.'
                   summary: unknown severity
           description: '`destination_id` is missing, or no live destination of this
-            organization has it; no live monitor has `monitor_id`; `contact_id` is
-            no active member''s; or a value is not one of its field''s.'
+            organization has it; no live monitor has `monitor_id`; no team has `team_id`;
+            `contact_id` is no active member''s; or a value is not one of its field''s.'
         '401':
           headers:
             WWW-Authenticate:
@@ -8094,6 +8125,7 @@ paths:
                       name: On-call
                       usable: true
                     monitor_id: null
+                    team_id: null
                     contact_id: null
                     incident_kind: null
                     min_severity: critical
@@ -8275,6 +8307,7 @@ paths:
                       name: On-call
                       usable: true
                     monitor_id: null
+                    team_id: null
                     contact_id: null
                     incident_kind: null
                     min_severity: critical
@@ -8300,6 +8333,11 @@ paths:
                     monitor_id:
                     - No monitor of this organization has this id.
                   summary: unknown monitor
+                UnknownTeam:
+                  value:
+                    team_id:
+                    - No team of this organization has this id.
+                  summary: unknown team
                 NotAMember:
                   value:
                     contact_id:
@@ -10133,8 +10171,10 @@ paths:
         organization stay. A team that still has monitors is not deleted: move them
         first, to another team or to organization level, so none moves without someone
         deciding where. Nor one with API keys neither revoked nor expired: revoke
-        them first; its ended keys go with it. Who may: an admin or the owner, or
-        an organization `admin` key.'
+        them first; its ended keys go with it. Nor one that alert routes filter on,
+        disabled ones too: change or delete them first (`GET /t/<slug>/routes/`),
+        so none starts to send every team''s alerts. Who may: an admin or the owner,
+        or an organization `admin` key.'
       summary: Delete a team
       parameters:
       - in: path
@@ -10243,13 +10283,18 @@ paths:
                   value:
                     detail: This team has 2 API keys in use. Revoke them first.
                   summary: has keys
+                HasRoutes:
+                  value:
+                    detail: 2 routes filter on this team. Change or delete them first.
+                  summary: has routes
                 HasMonitors:
                   value:
                     detail: This team has 4 monitors. Move them to another team or
                       to organization level first.
                   summary: has monitors
-          description: The team still has API keys in use, or monitors; `detail` says
-            how many. Keys are answered first.
+          description: The team still has API keys in use, alert routes that filter
+            on it, or monitors; `detail` says how many, of the first of these that
+            it has.
         '429':
           headers:
             Retry-After:
@@ -17463,6 +17508,12 @@ components:
           nullable: true
           description: Only this monitor's incidents; null for any. To enable a route
             with `disabled_reason` `target_purged`, send it in the same request.
+        team_id:
+          type: integer
+          nullable: true
+          description: Only monitors that are in this team when the incident opens
+            (`GET /t/<slug>/teams/`), those added to it later too; null for any, those
+            in no team included.
         contact_id:
           type: integer
           nullable: true
@@ -18319,6 +18370,12 @@ components:
           nullable: true
           readOnly: true
           description: Only this monitor's incidents; null for any.
+        team_id:
+          type: integer
+          nullable: true
+          readOnly: true
+          description: Only monitors that are in this team when the incident opens;
+            null for any, those in no team included.
         contact_id:
           type: integer
           readOnly: true
@@ -18368,6 +18425,7 @@ components:
       - layer
       - min_severity
       - monitor_id
+      - team_id
     RouteDestination:
       type: object
       description: Where a route sends.
@@ -18417,6 +18475,12 @@ components:
           nullable: true
           description: Only this monitor's incidents; null for any. To enable a route
             with `disabled_reason` `target_purged`, send it in the same request.
+        team_id:
+          type: integer
+          nullable: true
+          description: Only monitors that are in this team when the incident opens
+            (`GET /t/<slug>/teams/`), those added to it later too; null for any, those
+            in no team included.
         contact_id:
           type: integer
           nullable: true

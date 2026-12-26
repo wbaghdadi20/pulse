@@ -432,12 +432,14 @@ publishing it) is the one judged.
 **Alert routes** ([ADR 0070](docs/adr/0070-alert-routes.md)) decide who hears of an
 outage: the owner and admins list and change them, behind their second factor; a member
 gets `403` before any lookup or body, and an API key `key_not_allowed`. A route names a
-monitor, a destination and a contact by id. An id of another organization, of a deleted
+monitor, a team, a destination and a contact by id. An id of another organization, of a deleted
 row and of none answer the same `400`, and a route of another organization the same `404`
 as none. Each service checks the role again under the organization's lock, so an admin
 demoted meanwhile changes nothing; so do making and restoring a destination.
 `tests/monitors/test_routes_api.py` and `tests/notifications/test_destinations.py` demote
 one between the two checks, for each of the five changes.
+An organization's `admin` key may delete a team, and a `409` then tells it how many routes
+filter on the team, nothing else of them.
 
 **The tests.** `tests/orgs/test_policy.py` writes the role table out a second
 time and checks each cell. `tests/orgs/test_route_actions.py` calls each use of
@@ -1038,7 +1040,7 @@ there.
 never on a `PATCH`: a change cannot move a monitor to another team. Moving is its
 own call, `PUT /t/<slug>/monitors/<id>/team/`, for the owner and admins only.
 
-**Since alert routes (2026-12-26).** A route's `layer`, `is_fallback`, `team_id`,
+**Since alert routes (2026-12-26).** A route's `layer`, `is_fallback`,
 `tag_ids`, `disabled_reason`, `is_default` and `created_at` are not read from the body:
 nobody makes another layer's route, or a fallback one, through `/routes/`, and enabling
 one a purge disabled needs its `monitor_id` again

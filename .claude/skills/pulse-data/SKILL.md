@@ -50,7 +50,7 @@ applied migration, and never add to that list to make a new migration pass.
    (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
    (`FOR SHARE` to claim and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
    to change or delete it; ADR 0063), then the alert routes to it by id (`FOR NO KEY UPDATE`, `monitors/routes.py`; an
-   opening reads routes without a lock; making or changing a route takes the organization row, then the monitor
+   opening reads routes without a lock; a team is deleted only after its routes are counted under the organization row; making or changing a route takes the organization row, then the monitor
    `FOR KEY SHARE` and the destination `FOR SHARE` it names, then the route; ADR 0070), then delivery rows (a manual retry: every row of its order, in id order), then
    attempt rows. Deciding a fallback (`notifications/fallback.py`, ADR 0070) takes the open incident
    (`SKIP LOCKED`), its notification, then inserts deliveries, and reads the routes without a lock: never from inside `record`, which holds a delivery.

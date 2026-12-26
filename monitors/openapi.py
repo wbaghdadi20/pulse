@@ -603,7 +603,8 @@ monitors_team_update = extend_schema(
         "Into one of the organization's teams, by its id, or to organization level "
         "with `null`. Only its team changes: its checks, uptime, incidents, alerts "
         "and contact stay with it, and an open incident stays open. Its team's "
-        "people may then change it, where before its old team's did. The same team "
+        "people may then change it, where before its old team's did, and the "
+        "incidents that open from then on go by the routes of the new one. The same team "
         "again changes nothing. Who may: an admin or the owner."
     ),
     tags=["monitors"],

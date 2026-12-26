@@ -12,7 +12,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User
 from audit.models import AuditEvent
-from monitors import incident_rules
+from monitors import incident_rules, routes
 from monitors.models import (
     AlertRoute,
     Incident,
@@ -28,13 +28,14 @@ from orgs import limits
 from orgs.limits import Limits
 from orgs.models import Membership
 from orgs.purge import Purged
-from teams.models import TeamRole
+from teams.models import Team, TeamRole
 from tests.conftest import (
     TenantClient,
     client_for,
     client_with_key,
     create_api_key,
     create_destination,
+    create_monitor,
     create_route,
     create_team,
     membership_of,
@@ -58,6 +59,7 @@ NO_SUCH_DESTINATION = {
     "destination_id": ["No destination of this organization has this id."]
 }
 NO_SUCH_MONITOR = {"monitor_id": ["No monitor of this organization has this id."]}
+NO_SUCH_TEAM = {"team_id": ["No team of this organization has this id."]}
 
 
 def person(email: str, role: Membership.Role = Membership.Role.ADMIN) -> Membership:
@@ -131,6 +133,7 @@ def test_a_route_without_filters_takes_everything_and_is_a_default(admin, genera
         "layer": "organization",
         "destination": {"id": general.pk, "name": "general", "usable": True},
         "monitor_id": None,
+        "team_id": None,
         "contact_id": None,
         "incident_kind": None,
         "min_severity": "info",
@@ -145,11 +148,13 @@ def test_a_route_without_filters_takes_everything_and_is_a_default(admin, genera
 
 def test_a_route_with_every_filter(admin, general, monitor):
     carol = person("carol@example.com", Membership.Role.MEMBER)
+    erp = create_team("ERP")
 
     response = create(
         admin,
         general,
         monitor_id=monitor.pk,
+        team_id=erp.pk,
         contact_id=carol.pk,
         incident_kind="latency",
         min_severity="critical",
@@ -159,6 +164,7 @@ def test_a_route_with_every_filter(admin, general, monitor):
     assert response.status_code == 201
     shown = response.json()
     assert (shown["monitor_id"], shown["contact_id"]) == (monitor.pk, carol.pk)
+    assert shown["team_id"] == erp.pk
     assert route_contact_problems() == []
     assert (shown["incident_kind"], shown["min_severity"]) == ("latency", "critical")
     assert (shown["enabled"], shown["is_default"]) == (False, False)
@@ -182,14 +188,10 @@ def test_a_change_sets_what_is_sent_and_keeps_the_rest(admin, general, monitor):
 
 
 def test_the_layer_is_the_organizations_whatever_is_sent(admin, general):
-    made = create(admin, general, layer="personal", is_fallback=True, team_id=1)
+    made = create(admin, general, layer="personal", is_fallback=True)
 
     route = AlertRoute.objects.get(pk=made.json()["id"])
-    assert (route.layer, route.is_fallback, route.team_id) == (
-        "organization",
-        False,
-        None,
-    )
+    assert (route.layer, route.is_fallback) == ("organization", False)
 
 
 def test_a_deleted_route_is_gone_and_sends_nothing(admin, general, monitor):
@@ -278,6 +280,21 @@ def test_a_monitor_that_cannot_be_named_is_a_400_on_it(admin, general, monitor):
         assert (response.status_code, response.json()) == (400, NO_SUCH_MONITOR)
 
 
+def test_a_team_that_cannot_be_named_is_a_400_on_it(admin, general, globex):
+    """Another organization's reads as one that never existed."""
+    route = create_route(general, team=create_team("ERP"))
+    with globex:
+        theirs = create_team("theirs")
+        Team.objects.filter(pk=theirs.pk).update(id=777_777)
+
+    for pk in (777_777, 999_999, 2**63):
+        for response in (
+            create(admin, general, team_id=pk),
+            change(admin, route, team_id=pk),
+        ):
+            assert (response.status_code, response.json()) == (400, NO_SUCH_TEAM)
+
+
 def test_a_contact_that_is_no_active_member_is_a_400_on_it(admin, general, globex):
     ended = person("ended@example.com", Membership.Role.MEMBER)
     Membership.objects.filter(pk=ended.pk).update(user=None)
@@ -304,6 +321,7 @@ def test_a_contact_that_is_no_active_member_is_a_400_on_it(admin, general, globe
         ("min_severity", None),
         ("enabled", None),
         ("monitor_id", "all"),
+        ("team_id", "ERP"),
     ],
 )
 def test_an_unknown_value_is_a_400_on_its_field(admin, general, field, value):
@@ -446,6 +464,18 @@ def test_it_is_enabled_for_the_monitor_named_or_for_every_one(
     assert (shown["enabled"], shown["disabled_reason"]) == (True, None)
     assert shown["monitor_id"] == monitor_id
     assert shown["is_default"] is (which == "every")
+
+
+def test_a_route_that_lost_its_monitor_keeps_its_team(admin, general, monitor):
+    """Enabled for every monitor, it is for every one of the team."""
+    erp = create_team("ERP")
+    route = create_route(general, monitor=monitor, team=erp)
+    routes.monitor_leaving(monitor)
+
+    shown = change(admin, route, enabled=True, monitor_id=None).json()
+
+    assert (shown["monitor_id"], shown["team_id"]) == (None, erp.pk)
+    assert (shown["enabled"], shown["is_default"]) == (True, False)
 
 
 def test_null_widens_a_route_to_any_kind(admin, general):
@@ -848,3 +878,80 @@ def test_a_warning_reaches_the_general_channel_only_a_critical_one_both(
 
     assert told(warning) == ["general", "general"]  # opened, then resolved
     assert told(critical) == ["general", "on-call"]
+
+
+# --- by team -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def erp(acme) -> Team:
+    return create_team("ERP")
+
+
+def opened(monitor: Monitor) -> Incident:
+    return incident_rules.open_incident_for(monitor)
+
+
+def move(client: TenantClient, monitor: Monitor, team: Team | None) -> None:
+    body = {"team_id": None if team is None else team.pk}
+    response = client.put(f"/monitors/{monitor.pk}/team/", body, format="json")
+    assert response.status_code == 200
+
+
+def test_a_teams_route_hears_of_its_monitors_only(admin, general, erp):
+    erp_channel = create_destination("erp", routed=False)
+    create(admin, general)
+    create(admin, erp_channel, team_id=erp.pk)
+
+    of_erp = create_monitor(name="erp-login", team=erp)
+    of_payroll = create_monitor(name="payroll", team=create_team("Payroll"))
+    of_nobody = create_monitor(name="wiki")
+
+    assert told(opened(of_erp)) == ["erp", "general"]
+    assert told(opened(of_payroll)) == ["general"]
+    assert told(opened(of_nobody)) == ["general"]
+
+
+def test_a_teams_critical_alerts_only(admin, erp):
+    """Each filter alone would let one of the others through."""
+    on_call = create_destination("erp-on-call", routed=False)
+    create(admin, on_call, team_id=erp.pk, min_severity="critical")
+
+    critical = create_monitor(name="erp-login", team=erp)
+    minor = create_monitor(name="erp-docs", team=erp, severity=Severity.WARNING)
+    elsewhere = create_monitor(name="payroll", team=create_team("Payroll"))
+
+    assert told(opened(critical)) == ["erp-on-call"]
+    assert told(opened(minor)) == []
+    assert told(opened(elsewhere)) == []
+
+
+def test_a_moved_monitors_next_incident_goes_by_its_new_team(admin, general, erp):
+    """The ending of the one open meanwhile still goes to those told it opened."""
+    create(admin, general, team_id=erp.pk)
+    monitor = create_monitor(name="login", team=erp)
+    before = opened(monitor)
+
+    move(admin, monitor, None)
+    incident_rules.resolve_incident(before)
+    after = opened(monitor)
+
+    assert told(before) == ["general", "general"]
+    assert told(after) == []
+
+
+def test_a_routes_team_is_changed_and_taken_off_and_recorded(admin, general, erp):
+    payroll = create_team("Payroll")
+    route = AlertRoute.objects.get(
+        pk=create(admin, general, team_id=erp.pk).json()["id"]
+    )
+
+    moved = change(admin, route, team_id=payroll.pk).json()
+    widened = change(admin, route, team_id=None).json()
+
+    assert (moved["team_id"], moved["is_default"]) == (payroll.pk, False)
+    assert (widened["team_id"], widened["is_default"]) == (None, True)
+    created, first, second = entries()
+    assert created.changes["team_id"] == {"after": erp.pk}
+    assert first.changes == {"team_id": {"before": erp.pk, "after": payroll.pk}}
+    assert second.changes == {"team_id": {"before": payroll.pk, "after": None}}
