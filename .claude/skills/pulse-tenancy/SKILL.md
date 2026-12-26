@@ -57,9 +57,10 @@ SQL constant the diff changes, grep for its name to find the calls in other file
 2. **A tenant model pointing at a shared one** is `ForeignKey(..., on_delete=models.DO_NOTHING, db_constraint=False)`
    (`Monitor.contact`, `TeamMember.membership`). Every write checks the row after the organization lock:
    `orgs.members.require_active_member(id)` or `active_member_with_email(email)`, both in the organization the
-   connection is in. The exception: the contact services (`set_contact`, `create_monitor`) lock only the monitor
-   row (ADR 0035, amendment 2026-12-10), so code that ends a membership locks the organization before any monitor. Code that ends a membership (none yet, except the purge of a whole organization, which drops its schema too) must clear it as contact and delete its team rows in the same transaction (ADR 0026, amendment
-   2026-12-02). `ApiKey.created_by` is the third such column: nullable, written only by `apikeys.services.create_key`
+   connection is in. The exception: the contact services (`set_contact`, `create_monitor`)
+   take no organization lock; they pass `lock=True`, which holds the membership `FOR SHARE`, before the monitor's row (ADR 0014,
+   amended 2026-12-26). The end of a membership is only `orgs.departures`: it clears it as contact and deletes its team
+   rows in the same transaction. A new column that names a membership is cleared there too, or its ADR says why it outlives it. `ApiKey.created_by` is the third such column: nullable, written only by `apikeys.services.create_key`
    with the caller's membership read again after the organization lock, and it may name a membership that has ended
    (a key outlives its creator). A fourth, `Destination.membership_id` (for
    personal destinations), has no writer and no checker yet: the change that first writes it adds both. A new such
