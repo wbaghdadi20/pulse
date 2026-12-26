@@ -147,7 +147,8 @@ the api and the worker order on one clock; ties break on `id`.
   `recovery.ended` (when a proof was live), `sessions.ended`.
   `backup.py`, which runs without Django, writes `organization.restored_from_dump`
   and `organization.restore_undone` in its own SQL, in the restore's transaction.
-  A plan, or a refused restore or undo, writes none. `make operator-log` prints
+  A plan, or a refused restore or undo, writes none (but see the amendment of
+  2026-12-26). `make operator-log` prints
   them oldest first (`ORG=`, `SINCE=`).
 - **A guard test** (`tests/audit/test_guard.py`) maps every public function of the
   services that change people, teams, monitors, keys and organizations to the
@@ -372,3 +373,19 @@ When to revisit: authenticated checks add credential fields (headers, passwords)
 they stay out of `AUDITED_FIELDS` and are recorded, if at all, as changed; or a
 reader of the log needs the path a monitor checked: record the path with its query
 dropped, accepting option (b)'s cost for path tokens.
+
+## Amended 2026-12-26: the operator's restore of an organization
+
+`make restore-organization` ([ADR 0061](0061-deleted-organizations.md), amended the same
+day) writes one operator event for each confirmed run:
+
+- `organization.restored` {restore_reason, reason, deleted_at, purge_after, by_user_id,
+  deliveries_skipped}, with the operator's name and login. The owner's own restore keeps
+  the actor `api` and `restored_by_user_id`.
+- `organization.restore_refused` {outcome, public_id, restore_reason, and `error`, the
+  class of one nobody expected} when nothing was
+  restored: the one command whose refusals are recorded, as a restore refused past its
+  deadline is what a customer asks about later.
+
+Both, and the organization's own `organization.restored` entry by `system`, carry the
+run's id as their request id. Never an email.
