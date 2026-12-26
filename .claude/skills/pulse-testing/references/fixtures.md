@@ -27,7 +27,7 @@ In `tests/conftest.py` unless named otherwise. Read a fixture's docstring there 
 | `mark_deleted(org)`, `mark_restored(org)` | The organization's row as a deletion leaves it (`deleted_at`, `purge_after` from `PULSE_GRACE_DAYS`, the reason), or cleared again, without the services' checks or records; in the test's transaction. Through the API: `tests/orgs/test_organization_restore.py`'s `deleted_by` |
 | `mark_past_grace(org)` | Deleted, its `purge_after` already passed: what ticket 48 purges, and what can no longer be restored |
 | `mark_purged(org, released=False)` | The row as the purge leaves it (cleared, `purged_at`, a 90-day `slug_held_until`, an operator's longer hold kept), its schema left in place; `released=True`, as the slug's release then leaves it (`slug` null) |
-| `one_clock_minute` | Every request lands in the same rate-limit window |
+| `one_clock_minute` | Every request, wrong keys included, lands in the same rate-limit window: any test that expects a 429 needs it, or a fixed `counts_clock` or `attempts_clock` where the limit reads one |
 | `open_signup` | `PULSE_SIGNUP=open`: `POST /signup` without an invitation creates an organization again (closed by default, 403 `signup_closed`) |
 | `create_api_key(role="admin", team=None, **fields)`, `client_with_key(secret, slug="acme")` | A saved key and its secret, without the services' checks, created by the default owner unless `created_by=` names one; a client that sends it as Bearer |
 

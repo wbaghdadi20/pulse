@@ -559,6 +559,8 @@ def two_an_hour(monkeypatch) -> None:
     monkeypatch.setattr(
         resend, "limits_of", lambda org: Limits(manual_retries_per_hour=2)
     )
+    # In one hour's window, whatever the hour of the run.
+    monkeypatch.setattr(resend, "counts_clock", lambda: 1_800_000_030.0)
 
 
 def test_past_the_hours_retries_the_next_waits(

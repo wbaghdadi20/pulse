@@ -243,7 +243,9 @@ def test_the_token_is_in_no_log_line(mail_on, bob, notices, caplog):
     assert password_reset.token_hash(token) not in everything
 
 
-def test_the_confirm_route_has_a_limit_per_address(mail_on, settings, bob):
+def test_the_confirm_route_has_a_limit_per_address(
+    mail_on, settings, bob, one_clock_minute
+):
     settings.PULSE_AUTH_RATE_LIMIT_PER_MINUTE = 2
 
     answers = [confirm("not-a-token", n=9).status_code for _ in range(3)]
