@@ -2896,7 +2896,7 @@ request.
 | A team deleted since a period | its part is listed with `name` null and counts in the organization; `team=<its id>` answers 400 | accepted: ADR 0055 |
 | The daily roll-up runs in the hourly job's transaction | 31 days of 500 monitors took 5 s on a development laptop | ADR 0055, "When to revisit": more than 10 s a run |
 | A monitor's team history starts at the migration that added it | a monitor moved before the upgrade counts its earlier time in its current team | accepted: ADR 0055 |
-| The time of hours v0.2.0 summed up before the upgrade is estimated | each counts whole, shared by its checks: a check lost then does not show; `time_estimated` marks the row | accepted: ADR 0065; no figure reads it yet |
+| The time of hours v0.2.0 summed up before the upgrade is estimated | each counts whole, shared by its checks: a check lost then does not show; `time_estimated` marks the row, and the report names the day such hours end | accepted: ADR 0065 |
 | A monitor's interval history starts at the migration that added it | what its interval was before is not known; no figure reads the history yet | accepted: ADR 0065 |
 | The hourly roll-up and delete scan the raw `checks` table | a week of rows read once an hour | not scheduled: a BRIN index on `checked_at`, or daily partitions |
 | Deleted checks do not shrink the table file | the space is reused, not returned to the system | not scheduled: daily partitions, ADR 0024 |
