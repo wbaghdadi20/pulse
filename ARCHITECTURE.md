@@ -472,7 +472,7 @@ flowchart TB
         incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
         lookups["<b>core/lookups.py, core/places.py</b><br/>a URL's host judged during a request:<br/>a deadline, a place past half a second,<br/>an organization's time each minute"]
-        ssrf["<b>core/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address against the caller's<br/>allow list, return the one to call"]
+        ssrf["<b>core/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address against the caller's<br/>allow list and what no list opens<br/>(own_services.py: Postgres, Redis),<br/>return the one to call"]
         outbound["<b>core/outbound.py</b><br/>[httpx]<br/>client: no keep-alive, redirects, proxies<br/>or cookies; judged_request: judge, then<br/>connect to that address (Host, SNI);<br/>read_within: the body under a deadline,<br/>up to 1 MiB decompressed"]
         statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most ten<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; cache it,<br/>invalidate it"]
         statusfigures["<b>monitors/status_figures.py</b><br/>The page's 90 days: stored days,<br/>then hours, then checks"]
@@ -1634,7 +1634,7 @@ sequenceDiagram
     Note over S,DB: none free: 429, limit checks_now_at_once
     S->>P: probe(monitor)
     P->>P: outbound.judged_request: ssrf.safe_address resolves the host once, judges every address
-    alt an address is internal and the host is not allow-listed
+    alt an address is internal and the host is not allow-listed, or no list opens it
         Note over P: blocked, nothing is sent
     else safe
         P->>T: GET to that address, Host header = the name, no redirects
@@ -2835,6 +2835,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Ping, delivery log and manual retry: the delivery log is the dead-letter record | Accepted |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Documentation by audience: a short README and one file per reader's task | Accepted |
 | [0065](docs/adr/0065-reports-by-time.md) | Reports by time | Accepted |
+| [0071](docs/adr/0071-addresses-no-allow-list-opens.md) | Some addresses are refused whatever an allow list names | Accepted |
 
 0031 and 0051 do not exist; 0031 was written on a parked branch, and 0035 replaces it.
 
@@ -2988,7 +2989,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | A delivery past its age limit with a future `next_attempt_at` expires when due | a `Retry-After`, an hourly slot or a mail's place, up to 60 minutes after the limit | accepted: the claim is the one decider (ADR 0062) |
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |
 | An emptied destination stays while a delivery names it | the purge removes its secret, its configuration and its deliveries' text but keeps its name, type and scope for the delivery log; no delivery is deleted before the deliveries' retention, so until then it stays, and its name can say who it reaches | the deliveries' retention (ADR 0063); accepted: ADR 0059 |
-| A destination's private host is trusted whatever it resolves to, for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |
+| A destination's private host is trusted on any private address but a cloud's own services and Pulse's Postgres and Redis (ADR 0071), for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |
 | A manual retry refused only under its lock has spent a count | its delivery changed between the check before counting and the one under the lock (a claim, a switch-off, another retry) | accepted (ADR 0063) |
 | A delivery's `cycles` are as old as the audit log keeps | they are read from the `delivery.retried` entries; with an audit retention shorter than the deliveries', the oldest cycles are no longer told apart | a cycle stored on the delivery, if audit retention is set shorter (ADR 0063) |
 | An opening retried in the instant its incident's ending is inserted may get no ending | its opening expired untried, so the ending owed it nothing, and neither transaction sees the other's row; the opening still says the incident ended | accepted (ADR 0063) |

@@ -410,7 +410,9 @@ def test_it_asks_only_for_the_codings_it_reads(dns):
     ],
     ids=["plain", "gzip"],
 )
-def test_a_large_fast_answer_holds_no_more_than_the_limit_in_memory(body, headers):
+def test_a_large_fast_answer_holds_no_more_than_the_limit_in_memory(
+    loopback_can_be_allowed, body, headers
+):
     client = outbound.client()  # built before memory is measured: its TLS context
 
     with loopback.streaming_server(200, body, headers) as url:

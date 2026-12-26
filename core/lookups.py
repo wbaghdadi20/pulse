@@ -17,8 +17,10 @@ from .errors import TooManyAttemptsError
 
 log = logging.getLogger(__name__)
 
+# For all the lookups one host needs, together (core.ssrf: a listed private host's
+# judgement looks Pulse's own services up too), whatever the resolver retries.
 FREE_S = 0.5  # any process may wait this long; longer takes a place
-DEADLINE_S = 2.0  # in all, whatever the resolver retries
+DEADLINE_S = 2.0
 PER_MINUTE_MS = 15_000  # of lookups, for one organization
 CALLER_PER_MINUTE_MS = 10_000  # and for one of its people or keys
 SLOW = places.Waits(limit="slow_lookups_at_once", refused="slow_lookup_refused")
@@ -32,12 +34,12 @@ def judge(url: str, *, allowed_private_hosts: Set[str], caller: str) -> None:
     ssrf.safe_address(
         url,
         allowed_private_hosts=allowed_private_hosts,
-        look_up=partial(resolve, caller=caller),
+        look_up=partial(resolve, caller=caller, since=time.monotonic()),
     )
 
 
-def resolve(host: str, port: int, *, caller: str) -> list[str]:
-    """ssrf.resolve within the deadline, a place, and the caller's and the
+def resolve(host: str, port: int, *, caller: str, since: float) -> list[str]:
+    """ssrf.resolve within the deadline of the judgement begun at `since`, a place, and the caller's and the
     organization's time; with one of these gone, TooManyAttemptsError. An organization
     told to try again later looks nothing up until then."""
     budgets = {
@@ -59,7 +61,7 @@ def resolve(host: str, port: int, *, caller: str) -> list[str]:
     # the resolver gives up. A daemon, so that a process that stops does not wait.
     threading.Thread(target=_answer, args=(answer, host, port), daemon=True).start()
     try:
-        return _within_the_deadline(answer)
+        return _within_the_deadline(answer, since)
     finally:
         spent_ms = round(1000 * (time.monotonic() - started))
         with ratelimit.fail_closed():
@@ -75,14 +77,17 @@ def paused_key() -> str:
     return f"lookups-paused:{current_schema()}"
 
 
-def _within_the_deadline(answer: Future[list[str]]) -> list[str]:
+def _within_the_deadline(answer: Future[list[str]], since: float) -> list[str]:
+    def left(limit: float) -> float:
+        return max(0.0, since + limit - time.monotonic())
+
     try:
-        return answer.result(FREE_S)
+        return answer.result(left(FREE_S))
     except TimeoutError:
         pass
     try:
         with places.process_place(SLOW):
-            return answer.result(DEADLINE_S - FREE_S)
+            return answer.result(left(DEADLINE_S))
     except TimeoutError:
         log.warning("lookup_timed_out: no answer in %s s", DEADLINE_S)
         raise

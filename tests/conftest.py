@@ -55,7 +55,7 @@ from accounts import services as accounts
 from accounts.models import MfaFactor, User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import encryption, ratelimit, ssrf
+from core import encryption, own_services, ratelimit, ssrf
 from core.middleware import forget_request_id
 from monitors import clients, progress
 from monitors.models import Check, Monitor
@@ -1025,6 +1025,15 @@ def dns(monkeypatch: pytest.MonkeyPatch) -> FakeDNS:
     fake = FakeDNS()
     monkeypatch.setattr(ssrf, "resolve", fake.resolve)
     return fake
+
+
+@pytest.fixture
+def loopback_can_be_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For tests with a real server (tests/loopback.py): no allow list opens loopback,
+    and the test's own Postgres may be there too."""
+    grantable = (*ssrf.GRANTABLE, ipaddress.ip_network("127.0.0.0/8"))
+    monkeypatch.setattr(ssrf, "GRANTABLE", grantable)
+    monkeypatch.setattr(own_services, "hosts", frozenset)
 
 
 @pytest.fixture
