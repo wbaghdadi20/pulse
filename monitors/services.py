@@ -52,6 +52,7 @@ from . import (
     breakdown,
     incident_rules,
     reliability,
+    standstill,
     status_page,
     target_history,
     thresholds,
@@ -66,6 +67,7 @@ from .errors import (
     TimeoutNotBelowInterval,
 )
 from .models import (
+    MAX_TIMEOUT_S,
     NEVER_DUE,
     TEAM_FOREIGN_KEY,
     Alert,
@@ -715,7 +717,21 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     # Dated when the probe starts, on the clock every worker shares: a result that
     # finishes late is not newer than one that started after it.
     checked_at = database_clock()
-    observation, found = _probe_and_judge(monitor, threshold)
+    with standstill.watched() as stood_still:
+        observation, found = _probe_and_judge(monitor, threshold)
+    if verdict.may_be_our_pause(
+        found, observation, stood_still.longest_s
+    ) and _another_probe_fits(monitor, observation):
+        log.warning(
+            "monitor %d: the worker stood still for %d ms during its check (%s), "
+            "checking again",
+            monitor.pk,
+            stood_still.longest_s * 1000,
+            found.error_type or found.outcome,
+        )
+        # This one counts, whatever it says: a real failure fails twice.
+        checked_at = database_clock()
+        observation, found = _probe_and_judge(monitor, threshold)
     # Before the check is saved: in a window, the open outage decides its mark.
     standing = incident_rules.reread_window(monitor)
     if standing is None:
@@ -734,6 +750,12 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     _checked(monitor.pk, checked_at)
     incident_rules.evaluate(monitor, standing, checked_at, threshold)
     return _result(observation, found)
+
+
+def _another_probe_fits(monitor: Monitor, first: Observation) -> bool:
+    """Both within what one probe with the longest timeout may take, which the task's
+    time limit allows for: a probe can take twice its timeout_s (docs/adr/0010)."""
+    return first.latency_ms / 1000 + 2 * monitor.timeout_s <= 2 * MAX_TIMEOUT_S
 
 
 def _probe_and_judge(
