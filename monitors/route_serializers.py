@@ -76,6 +76,7 @@ class RouteSerializer(serializers.ModelSerializer[AlertRoute]):
             "layer",
             "destination",
             "monitor_id",
+            "team_id",
             "contact_id",
             "incident_kind",
             "min_severity",
@@ -89,6 +90,11 @@ class RouteSerializer(serializers.ModelSerializer[AlertRoute]):
             "monitor_id": {
                 "allow_null": True,
                 "help_text": "Only this monitor's incidents; null for any.",
+            },
+            "team_id": {
+                "allow_null": True,
+                "help_text": "Only monitors that are in this team when the incident "
+                "opens; null for any, those in no team included.",
             },
             "contact_id": {
                 "allow_null": True,
@@ -113,6 +119,13 @@ class RouteWriteSerializer(serializers.Serializer[Any]):
         allow_null=True,
         help_text="Only this monitor's incidents; null for any. To enable a route "
         "with `disabled_reason` `target_purged`, send it in the same request.",
+    )
+    team_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="Only monitors that are in this team when the incident opens (`GET "
+        "/t/<slug>/teams/`), those added to it later too; null for any, those in no "
+        "team included.",
     )
     contact_id = serializers.IntegerField(
         required=False,

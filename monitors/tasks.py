@@ -150,6 +150,7 @@ def send_alert(alert_id: int) -> None:
     sent yet goes to the destinations now (docs/adr/0054). Removed with the alerts'
     old columns in the next release."""
     with transaction.atomic():
+        _hold_its_monitor(alert_id)
         alert = (
             Alert.objects.select_for_update(of=("self",))
             .select_related("incident__monitor")
@@ -166,3 +167,9 @@ def send_alert(alert_id: int) -> None:
             return
         alerting.notify_alert(alert)
     log.info("alert %d from an earlier release handed to deliveries", alert_id)
+
+
+def _hold_its_monitor(alert_id: int) -> None:
+    """As an opening does, so the team it is routed by is the one its body names."""
+    monitors = Monitor.all_objects.filter(incidents__alerts=alert_id)
+    monitors.select_for_update(no_key=True, of=("self",)).first()

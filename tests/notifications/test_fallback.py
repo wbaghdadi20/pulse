@@ -522,6 +522,35 @@ def test_a_message_refused_after_the_five_minutes_waits_for_no_sweep(
 # --- whom the opening chose -----------------------------------------------------------
 
 
+def test_a_move_during_an_incident_adds_nobody_and_takes_nobody_away(
+    api, outage, receiver, send, clock
+):
+    """Each team has a destination and a fallback of its own. The old team's hear this
+    incident to its end, the new team's the next one."""
+    web, erp = create_team("Web"), create_team("ERP")
+    for team in (web, erp):
+        host = f"{team.name.lower()}.example"
+        create_route(webhook(team.name, host, routed=False), team=team)
+        reserve = webhook(f"{team.name} backup", f"backup.{host}", routed=False)
+        create_route(reserve, is_fallback=True, team=team)
+    receiver.answer("web.example", GONE)
+    monitor = create_monitor(name="shop", team=web)
+    incident = outage(monitor)
+
+    moved = api.put(f"/monitors/{monitor.pk}/team/", {"team_id": erp.pk}, format="json")
+    assert moved.status_code == 200
+    send(Delivery.objects.get())
+    incident_rules.resolve_incident(incident, now=clock())
+
+    assert told(incident) == {"Web": False, "Web backup": True}
+    endings = Delivery.objects.filter(notification__closes=True)
+    assert set(endings.values_list("destination__name", flat=True)) == {
+        "Web",
+        "Web backup",
+    }
+    assert told(outage(monitor)) == {"ERP": False}
+
+
 def fails_after(general, outage, send, receiver, change: Callable[[], Any]) -> Any:
     """An opening, then a change, then its only destination refuses it."""
     receiver.answer(GENERAL, GONE)

@@ -222,8 +222,10 @@ teams_destroy = extend_schema(
         "organization stay. A team that still has monitors is not deleted: move "
         "them first, to another team or to organization level, so none moves "
         "without someone deciding where. Nor one with API keys neither revoked nor "
-        "expired: revoke them first; its ended keys go with it. Who may: an admin "
-        "or the owner, or an organization `admin` key."
+        "expired: revoke them first; its ended keys go with it. Nor one that alert routes "
+        "filter on, disabled ones too: change or delete them first (`GET "
+        "/t/<slug>/routes/`), so none starts to send every team's alerts. Who may: an "
+        "admin or the owner, or an organization `admin` key."
     ),
     tags=["teams"],
     parameters=[*TENANT_PARAMETERS, TEAM_ID],
@@ -231,9 +233,10 @@ teams_destroy = extend_schema(
         204: OpenApiResponse(description="Deleted. No body."),
         403: openapi.role_refused("Only an admin or the owner deletes teams."),
         409: openapi.error(
-            "The team still has API keys in use, or monitors; `detail` says how "
-            "many. Keys are answered first.",
+            "The team still has API keys in use, alert routes that filter on it, or "
+            "monitors; `detail` says how many, of the first of these that it has.",
             has_keys="This team has 2 API keys in use. Revoke them first.",
+            has_routes="2 routes filter on this team. Change or delete them first.",
             has_monitors=(
                 "This team has 4 monitors. Move them to another team or to "
                 "organization level first."

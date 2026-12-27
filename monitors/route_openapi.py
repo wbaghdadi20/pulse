@@ -42,6 +42,7 @@ REFUSED_NAMES = {
         "destination_id": ["No destination of this organization has this id."]
     },
     "unknown_monitor": {"monitor_id": ["No monitor of this organization has this id."]},
+    "unknown_team": {"team_id": ["No team of this organization has this id."]},
     "not_a_member": {
         "contact_id": ["Membership 99 is not an active member of this organization."]
     },
@@ -53,6 +54,7 @@ EVERYTHING = {
     "layer": "organization",
     "destination": {"id": 6, "name": "general", "usable": True},
     "monitor_id": None,
+    "team_id": None,
     "contact_id": None,
     "incident_kind": None,
     "min_severity": "info",
@@ -65,6 +67,14 @@ ON_CALL = {
     **EVERYTHING,
     "id": 13,
     "destination": {"id": 7, "name": "On-call", "usable": True},
+    "min_severity": "critical",
+    "is_default": False,
+}
+ERP = {
+    **EVERYTHING,
+    "id": 15,
+    "destination": {"id": 8, "name": "ERP on-call", "usable": True},
+    "team_id": 3,
     "min_severity": "critical",
     "is_default": False,
 }
@@ -102,9 +112,10 @@ routes_list = extend_schema(
     },
     examples=[
         OpenApiExample(
-            "Everything to one, the critical to another, and one switched off by a purge",
+            "Everything to one, the critical to another, one switched off by a purge, "
+            "and one team's critical",
             response_only=True,
-            value={"next": None, "results": [EVERYTHING, ON_CALL, PURGED]},
+            value={"next": None, "results": [EVERYTHING, ON_CALL, PURGED, ERP]},
         )
     ],
 )
@@ -125,8 +136,9 @@ routes_create = extend_schema(
         201: RouteSerializer,
         400: openapi.field_errors(
             "`destination_id` is missing, or no live destination of this "
-            "organization has it; no live monitor has `monitor_id`; `contact_id` is "
-            "no active member's; or a value is not one of its field's.",
+            "organization has it; no live monitor has `monitor_id`; no team has "
+            "`team_id`; `contact_id` is no active member's; or a value is not one of "
+            "its field's.",
             **REFUSED_NAMES,
         ),
         403: ROLE_OR_KEY,
@@ -143,6 +155,11 @@ routes_create = extend_schema(
             "critical only",
             request_only=True,
             value={"destination_id": 7, "min_severity": "critical"},
+        ),
+        OpenApiExample(
+            "one team's critical alerts",
+            request_only=True,
+            value={"destination_id": 8, "team_id": 3, "min_severity": "critical"},
         ),
         OpenApiExample(
             "one monitor, when it is down",

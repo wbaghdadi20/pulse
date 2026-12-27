@@ -205,6 +205,28 @@ def test_the_preview_is_at_the_monitors_own_severity(api, monitor):
     assert [kind["coverage"] for kind in answer["kinds"]] == ["none", "none"]
 
 
+def test_a_teams_route_is_in_the_preview_of_its_monitors_only(api, monitor, team):
+    general = create_destination("general", routed=False)
+    channel = create_destination("on-call", routed=False)
+    for body in (
+        {"destination_id": general.pk, "min_severity": "info"},
+        {"destination_id": channel.pk, "team_id": team.pk},
+    ):
+        assert api.post("/routes/", body, format="json").status_code == 201
+
+    def move(team_id: int | None) -> list[str]:
+        path = f"/monitors/{monitor.pk}/team/"
+        moved = api.put(path, {"team_id": team_id}, format="json")
+        assert moved.status_code == 200
+        shown = availability(api, monitor)["destinations"]
+        assert [each["id"] for each in shown] == told_by(monitor)
+        return [each["name"] for each in shown]
+
+    assert move(None) == ["general"]
+    assert move(team.pk) == ["general", "on-call"]
+    assert move(create_team("Payroll").pk) == ["general"]
+
+
 def switched_off() -> None:
     destination = create_destination()
     Destination.objects.filter(pk=destination.pk).update(

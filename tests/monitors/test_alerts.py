@@ -28,9 +28,11 @@ from notifications.models import (
 from notifications.secrets import credentials_of
 from notifications.strategies import SIGNATURE_HEADER, slack_escaped
 from orgs.policy import Actor, SecondFactor
+from teams.models import Team
 from tests.conftest import (
     create_monitor,
     create_route,
+    create_team,
     default_owner,
     membership_of,
 )
@@ -280,6 +282,7 @@ def test_the_payload_is_the_documented_contract(
         "event": "incident.resolved",
         "monitor": incident.monitor.name,
         "monitor_id": incident.monitor.pk,
+        "team": None,
         "incident_id": incident.pk,
         "incident_kind": "availability",
         "severity": "critical",
@@ -291,6 +294,60 @@ def test_the_payload_is_the_documented_contract(
         "incident_state": "resolved",
         "fallback": False,
     }
+
+
+def bodies_of(incident: Incident) -> dict[str, dict[str, object]]:
+    alerts = Alert.objects.filter(incident=incident).select_related("notification")
+    return {
+        alert.kind: alert.notification.payload["body"]
+        for alert in alerts
+        if alert.notification is not None
+    }
+
+
+def named(team: Team) -> dict[str, object]:
+    return {"id": team.pk, "name": team.name}
+
+
+def test_each_alert_names_the_team_its_monitor_was_in(monitor, clock):
+    """The check that ends the incident read the monitor before it moved."""
+    erp, payroll = create_team("ERP"), create_team("Payroll")
+    Monitor.objects.filter(pk=monitor.pk).update(team=erp)
+    incident = incident_rules.open_incident_for(monitor)
+    Monitor.objects.filter(pk=monitor.pk).update(team=payroll)
+
+    incident_rules.resolve_incident(incident)
+
+    bodies = bodies_of(incident)
+    assert bodies["opened"]["team"] == named(erp)
+    assert bodies["resolved"]["team"] == named(payroll)
+
+
+def test_a_retry_names_the_team_as_the_alert_did(
+    monitor, general, receiver, send, clock
+):
+    """Renamed or left since: a receiver gets one body per alert."""
+    erp = create_team("ERP")
+    Monitor.objects.filter(pk=monitor.pk).update(team=erp)
+    incident_rules.open_incident_for(monitor)
+    Monitor.objects.filter(pk=monitor.pk).update(team=None)
+    Team.objects.filter(pk=erp.pk).update(name="ERP systems")
+
+    send(Delivery.objects.get())
+
+    (request,) = receiver.to(HOST)
+    assert json.loads(request.content)["team"] == named(erp)
+
+
+def test_the_closed_alert_names_the_deleted_monitors_team(acme, general, clock):
+    erp = create_team("ERP")
+    monitor = create_monitor(team=erp)
+    incident = incident_rules.open_incident_for(monitor)
+    owner = membership_of(default_owner())
+
+    services.delete_monitor(Actor.of(owner, SecondFactor.PROVEN), monitor)
+
+    assert bodies_of(incident)["closed"]["team"] == named(erp)
 
 
 def test_slack_and_mail_say_it_is_down_then_up_again(

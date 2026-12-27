@@ -11,7 +11,8 @@ import pytest
 from django.db import connection, transaction
 
 from monitors import incident_rules, routes
-from monitors.models import AlertRoute, Incident
+from monitors import services as monitor_services
+from monitors.models import AlertRoute, Incident, Monitor
 from notifications import deliveries, fallback, services, sweep, tasks
 from notifications.errors import OpenIncidents
 from notifications.models import (
@@ -24,7 +25,12 @@ from notifications.models import (
     Reason,
 )
 from notifications.strategies import Outcome
-from tests.conftest import create_destination, create_monitor, create_route
+from tests.conftest import (
+    create_destination,
+    create_monitor,
+    create_route,
+    create_team,
+)
 from tests.monitors.test_soft_delete_races import Scene, scene  # noqa: F401
 from tests.notifications import conftest as delivering
 from tests.notifications import test_delivery_races as races
@@ -336,6 +342,35 @@ def test_a_backup_route_changed_during_the_decision_neither_waits_nor_undoes_it(
     while_the_first_holds(first, inside(committed, second), second_waits=False)
 
     assert told(failed) == BOTH
+
+
+@pytest.mark.parametrize("decision_first", [True, False])
+def test_a_move_and_a_decision_at_once_do_not_wait_for_each_other(
+    committed, general, actor, published, decision_first
+):
+    web, erp = create_team("Web"), create_team("ERP")
+    for team in (web, erp):
+        host = f"https://{team.name.lower()}.example/hook"
+        create_route(
+            create_destination(team.name, host, routed=False),
+            is_fallback=True,
+            team=team,
+        )
+    monitor = create_monitor(None, team=web)
+    failed = refused(incident_rules.open_incident_for(monitor))
+
+    def move() -> None:
+        moved = Monitor.objects.get(pk=monitor.pk)
+        monitor_services.move_monitor(actor, moved, erp.pk)
+
+    def decide() -> None:
+        assert fallback.decide(failed.pk)
+
+    first, second = (decide, move) if decision_first else (move, decide)
+    while_the_first_holds(first, inside(committed, second), second_waits=False)
+
+    assert Monitor.objects.get(pk=monitor.pk).team == erp
+    assert told(failed) == [("general", False), ("Web", True)]
 
 
 def test_a_new_address_asks_while_a_fallback_to_it_is_being_decided(
