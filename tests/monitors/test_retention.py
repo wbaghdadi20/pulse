@@ -872,7 +872,7 @@ def test_uptime_over_30_days_takes_nine_queries_however_many_hours(
 
 
 @pytest.mark.parametrize("monitors", [1, 8])
-def test_the_status_page_takes_nine_queries_once_hours_are_summed_up(
+def test_the_status_page_takes_ten_queries_once_hours_are_summed_up(
     django_assert_num_queries, monitors
 ):
     for n in range(monitors):
@@ -884,7 +884,7 @@ def test_the_status_page_takes_nine_queries_once_hours_are_summed_up(
 
     # Plus one: the roll-up visited every organization, so the SET search_path
     # that comes back to this one is sent with the page's first query.
-    with django_assert_num_queries(9 + 1):
+    with django_assert_num_queries(10 + 1):
         page = status_page.build_status_page()
 
     assert len(page["monitors"]) == monitors

@@ -33,6 +33,9 @@ large tables, in every organization's schema. Everything else is small.
    many monitors there are turned its joins into nested loops, 55 s for 2.
    For many monitors `uptime.time_in_all` (one row each), never `uptime.time_per_day` (one for each day of each): 90 days
    of 10,000 are 910,000 rows in a process of 512 MB.
+   `check_hours` lies on disk hour by hour, so reading many monitors' months of it one monitor at a time is nearly a page
+   for each row: seconds in memory, half a minute from disk for 1,000 monitors. Finished days are in `check_days`: the
+   status page reads them there and only the hours around them (`monitors/status_figures.py`, ADR 0009).
    The time each check stands for (`monitors/timeline.py`, ADR 0065) is one set of CTEs, `ALIVE` and `MEASURED`
    over a `picked` and a `cut`: the roll-up stores it per hour, and a query that needs it live builds on them. An hourly
    row can have `checks = 0` (an earlier check stands for that hour): a count over hours adds up, it never counts rows.

@@ -518,7 +518,8 @@ flowchart TB
         lookups["<b>core/lookups.py, core/places.py</b><br/>a URL's host judged during a request:<br/>a deadline, a place past half a second,<br/>an organization's time each minute"]
         ssrf["<b>core/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address against the caller's<br/>allow list, return the one to call"]
         outbound["<b>core/outbound.py</b><br/>[httpx]<br/>client: no keep-alive, redirects, proxies<br/>or cookies; judged_request: judge, then<br/>connect to that address (Host, SNI);<br/>read_within: the body under a deadline,<br/>up to 1 MiB decompressed"]
-        statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most nine<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; cache it,<br/>invalidate it"]
+        statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most ten<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; cache it,<br/>invalidate it"]
+        statusfigures["<b>monitors/status_figures.py</b><br/>The page's 90 days: stored days,<br/>then hours, then checks"]
         thresholds["<b>monitors/thresholds.py</b><br/>degraded_latency: the slow-response<br/>threshold, the monitor's or else its team's"]
         uptime["<b>monitors/uptime.py</b><br/>Uptime, coverage and the maintenance share<br/>from the time each check stands for<br/>(one statement); the counts and p95;<br/>Window: where the last 7, 30 or 90 days are read from"]
         rollup["<b>monitors/rollup.py, retention.py, daily.py</b><br/>The hourly job, one transaction per organization:<br/>hours, then complete days, summed up;<br/>then checks, hours and days deleted.<br/>timeline.py: the time each check stands for;<br/>estimates.py: v0.2.0's hours nothing can measure.<br/>Then folding.py: the interval changes inside a past<br/>hour become one row, in small transactions.<br/>daily.figures: a day's figures per monitor<br/>and team (one statement, the report's too)"]
@@ -718,7 +719,9 @@ flowchart TB
     breakdown --> db
     services -. "invalidate after commit" .-> statuspage
     incidentrules -. "invalidate after commit" .-> statuspage
-    statuspage --> uptime
+    statuspage --> statusfigures
+    statusfigures --> uptime
+    statusfigures -- "how far days are stored" --> rollup
     statuspage --> models
     statuspage --> cache
     locks --> clients
@@ -2820,7 +2823,7 @@ found, the record says so.
 | [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery; amended: repeats told apart by `organization_id`, for now |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis; amended: "check now" stays outside the lock, and records nothing |
-| [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes; amended: a window that ends by itself shows `maintenance` up to one TTL longer |
+| [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes; amended: a window that ends by itself shows `maintenance` up to one TTL longer; finished days come from `check_days` |
 | [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037); amended: a body is read up to 1 MiB, decompressed; amended: one "check now" at a time in an organization, and one API process always left free; amended: a worker that stood still during a check checks again |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
