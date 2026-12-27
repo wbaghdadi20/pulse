@@ -28,6 +28,8 @@ from .serializers import (
     BreakdownSerializer,
     CheckResultSerializer,
     DeletedMonitorPageSerializer,
+    IncidentDetailSerializer,
+    IncidentPageSerializer,
     IncidentSerializer,
     MonitorAfterPageSerializer,
     MonitorContactSerializer,
@@ -994,6 +996,135 @@ monitors_breakdown = extend_schema(
     ],
 )
 
+AN_OUTAGE = {
+    "id": 17,
+    "monitor": 5,
+    "kind": "availability",
+    "opened_at": "2026-12-14T03:12:00Z",
+    "resolved_at": "2026-12-14T03:40:00Z",
+    "closed_reason": "recovered",
+    "cause": "3 failed checks in a row",
+    "opened_by_hand": False,
+    "pattern": "outage",
+    "recovery_passes": 2,
+    "first_failed_at": "2026-12-14T03:10:00Z",
+    "error_type": "wrong_status",
+    "status_code": 503,
+    "fail_threshold": 3,
+    "interval_s": 60,
+}
+
+monitors_incidents_list = extend_schema(
+    operation_id="monitors_incidents_list",
+    summary="A monitor's incidents",
+    description=(
+        "Every incident of the monitor, newest first, open ones included: when it "
+        "opened and ended and how, and what it opened on. Its alerts, and how much of "
+        "it Pulse did not see, are in each one's detail. Every member and key that "
+        "reads the monitor reads them. A deleted monitor's are not listed until it is "
+        "restored. Pages: `?before=<last id>&limit=`; follow `next` until it is null."
+    ),
+    tags=["monitors"],
+    parameters=[
+        *MONITOR_PARAMETERS,
+        OpenApiParameter(
+            "open",
+            {"type": "string", "enum": ["true"]},
+            description="`true`: only those that have not ended, at most one of each "
+            "`kind`.",
+        ),
+        OpenApiParameter(
+            "before",
+            {"type": "integer", "minimum": 1},
+            description="The page after this incident id, from `next`; none for the "
+            "newest.",
+        ),
+        openapi.limit_parameter("Incidents"),
+    ],
+    responses={
+        200: IncidentPageSerializer,
+        400: openapi.field_errors(
+            "`open` is not `true`, or `before` is not an id.",
+            bad_open={"open": ['"yes" is not a valid choice.']},
+            bad_before={
+                "before": ["Must be the id of the last row seen, from `next`."]
+            },
+        ),
+        **MONITOR_ERRORS,
+    },
+    examples=[
+        OpenApiExample(
+            "An outage that ended",
+            response_only=True,
+            status_codes=[200],
+            value={"next": None, "results": [AN_OUTAGE]},
+        )
+    ],
+)
+
+monitors_incidents_retrieve = extend_schema(
+    operation_id="monitors_incidents_retrieve",
+    summary="One incident",
+    description=(
+        "The incident as the list has it, with `unobserved_minutes`, how much of it "
+        "Pulse did not see, and what each of its alerts came to: the status of every "
+        "delivery, by id. Where they went, and why one was not sent, is in "
+        "`/t/<slug>/monitors/<id>/alerts/`."
+    ),
+    tags=["monitors"],
+    parameters=[
+        *MONITOR_PARAMETERS,
+        OpenApiParameter(
+            "incident_id",
+            int,
+            OpenApiParameter.PATH,
+            description="The incident's id.",
+            examples=[OpenApiExample("17", value=17)],
+        ),
+    ],
+    responses={
+        200: IncidentDetailSerializer,
+        **openapi.TENANT_TOKEN_ERRORS,
+        404: openapi.error(
+            f"{SAME_404} Or no such monitor in this organization, or no such incident "
+            "of this monitor.",
+            no_organization="Not found.",
+            no_monitor="Monitor 5 not found.",
+            no_incident="Incident 17 not found.",
+        ),
+    },
+    examples=[
+        OpenApiExample(
+            "Ten minutes of it unseen",
+            response_only=True,
+            status_codes=[200],
+            value={
+                **AN_OUTAGE,
+                "unobserved_minutes": 10.0,
+                "alerts": [
+                    {
+                        "id": 31,
+                        "kind": "opened",
+                        "created_at": "2026-12-14T03:12:00Z",
+                        "routed": True,
+                        "deliveries": [
+                            {"id": 41, "status": "sent"},
+                            {"id": 42, "status": "failed"},
+                        ],
+                    },
+                    {
+                        "id": 32,
+                        "kind": "resolved",
+                        "created_at": "2026-12-14T03:40:00Z",
+                        "routed": True,
+                        "deliveries": [{"id": 43, "status": "sent"}],
+                    },
+                ],
+            },
+        )
+    ],
+)
+
 monitors_incidents_create = extend_schema(
     operation_id="monitors_incidents_create",
     summary="Open an incident by hand",
@@ -1056,6 +1187,7 @@ monitors_incidents_create = extend_schema(
                 "resolved_at": None,
                 "closed_reason": None,
                 "cause": "database upgrade",
+                "opened_by_hand": True,
                 "pattern": None,
                 "recovery_passes": 2,
                 "first_failed_at": None,

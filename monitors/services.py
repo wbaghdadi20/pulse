@@ -61,6 +61,7 @@ from . import (
 from .checks import probe
 from .errors import (
     DegradedNotBelowTimeout,
+    IncidentNotFound,
     MonitorNameTaken,
     MonitorNotFound,
     TimeoutNotBelowInterval,
@@ -213,6 +214,31 @@ def alerts_of(pk: int, caller: Actor) -> QuerySet[Alert]:
         .defer("notification__payload")
         .prefetch_related(Prefetch("notification__deliveries", queryset=deliveries))
     )
+
+
+def incidents_of(monitor: Monitor, *, only_open: bool = False) -> QuerySet[Incident]:
+    """Of a monitor the caller has read, lazy."""
+    incidents = Incident.objects.filter(monitor=monitor)
+    return incidents.filter(resolved_at__isnull=True) if only_open else incidents
+
+
+def get_incident(monitor: Monitor, pk: int) -> Incident:
+    """One incident of a monitor the caller has read, with its alerts, each with its
+    notification's deliveries."""
+    alerts = Alert.objects.select_related("notification").defer("notification__payload")
+    deliveries = Delivery.objects.only("notification_id", "status").order_by("pk")
+    incident = (
+        incidents_of(monitor)
+        .prefetch_related(
+            Prefetch("alerts", queryset=alerts.order_by("pk")),
+            Prefetch("alerts__notification__deliveries", queryset=deliveries),
+        )
+        .filter(pk=pk)
+        .first()
+    )
+    if incident is None:
+        raise IncidentNotFound(pk)
+    return incident
 
 
 def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:

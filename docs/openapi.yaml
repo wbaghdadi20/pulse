@@ -6905,6 +6905,181 @@ paths:
             that sent more than 10 wrong keys this minute gets this answer without
             `limit` for any key.
   /t/{slug}/monitors/{id}/incidents/:
+    get:
+      operationId: monitors_incidents_list
+      description: 'Every incident of the monitor, newest first, open ones included:
+        when it opened and ended and how, and what it opened on. Its alerts, and how
+        much of it Pulse did not see, are in each one''s detail. Every member and
+        key that reads the monitor reads them. A deleted monitor''s are not listed
+        until it is restored. Pages: `?before=<last id>&limit=`; follow `next` until
+        it is null.'
+      summary: A monitor's incidents
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      - in: query
+        name: open
+        schema:
+          type: string
+          enum:
+          - 'true'
+        description: '`true`: only those that have not ended, at most one of each
+          `kind`.'
+      - in: query
+        name: before
+        schema:
+          type: integer
+          minimum: 1
+        description: The page after this incident id, from `next`; none for the newest.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Incidents per page, 20 unless given. Above 100 counts as 100;
+          0, a negative number or not a number counts as 20.
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentPage'
+              examples:
+                AnOutageThatEnded:
+                  value:
+                    next: null
+                    results:
+                    - id: 17
+                      monitor: 5
+                      kind: availability
+                      opened_at: '2026-12-14T03:12:00Z'
+                      resolved_at: '2026-12-14T03:40:00Z'
+                      closed_reason: recovered
+                      cause: 3 failed checks in a row
+                      opened_by_hand: false
+                      pattern: outage
+                      recovery_passes: 2
+                      first_failed_at: '2026-12-14T03:10:00Z'
+                      error_type: wrong_status
+                      status_code: 503
+                      fail_threshold: 3
+                      interval_s: 60
+                  summary: An outage that ended
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadOpen:
+                  value:
+                    open:
+                    - '"yes" is not a valid choice.'
+                  summary: bad open
+                BadBefore:
+                  value:
+                    before:
+                    - Must be the id of the last row seen, from `next`.
+                  summary: bad before
+          description: '`open` is not `true`, or `before` is not an id.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
     post:
       operationId: monitors_incidents_create
       description: |-
@@ -6974,6 +7149,7 @@ paths:
                     resolved_at: null
                     closed_reason: null
                     cause: database upgrade
+                    opened_by_hand: true
                     pattern: null
                     recovery_passes: 2
                     first_failed_at: null
@@ -7077,6 +7253,171 @@ paths:
                     detail: Monitor 5 already has an open availability incident.
                   summary: already open
           description: An incident of this kind is already open on this monitor.
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/monitors/{id}/incidents/{incident_id}/:
+    get:
+      operationId: monitors_incidents_retrieve
+      description: 'The incident as the list has it, with `unobserved_minutes`, how
+        much of it Pulse did not see, and what each of its alerts came to: the status
+        of every delivery, by id. Where they went, and why one was not sent, is in
+        `/t/<slug>/monitors/<id>/alerts/`.'
+      summary: One incident
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      - in: path
+        name: incident_id
+        schema:
+          type: integer
+        description: The incident's id.
+        required: true
+        examples:
+          '17':
+            value: 17
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidentDetail'
+              examples:
+                TenMinutesOfItUnseen:
+                  value:
+                    id: 17
+                    monitor: 5
+                    kind: availability
+                    opened_at: '2026-12-14T03:12:00Z'
+                    resolved_at: '2026-12-14T03:40:00Z'
+                    closed_reason: recovered
+                    cause: 3 failed checks in a row
+                    opened_by_hand: false
+                    pattern: outage
+                    recovery_passes: 2
+                    first_failed_at: '2026-12-14T03:10:00Z'
+                    error_type: wrong_status
+                    status_code: 503
+                    fail_threshold: 3
+                    interval_s: 60
+                    unobserved_minutes: 10.0
+                    alerts:
+                    - id: 31
+                      kind: opened
+                      created_at: '2026-12-14T03:12:00Z'
+                      routed: true
+                      deliveries:
+                      - id: 41
+                        status: sent
+                      - id: 42
+                        status: failed
+                    - id: 32
+                      kind: resolved
+                      created_at: '2026-12-14T03:40:00Z'
+                      routed: true
+                      deliveries:
+                      - id: 43
+                        status: sent
+                  summary: Ten minutes of it unseen
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+                NoIncident:
+                  value:
+                    detail: Incident 17 not found.
+                  summary: no incident
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization, or no such incident of this monitor.'
         '429':
           headers:
             Retry-After:
@@ -14535,6 +14876,13 @@ components:
           description: 'Why, in a few words: written by Pulse for one it opened, given
             or empty for one opened by hand.'
           maxLength: 255
+        opened_by_hand:
+          type: boolean
+          readOnly: true
+          nullable: true
+          description: 'Whether a person or an API key opened it, not Pulse''s checks;
+            the audit log keeps who. null: opened by v0.2.0, which did not record
+            it.'
         pattern:
           allOf:
           - $ref: '#/components/schemas/PatternEnum'
@@ -14543,8 +14891,7 @@ components:
           description: 'How it opened: `outage`, checks failing in a row; `repeat`,
             the same soon after the previous incident of this kind ended; `intermittent`,
             failures scattered among passes. null: opened by hand, or by a release
-            that did not record it. Only an incident Pulse opens has one, and no route
-            lists those yet. Values may be added.'
+            that did not record it (`opened_by_hand`). Values may be added.'
         recovery_passes:
           type: integer
           readOnly: true
@@ -14592,10 +14939,197 @@ components:
       - kind
       - monitor
       - opened_at
+      - opened_by_hand
       - pattern
       - recovery_passes
       - resolved_at
       - status_code
+    IncidentAlert:
+      type: object
+      description: What one of the incident's alerts came to.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        kind:
+          allOf:
+          - $ref: '#/components/schemas/AlertKindEnum'
+          readOnly: true
+          description: '`opened`, `resolved`, or `closed` (its monitor was deleted
+            while the incident was open).'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        routed:
+          type: boolean
+          nullable: true
+          readOnly: true
+          description: 'Whether it was sent anywhere: true when it has deliveries;
+            false when no destination was told (not a failure); null for an alert
+            from before deliveries, sent to the server''s webhook.'
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/IncidentAlertDelivery'
+          readOnly: true
+          description: One per destination told, oldest first.
+      required:
+      - created_at
+      - deliveries
+      - id
+      - kind
+      - routed
+    IncidentAlertDelivery:
+      type: object
+      description: |-
+        One delivery of the alert, by its id: `GET /t/<slug>/monitors/<id>/alerts/`
+        says where it went and why it was not sent.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/DeliveryStatusEnum'
+          readOnly: true
+          description: '`pending`, `sending`, `sent`, `failed`, `expired` (not sent
+            in time) or `skipped` (cancelled).'
+      required:
+      - id
+      - status
+    IncidentDetail:
+      type: object
+      description: One incident, with what Pulse did not see of it and what its alerts
+        came to.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        monitor:
+          type: integer
+          readOnly: true
+        kind:
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          description: '`availability`: failed checks; `latency`: correct answers
+            slower than the monitor''s threshold. Each kind opens and resolves on
+            its own.'
+        opened_at:
+          type: string
+          format: date-time
+          readOnly: true
+        resolved_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: When it ended, whichever way (`closed_reason`); null while
+            it is open.
+        closed_reason:
+          allOf:
+          - $ref: '#/components/schemas/ClosedReasonEnum'
+          readOnly: true
+          nullable: true
+          description: 'How it ended, null while it is open: `recovered` (passing
+            checks in a row) or `monitor_deleted` (the monitor was deleted while it
+            was open: monitoring stopped, the outage did not end). Values may be added.'
+        cause:
+          type: string
+          description: 'Why, in a few words: written by Pulse for one it opened, given
+            or empty for one opened by hand.'
+          maxLength: 255
+        opened_by_hand:
+          type: boolean
+          readOnly: true
+          nullable: true
+          description: 'Whether a person or an API key opened it, not Pulse''s checks;
+            the audit log keeps who. null: opened by v0.2.0, which did not record
+            it.'
+        pattern:
+          allOf:
+          - $ref: '#/components/schemas/PatternEnum'
+          readOnly: true
+          nullable: true
+          description: 'How it opened: `outage`, checks failing in a row; `repeat`,
+            the same soon after the previous incident of this kind ended; `intermittent`,
+            failures scattered among passes. null: opened by hand, or by a release
+            that did not record it (`opened_by_hand`). Values may be added.'
+        recovery_passes:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: 'How many checks in a row must pass, or be fast for `latency`,
+            to end it. Set when it opens and never changed. null: opened by a release
+            that did not record it.'
+        first_failed_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+          description: When the first check counted to open it was made. null as `pattern`.
+        error_type:
+          allOf:
+          - $ref: '#/components/schemas/ErrorTypeEnum'
+          readOnly: true
+          nullable: true
+          description: Why the check that opened it failed, as in the monitor's `latest_check`.
+            null for `latency`, and as `pattern`.
+        status_code:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: The code that check got. null when no answer came, and as `pattern`.
+        fail_threshold:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: 'How many failed, or slow, checks it took to open it: in a
+            row, or for `intermittent` among the latest. null as `pattern`.'
+        interval_s:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: The monitor's `interval_s` when it opened. null as `pattern`.
+        unobserved_minutes:
+          type: number
+          format: double
+          nullable: true
+          readOnly: true
+          description: 'Of the minutes from `opened_at` to `resolved_at` (to now while
+            it is open), those no check stands for: Pulse was not looking, so nobody
+            knows what the monitor did then, and it may have recovered sooner than
+            the incident says. Each check stands for the time until the next one,
+            at most its interval and 10 s, as in the reports. 0 when every check was
+            made on time. null when it is not known for sure: the checks around its
+            opening are no longer kept (`PULSE_RAW_CHECK_DAYS`, 7 days unless the
+            server is set otherwise); it opened before the server was upgraded from
+            v0.2.0, which did not record a monitor''s interval; or its hours are not
+            summed up yet, or kept no exact times.'
+        alerts:
+          type: array
+          items:
+            $ref: '#/components/schemas/IncidentAlert'
+          readOnly: true
+          description: 'Its events, oldest first: at most its opening and its ending.'
+      required:
+      - alerts
+      - cause
+      - closed_reason
+      - error_type
+      - fail_threshold
+      - first_failed_at
+      - id
+      - interval_s
+      - kind
+      - monitor
+      - opened_at
+      - opened_by_hand
+      - pattern
+      - recovery_passes
+      - resolved_at
+      - status_code
+      - unobserved_minutes
     IncidentFigures:
       type: object
       description: Incidents by kind.
@@ -14642,6 +15176,21 @@ components:
       - open
       - recovered
       - total_seconds
+    IncidentPage:
+      type: object
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+          description: null on the last page. Follow it until then.
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Incident'
+      required:
+      - next
+      - results
     IncidentRequest:
       type: object
       description: 'An incident: a time the monitor was down or slow, by `kind`.'

@@ -368,7 +368,7 @@ SPECTACULAR_SETTINGS = {
         "DestinationStatusEnum": "notifications.models.DestinationStatus",
         "DestinationTypeEnum": "notifications.models.DestinationType",
         "DeliveryStatusEnum": "notifications.models.DeliveryStatus",
-        "AlertKindEnum": ["opened", "resolved", "closed"],
+        "AlertKindEnum": "monitors.models.Alert.Kind",
         "KindEnum": "monitors.models.IncidentKind",
     },
     # A reload forgets the token pasted into Authorize.

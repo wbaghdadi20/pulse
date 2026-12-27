@@ -33,6 +33,12 @@ class DegradedNotBelowTimeout(InvalidInputError):
         )
 
 
+class IncidentNotFound(NotFoundError):
+    def __init__(self, pk: int) -> None:
+        super().__init__(f"Incident {pk} not found.")
+        self.pk = pk
+
+
 class IncidentAlreadyOpen(ConflictError):
     def __init__(self, monitor_id: int, kind: str) -> None:
         super().__init__(f"Monitor {monitor_id} already has an open {kind} incident.")

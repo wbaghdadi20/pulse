@@ -732,6 +732,13 @@ class Incident(models.Model):
             return None
         return self.closed_reason or IncidentClosedReason.RECOVERED
 
+    @property
+    def opened_by_hand(self) -> bool | None:
+        """None: opened by v0.2.0, which stored neither column."""
+        if self.pattern is not None:
+            return False
+        return None if self.recovery_passes is None else True
+
 
 class PurgedMonitor(models.Model):
     """A monitor the purge removed, by its ids and times only: the reliability

@@ -7,6 +7,7 @@ from .views import (
     MonitorCheckView,
     MonitorContactView,
     MonitorDetailView,
+    MonitorIncidentDetailView,
     MonitorIncidentListView,
     MonitorListView,
     MonitorRestoreView,
@@ -53,6 +54,11 @@ urlpatterns = [
         "monitors/<int:pk>/incidents/",
         MonitorIncidentListView.as_view(),
         name="monitor-incidents",
+    ),
+    path(
+        "monitors/<int:pk>/incidents/<int:incident_id>/",
+        MonitorIncidentDetailView.as_view(),
+        name="monitor-incident-detail",
     ),
     path(
         "monitors/<int:pk>/alerts/",

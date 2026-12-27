@@ -463,5 +463,7 @@ Two settled in the build:
   flapping query of the amendment of 2026-11-25.
 - **A deploy's failures in a window are contested**, or an incident opens just after someone changed its monitor: then
   mark a window's checks once M passed, and start the window again at the change.
-- **People ask what an incident opened on**: a route that lists incidents, with these fields.
+- ~~**People ask what an incident opened on**: a route that lists incidents, with these fields.~~ Built 2026-12-27:
+  `GET /t/<slug>/monitors/<id>/incidents/`, and one incident's detail. `opened_by_hand` is read from the columns above:
+  a rule stores a pattern, a person's incident only the passes that end it, v0.2.0 neither (null: not known).
 - **A deferred item's signal**, above.

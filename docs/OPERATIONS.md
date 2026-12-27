@@ -362,7 +362,8 @@ checks. 31 days of 500 monitors took 5 s on a development laptop.
 
 The first three runs after an upgrade from v0.2.0 also estimate the time of the hours it
 had summed up, 31 days a run, about 5 s each for 500 monitors. Until a run has reached
-an hour, each read estimates it the same way, so no figure changes. `check_hours` roughly
+an hour, each read estimates it the same way, so no figure changes. Only an incident's
+`unobserved_minutes` waits for them: null for one longer than its first and last hours. `check_hours` roughly
 doubles on disk while they do (208 MB became 435 MB for 500 monitors), and later rows
 reuse the space.
 

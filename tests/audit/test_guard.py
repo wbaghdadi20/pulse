@@ -131,6 +131,8 @@ EXEMPT: dict[str, str] = {
     "monitors.services.claim_due_monitors": MONITORING,
     "monitors.services.get_breakdown": READS,
     "monitors.services.alerts_of": READS,
+    "monitors.services.incidents_of": READS,
+    "monitors.services.get_incident": READS,
     "monitors.services.get_monitor": READS,
     "monitors.services.get_uptime": READS,
     "monitors.services.get_reliability": READS,
