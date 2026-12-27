@@ -20,7 +20,7 @@ from core.system_checks import MAX_STATUS_CACHE_SECONDS
 from orgs import lookup, releases, tenancy
 from orgs.errors import OrganizationGone
 
-from . import state, uptime
+from . import state, status_figures, uptime
 from .models import Incident, Monitor
 
 WINDOW_DAYS = 90
@@ -124,15 +124,14 @@ def forget_for_deletion() -> None:
 
 
 def build_status_page(now: datetime | None = None) -> dict[str, Any]:
-    """Nine queries at most, however many monitors there are. Only the organization's
+    """Ten queries at most, however many monitors there are. Only the organization's
     is_public monitors, whatever their team or contact: nothing about a private one is
     read, let alone shown."""
     now = now or timezone.now()
 
     # Joins through monitor__ are not filtered by its manager: said here.
     public = Q(monitor__is_public=True, monitor__deleted_at__isnull=True)
-    stats = uptime.totals(public, WINDOW_DAYS, now)
-    times = uptime.time_in_all(Q(is_public=True), WINDOW_DAYS, now)
+    figures = status_figures.figures(Q(is_public=True), WINDOW_DAYS, now)
     open_kinds: defaultdict[int, set[str]] = defaultdict(set)
     for monitor_id, kind in Incident.objects.filter(
         public, resolved_at__isnull=True
@@ -158,7 +157,7 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
             "id": monitor.pk,
             "name": monitor.name,
             **_state(monitor, open_kinds[monitor.pk], now),
-            **_uptime(stats.get(monitor.pk), times.get(monitor.pk, uptime.NO_TIME)),
+            **_shown(figures.get(monitor.pk, status_figures.NOTHING)),
             "incidents": incidents.get(monitor.pk, []),
         }
         for monitor in Monitor.objects.filter(is_public=True)
@@ -180,14 +179,11 @@ def _state(monitor: Monitor, open_kinds: set[str], now: datetime) -> dict[str, A
     }
 
 
-def _uptime(totals: uptime.Totals | None, time: uptime.Time) -> dict[str, Any]:
-    summary = uptime.summarise(totals, time)
+def _shown(figures: status_figures.Figures) -> dict[str, Any]:
+    p95 = figures.p95_latency_ms
     return {
-        "uptime_percent": summary["uptime_percent"],
-        "maintenance_percent": summary["maintenance_percent"],
-        "p95_latency_ms": summary["p95_latency_ms"],
-        "coverage_percent": summary["coverage_percent"],
-        "unobserved_minutes": summary["unobserved_minutes"],
+        **uptime.shares(figures.time),
+        "p95_latency_ms": None if p95 is None else round(p95),
     }
 
 
