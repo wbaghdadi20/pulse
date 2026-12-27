@@ -13893,8 +13893,9 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: 'While `pending`: when it is tried next. It may be after `retry_until`
-            when the receiver asked to wait longer. null otherwise.'
+          description: 'While `pending`: when it is tried next. It may be after `retry_until`:
+            the receiver asked to wait longer, or the organization''s attempts for
+            the hour are used up. null otherwise.'
         retry_until:
           type: string
           format: date-time
@@ -13907,7 +13908,8 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: 'While waiting: when it ends `expired` if it was never claimed.'
+          description: 'While waiting: when it is given up as `expired`, if no attempt
+            starts before.'
         fallback:
           type: boolean
           readOnly: true
@@ -14050,8 +14052,9 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: 'While `pending`: when it is tried next. It may be after `retry_until`
-            when the receiver asked to wait longer. null otherwise.'
+          description: 'While `pending`: when it is tried next. It may be after `retry_until`:
+            the receiver asked to wait longer, or the organization''s attempts for
+            the hour are used up. null otherwise.'
         retry_until:
           type: string
           format: date-time
@@ -14064,7 +14067,8 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: 'While waiting: when it ends `expired` if it was never claimed.'
+          description: 'While waiting: when it is given up as `expired`, if no attempt
+            starts before.'
         fallback:
           type: boolean
           readOnly: true
