@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038) 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 (finished days from `check_days`)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 (finished days from `check_days`)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -145,8 +145,10 @@ sum up hours and delete checks during a build, and no figure moves.
   previous release makes, for a deleted monitor, are missing from the p95 when the hourly job began
   a run after that day: it stores nothing for it. Accepted: Pulse was not to make those checks, and
   their days count in no share.
-- **A check saved after its day was stored** is not in the day (ADR 0055), so not on the page.
-  Nor was it before: its hour was summed up already.
+- **A check saved after its day was stored** is not in the day (ADR 0055), so not on the page,
+  which then agrees with the report. Before, it was not on the page either once its hour was
+  summed up. After hours without any check in the organization it was: they stay open until the
+  next check. It takes a check saved a day late, which does not happen in normal operation.
 - With `PULSE_RAW_CHECK_DAYS` at 90 or more the p95 is exact, read from every check, and that
   part of the build is as long as it was.
 

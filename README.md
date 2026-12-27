@@ -2835,8 +2835,9 @@ much was observed, not how many requests Pulse made.
 curl -s localhost:8100/t/my-team/status | python -m json.tool
 ```
 
-The page takes at most nine queries whatever the number of monitors, and they
-add up 90 days of checks. So it is cached in Redis under `status:page:<release>`
+The page takes at most ten queries whatever the number of monitors, and they
+add up 90 days: finished days from `check_days`, the rest from hourly sums and
+checks. So it is cached in Redis under `status:page:<release>`
 (`<release>` is `info.version` of `docs/openapi.yaml`, shown on `/docs`; releases
 up to 0.2.0 used `status:page`), one per organization (the key starts with
 its schema), for

@@ -64,7 +64,7 @@ def figures(of: Q, days: int, now: datetime) -> dict[int, Figures]:
     p95: dict[int, float | None]
     if split and days > settings.PULSE_RAW_CHECK_DAYS:
         p95 = {**_p95(monitors, split)}
-    else:  # nothing stored, or every check still there: then it is exact
+    else:  # no day stored; or every check still there, and it is exact
         totals = uptime.totals(Q(monitor__in=monitors), days, now)
         p95 = {pk: each.p95_latency_ms for pk, each in totals.items()}
     return {pk: Figures(time.get(pk, NO_TIME), p95.get(pk)) for pk in {*time, *p95}}
