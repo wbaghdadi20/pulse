@@ -289,6 +289,7 @@ def test_the_payload_is_the_documented_contract(
         "downtime_seconds": 74,
         "closed_reason": "recovered",
         "incident_state": "resolved",
+        "fallback": False,
     }
 
 

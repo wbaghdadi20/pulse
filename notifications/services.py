@@ -8,7 +8,7 @@ the deliveries are sent after it commits (docs/adr/0054)."""
 
 import logging
 import uuid
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -50,7 +50,7 @@ from .models import (
     Reason,
     Scope,
 )
-from .router import router
+from .router import Backups, router
 from .strategies import STRATEGIES
 
 log = logging.getLogger(__name__)
@@ -379,10 +379,14 @@ def notify(
     sequence: int = 1,
     closes: bool = True,
     group_key: str = "",
+    fallback: Backups | None = None,
 ) -> Notification:
     """One notification and a pending delivery to each destination, in the caller's
     transaction. A repeated `dedup_key` returns the notification it made and creates
-    nothing. Without an ordering key, the notification is its own first and last."""
+    nothing. Without an ordering key, the notification is its own first and last.
+    `fallback`: told too, in place of destinations that cannot be. Its fallback is then
+    decided, even with nobody to tell: no later failure adds one."""
+    backups = [] if fallback is None else fallback.destination_ids
     notification, made = _inserted(
         kind=kind,
         payload=payload,
@@ -392,9 +396,18 @@ def notify(
         closes=closes,
         group_key=group_key,
         occurred_at=occurred_at,
+        fallback_at=None if fallback is None else database_clock(),
+        fallback_reason="" if fallback is None else fallback.reason or "",
     )
     if made:
-        _deliver(notification, {pk: None for pk in destination_ids})
+        _announce(
+            notification,
+            deliver(
+                notification,
+                dict.fromkeys([*destination_ids, *backups]),
+                fallback=backups,
+            ),
+        )
     return notification
 
 
@@ -411,7 +424,8 @@ def notify_ending(
     """The last notification of `ordering_key`, to every destination owed it: each
     that was told an earlier one (an attempt made, or one still on its way). One
     deleted or inactive since gets a skipped delivery saying so; one whose address
-    changed is sent to the new one, read at the attempt."""
+    changed is sent to the new one, read at the attempt; one told as a fallback is
+    still one."""
     notification, made = _inserted(
         kind=kind,
         payload=payload,
@@ -427,14 +441,21 @@ def notify_ending(
             notification__ordering_key=ordering_key,
             sequence__lt=sequence,
         ).filter(deliveries.counted())
-        _deliver(
+        by_fallback = owed.filter(fallback=True).values_list(
+            "destination_id", flat=True
+        )
+        _announce(
             notification,
-            {
-                destination.pk: deliveries.unusable(destination)
-                for destination in Destination.objects.filter(
-                    pk__in=owed.values("destination_id")
-                ).order_by("pk")
-            },
+            deliver(
+                notification,
+                {
+                    destination.pk: deliveries.unusable(destination)
+                    for destination in Destination.objects.filter(
+                        pk__in=owed.values("destination_id")
+                    ).order_by("pk")
+                },
+                fallback=set(by_fallback),
+            ),
         )
     return notification
 
@@ -456,8 +477,15 @@ def _inserted(**fields: Any) -> tuple[Notification, bool]:
     return Notification.objects.get(dedup_key=fields["dedup_key"]), False
 
 
-def _deliver(notification: Notification, skipped: Mapping[int, Reason | None]) -> None:
-    """A delivery per destination: pending, due now, or skipped with its reason."""
+def deliver(
+    notification: Notification,
+    skipped: Mapping[int, Reason | None],
+    *,
+    fallback: Collection[int],
+) -> list[Delivery]:
+    """A delivery per destination, in the caller's transaction: pending, due now and
+    queued after the commit, or skipped with its reason. `fallback`: which of them are
+    told as fallbacks."""
     now = database_clock()
     made = Delivery.objects.bulk_create(
         [
@@ -468,6 +496,7 @@ def _deliver(notification: Notification, skipped: Mapping[int, Reason | None]) -
                 sequence=notification.sequence,
                 next_attempt_at=now,
                 age_from=notification.occurred_at,
+                fallback=pk in fallback,
                 **(
                     {}
                     if reason is None
@@ -477,16 +506,24 @@ def _deliver(notification: Notification, skipped: Mapping[int, Reason | None]) -
             for pk, reason in skipped.items()
         ]
     )
-    pending = [d.pk for d in made if d.status != DeliveryStatus.SKIPPED]
+    pending = _pending(made)
     if pending:
         on_commit(lambda: deliveries.queue(pending))
+    return made
+
+
+def _pending(made: list[Delivery]) -> list[int]:
+    return [d.pk for d in made if d.status != DeliveryStatus.SKIPPED]
+
+
+def _announce(notification: Notification, made: list[Delivery]) -> None:
     on_commit(
         lambda: log.info(
             "notification_created: %s (%s), %s deliveries, %s pending",
             notification.pk,
             notification.kind,
             len(made),
-            len(pending),
+            len(_pending(made)),
             extra={
                 "notification": notification.pk,
                 "event_id": str(notification.public_id),

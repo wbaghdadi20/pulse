@@ -47,7 +47,9 @@ from .models import (
     Notification,
     Observed,
     Reason,
+    Scope,
 )
+from .router import router
 from .strategies import STRATEGIES, DeliveryRef, Outcome, email_read_timeout_s
 
 log = logging.getLogger(__name__)
@@ -421,7 +423,9 @@ def _send(claimed: Claimed) -> Outcome | None:
     if isinstance(credentials, Outcome):
         return credentials
     try:
-        message = messages.render(claimed.notification, claimed.now)
+        message = messages.for_delivery(
+            messages.render(claimed.notification, claimed.now), claimed.delivery
+        )
     except Exception as exc:
         return _send_failed(claimed, exc)
     if not still_holds(claimed):
@@ -798,6 +802,18 @@ def open_count(destination: Destination) -> int:
     )
 
 
+def shared(notification: Any) -> QuerySet[Delivery]:
+    """Those to the organization's and the monitor's destinations: somebody's own
+    counts for nothing in a fallback (docs/adr/0070)."""
+    return Delivery.objects.filter(notification=notification).exclude(
+        destination__scope=Scope.PERSONAL
+    )
+
+
+def reached(notification: Any) -> QuerySet[Delivery]:
+    return shared(notification).filter(status=DeliveryStatus.SENT)
+
+
 def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
     """Called with the destination (or what the deliveries belong to) locked: every
     pending one ends skipped. One being sent is left to its worker, which sends it
@@ -818,7 +834,12 @@ def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
 def skip_left_by_deletion() -> list[int]:
     """Called by an organization's restore, in its schema, with its row locked:
     every delivery still waiting ends skipped, organization_was_deleted
-    (docs/adr/0061)."""
+    (docs/adr/0061). No opening from before it falls back either, one whose deliveries
+    had all ended, or whose last is still being sent, included. The openings first: a
+    decision that holds one is waited for, and its deliveries end with the others."""
+    Notification.objects.filter(
+        pk__in=router().openings_under_way(), fallback_at__isnull=True
+    ).update(fallback_at=database_clock())
     return end_unfinished(Delivery.objects.all(), Reason.ORGANIZATION_WAS_DELETED)
 
 
@@ -996,6 +1017,7 @@ def _owed_ending(delivery: Delivery) -> Delivery | None:
                 sequence=ending.sequence,
                 next_attempt_at=now,
                 age_from=now,
+                fallback=delivery.fallback,
             )
     except IntegrityError as exc:
         if violated_constraint(exc) != "uq_delivery_notification_destination":

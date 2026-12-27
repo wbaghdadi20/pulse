@@ -1833,6 +1833,20 @@ and `standby` leave personal destinations out, so they read the same for every r
 do not tell that such a one is switched off or deleted
 (`tests/monitors/test_routing_preview.py`).
 
+**A fallback tells somebody else** ([ADR 0070](docs/adr/0070-alert-routes.md)). An
+opening that reached none of its destinations goes to the ones the organization's
+fallback routes named for that monitor when it opened, kept with the alert as ids.
+Nothing done while the incident is open adds a receiver: not a new or a wider route, not
+one sent elsewhere, not a move of the monitor to another team. Disabling or deleting the
+route takes it back until the fallback is decided; switching its destination off, also
+after. An organization's restore ends it for every incident opened before. A new address for such a
+destination asks for a confirmation, since the old alert would go there. Without one
+nobody else is told (`tests/notifications/test_fallback.py`,
+`tests/notifications/test_open_incidents.py`). Somebody's own destination, its name and
+its failures never appear in the message. The message names the destination that failed (name and code, never its URL or
+address), so that name reaches another receiver. Only the organization's own routes can
+be fallbacks (`ck_route_filters`), and nobody can make one yet.
+
 **Sending a delivery again by hand** ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
 is the owner's and admins' too (`MANAGE_DESTINATIONS`, behind their second factor;
 never an API key). It sends nothing in the request: the row goes back to `pending`

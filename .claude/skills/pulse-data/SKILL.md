@@ -52,10 +52,11 @@ applied migration, and never add to that list to make a new migration pass.
    to change or delete it; ADR 0063), then the alert routes to it by id (`FOR NO KEY UPDATE`, `monitors/routes.py`; an
    opening reads routes without a lock; making or changing a route takes the organization row, then the monitor
    `FOR KEY SHARE` and the destination `FOR SHARE` it names, then the route; ADR 0070), then delivery rows (a manual retry: every row of its order, in id order), then
-   attempt rows.
+   attempt rows. Deciding a fallback (`notifications/fallback.py`, ADR 0070) takes the open incident
+   (`SKIP LOCKED`), its notification, then inserts deliveries, and reads the routes without a lock: never from inside `record`, which holds a delivery.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live
    monitors in id order (`FOR NO KEY UPDATE`), their open interval periods (ADR 0065: a period is locked only after its
-   monitor), then the waiting delivery rows in id order, with neither the claim lock nor a destination row
+   monitor), then the undecided opening notifications (ADR 0070), then the waiting delivery rows in id order, with neither the claim lock nor a destination row
    (ADR 0061). Purging one takes its row
    `FOR UPDATE SKIP LOCKED`, then tries `pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)` (left to the next run if
    `migrate_all` holds it), then `DROP SCHEMA` waits for every lock on its tables; then invites, memberships, the row

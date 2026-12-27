@@ -3,10 +3,12 @@
 - Status: accepted. Built 2026-12-26: the tables, who an opening goes to, an incident's
   severity, what a purge does to a route; then the organization's routes and a monitor's
   severity through the API, the default route and its warning; then the
-  preview of who would be told. Not built: tags, teams, personal and monitors' own
-  routes, fallback, `alert_mode`.
+  preview of who would be told; then the fallback. Not built: tags, teams, personal and
+  monitors' own routes, and making a fallback route or setting `alert_mode` through the
+  API: until then nobody can have a fallback.
   Changed 2026-12-27, before the merge: filters are judged before a destination's state,
-  and a destination's purge leaves the routes to it enabled.
+  and a destination's purge leaves the routes to it enabled; a fallback tells only the
+  backups chosen when the incident opened.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database holds),
   [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then contract),
   [ADR 0044](0044-audit-log.md) (audit), [ADR 0046](0046-destinations.md)
@@ -58,8 +60,8 @@ route sends to. In this order:
 - **The contact's own destination is told besides, and decides nothing**: it is no
   primary, stops no backup and changes no reason. An alert only it receives counts as
   not covered.
-- The backups that stand by are those a later failure of the primaries may tell. Nothing
-  keeps them or tells them yet: that comes with the fallback.
+- The backups that stand by are those a later failure of the primaries may tell. They are
+  kept with the alert ("The fallback", below).
 
 - A monitor has a severity, `info`, `warning` or `critical` (the default). **An incident
   keeps the one its monitor had when it opened**, and the webhook body says it
@@ -127,7 +129,7 @@ another organization's.
 An enabled route that names a destination says that somebody counts on it. Its deletion
 answers `409` `destination_in_use` unless the request has `?confirm=true`; while an
 incident is open, `open_incidents` comes first, as before. Both carry `count` (open
-incidents), `routes` (enabled ones), `fallback_routes` (of those) and
+incidents it was told of or may still be, "The fallback"), `routes` (enabled ones), `fallback_routes` (of those) and
 `uncovered_monitors`: how many are `routed` now and would not be after the change, a
 backup that takes over counted. A new address alone leaves it at 0.
 
@@ -266,6 +268,165 @@ The warning `no_default_destination` does not say how many monitors are not `rou
 
 `GET /t/<slug>/monitors/?routed=false&limit=1` has it, as `count`, for whoever asks.
 
+### The fallback
+
+An organization's route marked `is_fallback` tells its destination, a backup, only when
+the primaries do not hear: at the opening when all are off, or when they are tried and
+the opening **reaches none of them**. One broken receiver then does not leave an outage
+unheard.
+
+**The opening chooses, a failure only uses the choice.** With its notification, in one
+statement and only once, the alert keeps:
+
+| Column | Holds |
+| --- | --- |
+| `alerts.routing_reason` | why no primary was told, as above; null when one was |
+| `alerts.backups` | the backups that stand by, by route: `[{"route": 4, "destination": 9}]`; at most 200, the limit of routes |
+
+At a failure, one of them is told if its route still exists, is enabled, is a fallback
+and sends to that same destination, and the destination is usable. Filters are not
+matched again.
+
+| While the incident is open | Its backups |
+| --- | --- |
+| A fallback route is made, widened, or sent to another destination | nobody new is told |
+| A filter of a fallback route changes; the monitor changes team, contact, tags, severity or mode | those chosen at the opening still are: an ordinary change is for the next incident |
+| The route is disabled or deleted, or its destination switched off or deleted | not told: taking back always wins |
+| A backup that was off is switched on before the failure | told: it was chosen at the opening |
+
+An opening made by an earlier release, or during a rollback, chose nothing: its failure
+tells nobody. Nothing is guessed.
+
+| Who a failure tells | Gives | Costs |
+| --- | --- | --- |
+| **The list on the alert** (chosen) | written in the opening's own transaction, by the app that owns the routes; ids only | no foreign key: an id that is gone is not used |
+| The routes, matched again at the failure | nothing to store | an ordinary change during an outage sends an earlier incident to people who were never meant to hear it, such as the monitor's new team |
+| A table with foreign keys | the database holds the ids | up to 200 rows an opening, and a purge rule and locks for each |
+| Deliveries in a state "standby" | visible in the log | a state every query of the delivery machine must leave out |
+
+**What counts as reaching nobody**, all of these:
+
+- the incident is still open, and this was its opening (an ending never falls back: it
+  goes to whoever was told);
+- the opening had deliveries. One that no route matched did not fail
+  (`alert_not_routed`);
+- none is `sent`;
+- and either none is still tried, or the first attempt at any of them is 5 minutes old
+  (`FALLBACK_AFTER`).
+
+**Only the organization's and the monitor's destinations count here.** The contact's own
+copy, sent, waiting or failed, neither stops the backup nor starts the 5 minutes, and a
+message never names or counts it. It is one person's, who may be asleep.
+
+`expired` and `skipped` count as `failed` does: the alert reached nobody either way.
+
+**An organization's restore ends the question for every opening before it**: nothing made
+before a deletion is current after it (ADR 0061). It sets `fallback_at` on the openings
+under way that have none, without a reason, so the alert's `fallback` stays null. The
+deliveries it skips (`organization_was_deleted`, whoever they were for) say it too, but
+an opening whose deliveries had all ended, or whose last is still being sent, has none.
+They are read as well, for a restore done by the previous release, which sets no
+`fallback_at`.
+
+**Too old.** An opening past the age limit of any delivery (`PULSE_DELIVERY_MAX_AGE_HOURS`
+from the event, ADR 0054) is decided and goes to nobody: its fallback would expire
+untried like the others.
+
+| When | Gives | Costs |
+| --- | --- | --- |
+| Only once every delivery has ended | never both told | a receiver that answers 503 is retried for 30 minutes: the fallback hears then |
+| **At once when all have ended, else after 5 minutes; the retries go on** (chosen) | a refusal costs no wait; a receiver's short restart brings no second message | both are told when the first recovers later; the second's message says it is a fallback |
+| At the first failure | the fastest | one 503 during a deploy tells the backup |
+
+Five minutes: with the delays of ADR 0054, a receiver that answers at once has then
+failed 5 times (200,000 simulated deliveries: mean 5.1, never fewer than 5). Counted
+from the first attempt, not from the incident: while the queue is late no destination has
+failed. A receiver that hangs does not hold the backup up: each destination has one
+attempt at a time, and the backup's is its own. That five failures tell an outage from a
+restart is an assumption: check it by counting the fallbacks whose first destination was
+`sent` later.
+
+**Decided once.** In one transaction: the incident is locked, one conditional `UPDATE`
+sets `notifications.fallback_at` if all of the above still holds, and the deliveries are
+inserted with `fallback` true. It is set too when there is nobody to tell, with
+`fallback_reason`: `no_matching_route` (no fallback route matched, or none that did still
+stands), `destination_not_usable` or `too_old`. An opening whose primaries were all off,
+or an `override` without a route of its own, is decided at the opening in the same way,
+with somebody to tell or not: there is no second round.
+
+- The incident's lock makes its end wait. The ending then sees the new deliveries and
+  goes to them too. Without it, the fallback was told "opened" and never "resolved"
+  (reproduced on two connections). A recovery reads its clock once it has the lock, so
+  it is never dated before a decision it waited for.
+- Nothing in it waits for a lock: an incident another transaction holds is skipped
+  (`SKIP LOCKED`) and left to the next sweep. A held row in one organization cannot hold
+  the sweep of the others.
+- The routes are read without a lock. One disabled while the decision runs may still be
+  used; a destination switched off or deleted stops the message until its claim.
+  Switching the destination off is therefore what to do in an emergency.
+- A worker killed before the commit leaves nothing, and the sweep decides; killed after
+  it, the deliveries are rows as any other and the sweep queues them (tried at every
+  statement).
+- A manual retry, a late success or a later failure changes nothing once decided.
+
+**A backup's address.** A new address, or a deletion, asks for a confirmation
+(`409` `open_incidents`) while an open incident was told to the destination or may still
+fall back to it: the old alert would go to the new address.
+
+**Who asks.** A worker, after each claim or attempt that ended without sending, unless
+its message comes again in 2 seconds, in a transaction of its own; and the sweep
+(ADR 0062), for what no worker decided: a worker killed, a destination switched off, five
+minutes that pass between two attempts.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Inside `record` | one transaction less | it holds a delivery and would take the incident, while deleting a monitor holds the incident and takes deliveries: a deadlock |
+| A message queued for minute 5 | exact timing | it can be lost, so the sweep is needed anyway |
+| **After the attempt, and the sweep** (chosen) | no state but the row; at once after a refusal | at 5 minutes, up to a minute late, or more while the `deliveries` queue is over a minute deep and no sweep runs |
+
+The sweep queues every organization's lost messages before it decides any fallback, so
+no organization's alerts wait for another's fallbacks.
+
+**No organization always waits for another.** When many organizations' receivers fail
+together (a chat provider is down), there can be more to decide than one sweep has time
+for. An organization has a turn of at most 20 decisions. No turn begins once the sweep is
+30 seconds old, except the first, so queueing that took all the time does not stop the
+fallbacks altogether. The next sweep starts with the organization after the last that
+began a turn, and goes round: each has its second turn only after all the others had one.
+The place is kept before each turn, so an organization whose turn hangs until the sweep is
+killed does not stop those after it.
+
+| Where the next sweep starts | Gives | Costs |
+| --- | --- | --- |
+| Always with the oldest organization | nothing to keep | the newest wait until the older ones have nothing left |
+| By the minute, or at random | nothing to keep | no bound on the wait: a sweep that is skipped can repeat the order, and chance can too |
+| **After the last that began a turn, kept in Redis** (chosen) | the wait is bounded by the number of organizations, also when a sweep is killed | one key, written once for each turn; lost with Redis, or when that organization is deleted, one sweep starts with the oldest again |
+| The same, written at the end of a sweep | one write a sweep | a sweep killed in a turn starts there again, for ever if that turn always hangs |
+| The same, in a table of `public` | survives Redis | a migration and a write, for a value whose loss costs one sweep's order |
+
+`fallbacks_swept` logs each pass that decided or left something: how many were decided,
+how many organizations were left, and `duration_ms`.
+
+**What is said.** A webhook's body has `fallback`, true or false. The words of a fallback
+opening name the first shared destination that failed, a code and how many more:
+"Fallback: general failed (503), and 2 more." Never where it points. The ending keeps the
+mark. The delivery log shows `fallback`; an alert shows:
+
+| Field | Values |
+| --- | --- |
+| `routed` | whether a destination of the organization or of the monitor was told |
+| `routing_reason` | as stored; null when a primary was told, for an ending, and for an older alert |
+| `fallback` | read from the fallback deliveries as they are now: `pending`, `sent` (one accepted it), `not_sent` (all ended without). With none: `fallback_reason`. null: not decided |
+| `fallback_used` | true for `pending`, `sent` and `not_sent` |
+
+`sent` means what it means on a delivery. A backup that waits for a slot of the hour reads
+`pending`; one that expired untried, `not_sent`. No setting changed later changes an
+answer.
+
+`monitors` 0050 adds the two columns of `alerts`; `notifications` 0011 those of
+`notifications` and 0012 `deliveries.fallback`: one served table each, as below. The
+previous release leaves them at their defaults and decides nothing.
+
 ## Options
 
 ### What a filter and a destination's state decide
@@ -391,6 +552,8 @@ the deleted one's had gone, with its audit entry.
 
 What a rollback still changes:
 
+- **No fallback.** An incident opened meanwhile chose no backup, so it falls back to
+  nobody after the next upgrade either.
 - **Every alert goes to every usable organization destination again**, whatever the
   routes say. Personal and monitors' own destinations get nothing.
 - Deleting a team that a route names answers 500 instead of a 409. Nothing is deleted,
@@ -410,7 +573,8 @@ Postgres then ends one of the two ("deadlock detected"), the migration or a requ
 | **Four migrations, each its own transaction, each locking one of those tables** (chosen) | whatever order a transaction takes, the migration never holds what it waits for | four files; the foreign keys are added after the tables |
 
 - `monitors` 0046: the new tables, `incidents`. 0047: `teams`. 0048: `monitors`. 0049:
-  `destinations`, with the backfill. `notifications` 0010 locks `destinations` alone too.
+  `destinations`, with the backfill. `notifications` 0010 locks `destinations` alone too;
+  `monitors` 0050 `alerts`, `notifications` 0011 `notifications` and 0012 `deliveries`.
 - 0049 locks `destinations` before the new tables, as the trigger of 0048 does.
 - Stopped between two, the previous release goes on, and the next run does the rest.
 - `tests/monitors/test_route_migration_locks.py` holds the rule: it reads what each step
@@ -440,6 +604,17 @@ last. Both orders in turn on one busy machine, 200,000 incidents, 8 runs each: 3
 the median with 27 statements after the first lock, 37 ms (at most 54) with 8. Reading the
 rows for the check constraint grows with them: 57 ms for 1,000,000.
 
+The three steps of the fallback, measured in the test database on a shared machine (load
+15), one schema, 8 runs each, median / max:
+
+| Step | Table | Empty | 200,000 rows |
+| --- | --- | --- | --- |
+| `monitors` 0050 | `alerts` | 14 / 14 ms | 37 / 39 ms |
+| `notifications` 0011 | `notifications` | 10 / 17 ms | 56 / 61 ms |
+| `notifications` 0012 | `deliveries` | 2.8 / 4.4 ms | 2.8 / 4.3 ms |
+
+The first two read every row once, for their check constraint.
+
 Not measured: many monitors or destinations in one organization, and waits under live
 traffic. The checks of an organization wait while `monitors` or `incidents` is locked. A
 step waits at most 5 s for its lock, then `migrate_all` stops and can be run again.
@@ -468,14 +643,38 @@ time, without bound.
 | Routes per person, and per monitor | 10, 10 | Assumed: two per destination. An event reads at most 200 + 10 + 10 |
 | Tags | 100 | Measured above with every route carrying 100 |
 | Tags per monitor | 20 | A page of 100 monitors then carries 2,000, about 70 KB. Check on real tags |
+| Fallback decisions per opening | 1 | `fallback_at`, set by one conditional `UPDATE` |
+| Fallback decisions per organization and sweep (`BATCH`) | 20 | A turn is then under a second, below. An organization with more openings unheard at once waits for its next turn, a sweep or more later, for each 20, unless a worker's next attempt decides first. Check with `fallbacks_swept` |
+| Age of the sweep at which no further turn begins (`DECIDE_FOR_S`) | 30 s | Half its hard limit of 60 s. The longest turn computed is 0.8 s, so the other half is for turns many times slower and for a slow queueing before them |
 
 A limit per layer, not one for all: any member could otherwise fill it with personal
 destinations, and an admin could not add the on-call channel.
+
+What a sweep decides. One decision was measured with 200 routes, the publishing of its
+messages to a local Redis included (median of 20, on a shared machine at load 8); the
+rest is multiplied, not run:
+
+| Fallback destinations | One decision, measured | One turn of 20 | 100 organizations with 20 each | Turns begun in 30 s |
+| --- | --- | --- | --- | --- |
+| 1 | 12 ms | 0.24 s | 24 s, one sweep | about 120 |
+| 5 | 15 ms | 0.3 s | 30 s, one or two sweeps | about 100 |
+| 39, all but one of the 40 | 39 ms | 0.8 s | 78 s, three sweeps | about 38 |
+
+Measured while a decision still matched the 200 routes. One that reads the alert's list
+instead, with 199 routes in it, took 20, 23 and 26 ms (median of 20, publishing left out,
+load 20): the same order, so the table stands.
+
+So with 100 organizations at the largest fan-out, all failing in the same minute, the
+last one's turn comes two sweeps later than the first's: about two minutes. Meanwhile one
+of the four `deliveries` processes is busy with it for half of each minute.
 
 What they add up to:
 
 - One event reaches at most 50 destinations, one delivery each; one incident, with its
   one ending, makes at most 100 deliveries.
+- Fallback destinations are among the 40, so among the 50, and their attempts count in the
+  same hourly 600: an organization that has used it up hears its fallback when a slot is
+  free.
 - If all 50 receivers fail, one event needs about 650 attempts (13 each, simulated),
   more than the organization's hourly 600 (`deliveries_per_hour`): its other alerts
   wait. Other organizations' do not.
@@ -499,9 +698,43 @@ What they add up to:
   hears its ending, even with the route deleted.
 - An `incidents` row from before this release, or written by the previous one, is
   `critical`.
+- A fallback destination can fail too. There is no next level, and no escalation when
+  nobody reacts to an alert that arrived.
+- The name of a destination that failed is shown to the fallback one. A name can say more
+  than it should.
+- An opening that no route to a primary matches has no fallback: a filter left it out.
+- Which of the others failed is read at each attempt: once the first was told late, a
+  fallback still being tried only says that it is one.
+- An opening decided just before the age limit can still expire before its fallback is
+  tried; it then reads `not_sent`.
+- **The 5 minutes hold only while the organization has attempts left in its hour** (600,
+  `deliveries_per_hour`, ADR 0054). Each failed attempt at the first destination uses one,
+  and a backup is not exempt. SIMULATED, one shared destination and one healthy backup, 20
+  runs per row, minutes from the outage until the backup is sent, endings and other
+  organizations left out:
+
+  | Monitors down together | 503 at once: median / last | without the limit | hangs 5 s: median / last | without the limit |
+  | --- | --- | --- | --- | --- |
+  | 50 | 6.4 / 7.3 | the same | 11 / 28 | the same |
+  | 85 | 6.9 / 8.4 | the same | 17 / 61 | 17 / 51 |
+  | 90 | 7.0 / 60 | 7.0 / 9.0 | 17 / 67 | 17 / 51 |
+  | 100 | 7.1 / 61 | 7.1 / 9.1 | 20 / 68 | 20 / 57 |
+  | 150 | 61 / 66 | 7.6 / 11 | 25 / 79 | 25 / 72 |
+  | 300 | 62 / 121 | 8.1 / 14 | 27 / 126 | 27 / 100 |
+
+  The cause is in the retries, not here: retrying a destination that is down one delivery
+  at a time is a change of its own, and comes before anybody can make a fallback route.
 
 ## When to revisit
 
+- Fallbacks often followed by a late success of the first destination: wait longer than 5
+  minutes. Fallbacks for one type of destination again and again: look at that type first.
+- `fallbacks_swept` lines with organizations left in several sweeps in a row, or a
+  `duration_ms` near 30,000: a job of its own, or organizations decided in parallel.
+- A team takes over a monitor during an outage and asks why it hears nothing: an
+  explicit handoff of an open incident, a named and audited act that adds to `backups`.
+- An organization asks for several levels, or for somebody to be told when nobody
+  reacts: that is escalation, a design of its own.
 - One release after this one: drop the triggers, their functions and
   `destinations.needs_route`, marked `# contract:`.
 - `alert_not_routed` lines in an organization that has destinations: somebody expects an

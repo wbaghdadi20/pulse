@@ -85,7 +85,7 @@ def test_a_kind_nothing_renders_is_sent_with_its_payload(
 
     (request,) = receiver.to(GENERAL)
     assert request.method == "POST"
-    assert request.content == b'{"report":7}'
+    assert request.content == b'{"fallback":false,"report":7}'
     assert request.headers["content-type"] == "application/json"
     assert request.headers["webhook-id"] == str(delivery.public_id)
     assert (

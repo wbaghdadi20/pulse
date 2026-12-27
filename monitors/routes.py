@@ -27,8 +27,8 @@ from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Acting, Target
 from core.db import delete_at_once
-from notifications.models import Destination, DestinationStatus, Scope
-from notifications.router import RouteCounts
+from notifications.models import Destination, DestinationStatus, NoFallback, Scope
+from notifications.router import Backups, RouteCounts
 from orgs import members, policy
 from orgs.limits import require_below
 from orgs.models import Organization
@@ -43,7 +43,9 @@ from .errors import (
     UnknownMonitor,
 )
 from .models import (
+    Alert,
     AlertRoute,
+    Incident,
     Monitor,
     MonitorTag,
     RouteDisabled,
@@ -289,6 +291,53 @@ def uncovered_without(destination_id: int) -> int:
     if not destinations_routed().filter(destination_id=destination_id).exists():
         return 0
     return preview.covered_only_by(destination_id)
+
+
+def openings_under_way() -> QuerySet[Any]:
+    """The ids of the opening notifications of the open incidents."""
+    return Alert.objects.filter(
+        kind=Alert.Kind.OPENED, incident__resolved_at__isnull=True
+    ).values("notification_id")
+
+
+def fallback_for(notification_id: int) -> Backups | None:
+    """Holds the open incident, so its recovery waits and then tells whoever this
+    adds."""
+    incident = (
+        Incident.objects.select_for_update(no_key=True, skip_locked=True, of=("self",))
+        .filter(
+            alerts__notification=notification_id,
+            alerts__kind=Alert.Kind.OPENED,
+            resolved_at__isnull=True,
+        )
+        .first()
+    )
+    if incident is None:
+        return None
+    chosen = incident.alerts.values_list("backups", flat=True).get(
+        kind=Alert.Kind.OPENED
+    )
+    return _still_standing(chosen or [])
+
+
+def _still_standing(chosen: list[dict[str, int]]) -> Backups:
+    """Of the backups chosen at an opening, those a route still names that is enabled,
+    still a fallback and still sends there. Filters are not matched again: an ordinary
+    change is for the next incident."""
+    pairs = {(each["route"], each["destination"]) for each in chosen}
+    routes = AlertRoute.objects.filter(
+        pk__in=[route for route, _ in pairs], enabled=True, is_fallback=True
+    )
+    named = {
+        destination
+        for route, destination in routes.values_list("pk", "destination_id")
+        if (route, destination) in pairs
+    }
+    if not named:
+        return Backups([], NoFallback.NO_MATCHING_ROUTE)
+    usable = Destination.objects.usable().filter(pk__in=named).order_by("pk")
+    ids = list(usable.values_list("pk", flat=True))
+    return Backups(ids, None if ids else NoFallback.DESTINATION_NOT_USABLE)
 
 
 def lock_routes_to(destination: Destination) -> None:

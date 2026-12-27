@@ -1293,10 +1293,10 @@ not alerted. At most 40 live ones (`max_organization_destinations` in
   `status` (`active` or `inactive`) and the type's `url` or `to`. A new `url` or
   `to` needs a recent password; a webhook keeps its secret. `type` never
   changes: delete it and make another. While the destination has open incidents
-  (it was told one opened and not yet that it ended), a new `url` or `to` also
-  needs `?confirm=true`: without it the answer is `409`
+  (it was told one opened and not yet that it ended, or may still be told as its
+  fallback), a new `url` or `to` also needs `?confirm=true`: without it the answer is `409`
   `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2, "routes": 1, "fallback_routes": 0, "uncovered_monitors": 0}`,
-  since their endings would go to the new address. Setting `status` to
+  since what they still send would go to the new address. Setting `status` to
   `inactive` skips what it was still to be sent; `active` again sends none of it.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
   `?confirm=true` while it has open incidents (the same `409`) or an enabled route
@@ -1475,8 +1475,8 @@ The owner and admins read it; a member gets `403`, and so does every API key
   not seen); while waiting, `next_attempt_at` (the next try), `retry_until` (the
   end of the retry window, once tried) and `expires_at` (when it is given up if
   never claimed). `next_attempt_at` can be after `retry_until`: a receiver's
-  `Retry-After` past the window is waited for once. `fallback` is always `false`
-  until fallback routes exist. `monitor_id` names the monitor it is about, still
+  `Retry-After` past the window is waited for once. `fallback` says whether its
+  destination was told as a fallback (_Alerts_, "When it reaches nobody"). `monitor_id` names the monitor it is about, still
   once a purge removed the monitor; `content_purged_at` says when that purge
   removed what it said.
 - **Sending one again.** `POST /t/<slug>/deliveries/<id>/retry/` sends a `failed` or
@@ -1509,9 +1509,16 @@ The owner and admins read it; a member gets `403`, and so does every API key
   each destination told, the delivery's status, reason, attempts, last status and
   error, `sent_at`, `confirmed_by` and `next_attempt_at`. It names destinations
   (`name`, `layer`) and never their URL or address; a mail the relay refused for
-  good shows its reply code only. `routed` is `false` when no
-  destination was told (not a failure), and `null` for an alert from before
-  destinations. A deleted monitor's alerts are listed again once it is restored.
+  good shows its reply code only. `routed` is `false` when no destination of the
+  organization or of the monitor was told (not a failure), and `null` for an alert from
+  before destinations. `routing_reason` says why an opening went to no destination but
+  fallback ones, or to none, with the preview's codes (_Who would be told_).
+  `fallback` says what became of its fallback: `pending` (a delivery to a fallback
+  destination waits or is being sent), `sent` (one accepted it), `not_sent` (all ended
+  without: their deliveries say why); or why nobody was told: `no_matching_route`,
+  `destination_not_usable`, `too_old` (past `PULSE_DELIVERY_MAX_AGE_HOURS`); or `null`,
+  when nothing was decided. `fallback_used` is `true` for the first three. A deleted
+  monitor's alerts are listed again once it is restored.
 - **Never shown:** a sealed URL, a secret, a receiver's answer, a header. Reasons
   and errors are codes or status codes; a relay's refusal of an email keeps its
   words with every address removed.
@@ -2603,6 +2610,27 @@ anything breaks, for each kind of incident. It is decided as a real opening is.
   both in the last five, it needs Pulse free of other long requests, else `429` with
   `Retry-After: 5` and `"limit": "long_reports_at_once"`; past 20 s, `503`.
 
+**When it reaches nobody.** An `opened` that none of its destinations received goes to
+the fallback destinations whose routes matched when the incident opened, once: as soon as
+every delivery has ended unsent, else 5 minutes after the first attempt, while the
+retries go on. If the first destination answers later, both are told. A fallback
+destination gets the ending too. Somebody's own destination does not count: whether it
+got the alert or not, the team's fallback goes on as without it.
+
+- **The incident keeps the fallback destinations it opened with.** A route made or
+  changed since, and a monitor moved to another team, are for the next incident. Disabling
+  or deleting the route takes it back. In an emergency switch the destination off
+  instead (`status` `inactive`): that also stops what already waits for it.
+- It is one more chance to tell somebody, not a guarantee: it can fail as any
+  destination, there is no next level, and nobody is told because an alert that arrived
+  had no reaction. Without such a route nothing more is sent, nor once the opening is
+  older than `PULSE_DELIVERY_MAX_AGE_HOURS`.
+- The 5 minutes hold while the organization has deliveries left in its hour (600). Failed
+  attempts use them up: when about 90 monitors or more go down together and their first
+  destination keeps failing, the last fallbacks come about an hour late (simulated).
+- The message names the destination that failed, so give destinations names that others
+  may read. No route can be made a fallback through the API yet.
+
 **Retries** are per delivery: _Sending to a destination_ says which answers stop
 them and how long they last. A *monitored target* being down is never a task
 failure: `run_check` records the result and finishes normally, so it is never
@@ -2614,7 +2642,8 @@ destination's secret (_Sending to a destination_). Slack, one line:
 A mailbox, a mail with the subject `[Pulse] acme: flaky is down`, that line and
 the incident's facts; the ending answers the opening, so mail clients thread
 them. Each attempt words them from the incident as it is
-then: an opening retried after the incident ended says how it ended.
+then: an opening retried after the incident ended says how it ended. One sent to a
+fallback destination says so: `Fallback: general failed (receiver_refused).`
 
 Webhook body, for example:
 
@@ -2624,7 +2653,7 @@ Webhook body, for example:
  "monitor_id": 15, "incident_id": 37, "incident_kind": "availability",
  "severity": "critical", "cause": "3 failed checks in a row", "opened_at": "2026-11-10T03:18:42Z",
  "resolved_at": "2026-11-10T03:19:22Z", "downtime_seconds": 39,
- "closed_reason": "recovered", "incident_state": "resolved"}
+ "closed_reason": "recovered", "incident_state": "resolved", "fallback": false}
 ```
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
@@ -2636,7 +2665,8 @@ long until it was steady again, not how long it was down. Its name stays until t
 payload gets a version. `closed_reason` says how the incident ended: `null` while it was
 open when the alert was made, `recovered` once it recovered. `incident_state` is
 the incident as it is at this attempt (`open`, `resolved` or `closed`). Values may
-be added: a receiver treats one it does not know as an ending.
+be added: a receiver treats one it does not know as an ending. `fallback` is `true` for
+a destination told because the others were not.
 
 **When a monitor is deleted.** Its open incidents close (_Deleting a monitor_).
 An `opened` delivery with no attempt yet is `skipped` (`monitor_deleted`) and is
@@ -3977,6 +4007,12 @@ the audit log. A
 destination made there gets a route that takes everything. Deleting a team that a route
 names answers 500 there and deletes nothing. Unapplying these migrations is not part of
 a rollback: their way back drops every route, tag and severity.
+
+Rolling back the release that brought the fallback (`monitors` 0050, `notifications` 0011
+and 0012, the same ADR): the previous version decides none, sends the fallback deliveries
+already made as any other, and its webhook body has no `fallback`. After the next upgrade
+the sweep decides the openings of the incidents still open: those opened before the
+rollback go to the fallback destinations they opened with, those opened since to nobody.
 
 One case fails under v0.2.0: `GET .../uptime` answers 500 for a monitor of any interval
 whose last check is as old as the window asked for. The hourly row after that check

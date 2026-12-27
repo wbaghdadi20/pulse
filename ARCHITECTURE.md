@@ -508,6 +508,7 @@ flowchart TB
         delivering["<b>notifications/deliveries.py</b><br/>claim under the organization's lock, the<br/>destination FOR SHARE, the delivery FOR NO KEY<br/>UPDATE; attempt outside any transaction;<br/>record while the lease is this attempt's, the<br/>destination FOR NO KEY UPDATE, its health;<br/>the retry policy, order and pacing"]
         resending["<b>notifications/resend.py</b><br/>a failed or expired delivery sent again:<br/>checked, counted per organization, checked<br/>again under the destination FOR SHARE and<br/>its order's deliveries FOR NO KEY UPDATE;<br/>a new cycle, its ending brought after it,<br/>delivery.retried entries, queued after commit"]
         pinging["<b>notifications/ping.py</b><br/>a destination's test: counted per destination,<br/>queued after commit, sent by the worker<br/>through the type's strategy; its result<br/>and the health written on the destination"]
+        fallingback["<b>notifications/fallback.py</b><br/>an opening that reached nobody: decided once,<br/>its incident held through notifications/router.py;<br/>its fallback deliveries in the same transaction"]
         messages["<b>notifications/messages.py</b><br/>[Registry]<br/>a renderer per kind, registered by the<br/>app that produces it; the payload's own<br/>wording otherwise"]
         orgtemplate["<b>orgs/template.py</b><br/>The template schema: migrate_template,<br/>check_template; lock_for_clone (its lock<br/>shared, then the clone lock), clone_into<br/>(the schema, the template's<br/>migration records, constraint names restored)"]
         tokens["<b>accounts/tokens.py</b><br/>[PyJWT]<br/>issue and verify a signed access token;<br/>refresh tokens and their sha256"]
@@ -656,6 +657,9 @@ flowchart TB
     resending -- "delivery.retried" --> audit
     deliverylog -- "cycles: delivery.retried entries" --> audit
     pinging -- "opened_credentials, send_with, observed" --> delivering
+    tasks -- "nothing sent; the sweep" --> fallingback
+    fallingback -- "deliver, fallback" --> destservices
+    fallingback --> destmodels
     delivering --> destmodels
     delivering --> messages
     delivering -- "send(destination, credentials, message)" --> strategies
@@ -1063,6 +1067,8 @@ erDiagram
         timestamptz occurred_at
         timestamptz created_at
         timestamptz content_purged_at "nullable: stripped by its monitor's purge, never sent again"
+        timestamptz fallback_at "nullable: when its fallback was decided, once (ADR 0070)"
+        varchar fallback_reason "why it told nobody: a code, else blank"
     }
     DELIVERY {
         bigint id PK
@@ -1083,6 +1089,7 @@ erDiagram
         smallint last_status_code "nullable"
         varchar last_error "a code, never a URL"
         timestamptz sent_at "set with sent"
+        boolean fallback "told because the others were not (ADR 0070)"
         timestamptz created_at
     }
     DELIVERY_ATTEMPT {
@@ -1259,6 +1266,8 @@ erDiagram
         bigint incident_id FK
         varchar kind "opened, resolved or closed"
         bigint notification_id FK "protect; null for an earlier release's alert"
+        varchar routing_reason "nullable: why an opening was told to no primary destination (ADR 0070)"
+        jsonb backups "nullable: the fallback routes and destinations an opening chose"
         timestamptz created_at
     }
 ```
@@ -1316,8 +1325,10 @@ erDiagram
 | `destinations`, `monitors` | triggers `destination_without_route`, `destination_leaves_routes`, `destination_emptied`, `monitor_leaves_routes` | the previous release, which knows no route: its new destinations get one, its purge is not refused by one; dropped one release later (ADR 0070) |
 | `monitors`, `incidents` | `ck_monitor_severity`, `ck_incident_severity`, `ck_monitor_alert_mode` | only severities and modes the routes know |
 | `alerts`    | `uq_alert_incident_kind` unique `(incident_id, kind)`                        | one alert per incident event, however often it is queued |
+| `alerts`    | `ck_alert_routing_reason` check null or a code | why an opening was told to no primary destination is a reason the API documents (ADR 0070) |
 | `notifications` | `uq_notification_dedup_key` unique `(dedup_key)`; `uq_notification_public_id` | a producer's repeat creates no second notification; the event id is never shared |
 | `notifications` | `ck_notification_content_purged` check `content_purged_at` null or `payload` `{}` | a stripped notification holds no content (ADR 0059) |
+| `notifications` | `ck_notification_fallback_reason` check blank, or a code once `fallback_at` is set | only a decided fallback says why it told nobody (ADR 0070) |
 | `deliveries` | `uq_delivery_notification_destination` unique `(notification_id, destination_id)`; `ck_delivery_status`; `ck_delivery_lease` (`sending` has a token and an expiry, other statuses none); `ck_delivery_sent` (`sent` with `sent_at`); `ck_delivery_reason` (`failed`, `expired`, `skipped` with a reason); `ck_delivery_reason_code` (`reason` empty or a `Reason` code) | one delivery per destination and event; no lease without its expiry; an ended delivery says why, as a code, never a receiver's words (ADRs 0054, 0059) |
 | `deliveries` | `ix_delivery_destination_order` on `(destination_id, ordering_key, sequence)`; `ix_delivery_sending` on `(destination_id)` where `sending`; `ix_delivery_due` and `ix_delivery_age` on the waiting ones; `ix_delivery_destination_recent` | the order and pacing reads at each claim; the sweep's reads (ADR 0062) |
 | `delivery_attempts` | `uq_attempt_delivery_number` unique `(delivery_id, number)`; `ck_attempt_finished` (`outcome` with `finished_at`); `ix_attempt_started_at` | one row per attempt; the hourly count reads the last hour |
@@ -1907,10 +1918,39 @@ sequenceDiagram
     R->>D: send_delivery(delivery_id): the claim sends, takes over, skips or expires it
 ```
 
-The sweep takes no lock and writes no row. A message for a delivery that was only
-slow finds it in flight, ended or not due, and does nothing. A claim refused for
+This part of the task takes no lock and writes no row; deciding fallbacks, below, comes
+after it, for its first 30 seconds, and the next sweep goes on after the last organization
+that began a turn. A message for a delivery that was only slow finds it in flight, ended or not due, and does nothing. A claim refused for
 pacing or a busy lock sets the delivery's `next_attempt_at` to its own time, its
 message coming again in 2 s, so the sweep never queues a second one beside it.
+
+An opening that reached none of its destinations goes to its fallback ones, once
+(ADR 0070):
+
+```mermaid
+sequenceDiagram
+    participant D as deliveries running send_delivery, or the sweep
+    participant F as notifications.fallback
+    participant M as monitors.routes, through notifications.router
+    participant DB as Postgres
+    participant R as Redis
+
+    D->>F: after an attempt or a claim that sent nothing (committed), or every minute
+    F->>DB: SELECT: none sent, and none still tried or the first try 5 minutes old?
+    F->>DB: BEGIN
+    F->>M: fallback_for(notification)
+    M->>DB: SELECT the open incident FOR NO KEY UPDATE SKIP LOCKED
+    Note over M,DB: ended, or held: nothing now
+    M->>DB: SELECT the backups kept with its alert
+    M->>DB: SELECT which of their routes still stand, which destinations are usable
+    F->>DB: UPDATE notification SET fallback_at, fallback_reason, if all of it still holds
+    Note over F,DB: no row: decided by another
+    F->>DB: INSERT a delivery, fallback true, per destination
+    F->>DB: COMMIT
+    F->>R: after commit: send_delivery(delivery_id) for each
+```
+
+The incident's lock makes a recovery wait, and then tell the fallback destinations too.
 
 A failed or expired delivery sent again by hand (ADR 0063):
 
@@ -2244,6 +2284,7 @@ sequenceDiagram
     S->>DB: SELECT Alice's active membership there
     Note over S: no such row, or a role DELETE_ORGANIZATION refuses: 404, as an unknown slug; then the factor's 403, then reauth_required
     S->>DB: UPDATE organizations SET the four columns to null
+    S->>DB: UPDATE notifications SET fallback_at: the undecided openings of open incidents (ADR 0070)
     S->>DB: UPDATE deliveries pending, or sending past their lease: skipped, organization_was_deleted (in org_<id>, by id)
     S->>DB: INSERT audit_events, INSERT operator_events
     S-->>R: after commit: both status page keys dropped
@@ -2912,11 +2953,11 @@ table after them lists every record.
 | [0059](docs/adr/0059-purge.md) | Accepted, built in four parts: a daily job (`orgs.tasks.purge_deleted`, 03:30 UTC, `PULSE_PURGE_ENABLED`, `make purge`, `make purge-dry-run`) removes each deleted monitor past `purge_after`, one per transaction on the database clock, `SKIP LOCKED`, with its checks, hours, incidents and alerts, by raw DELETEs children first; it waits while the monitor's last days are not stored or a delivery about it is being sent under its lease, and ends the rest `skipped`; amended 2026-12-16: its notifications, deliveries and attempts stay, stripped to an allowlist (`notifications/history.py`), `content_purged_at` set and never sent again (the claim, the sweep, a check right before the request); a purged monitor leaves `purged_monitors` (ids and times) and one `incident_summaries` row per incident (no cause), read by the reliability report with `name` null, deleted with the daily figures at their horizon; a destination past `purge_after` has its deliveries stripped the same way, never a shared notification, and is deleted when no delivery names it, else emptied (`purged_at`, no secret or configuration) and kept as a name; one `monitor.purged` or `destination.purged` audit entry by the system; first, each deleted organization past `purge_after`: its schema dropped (never while `public` holds a tenant table or `migrate_all` holds its advisory lock), its memberships and invites deleted, its row kept with ids, dates and slug (checks `ck_organization_purged` and others), the slug held `PULSE_SLUG_REUSE_DAYS` then released by one statement, `make hold-slug` holding one for ever, `organization.purged` in the operator log; requests and tasks in a dropped schema fail closed (404, no retry); `pulse.E042` refuses a start while `public` holds a tenant table |
 | [0060](docs/adr/0060-availability-targets-and-error-budgets.md) | Accepted, built: an availability target per monitor and per team, `numeric(6,3)` from 90 to 99.999, null by default, held by a check constraint, set by whoever may change the monitor or the team and audited; a monitor never takes its team's; the reliability report judges each against the exact ratio of time not down (0065, part 2) (met at or above it, no verdict below the coverage line or with no judged check) and gives the error budget used and left, in minutes of observed time for a monitor and in percent for a team; each stretch of days with one target has its own verdict, and a team has none while one of its monitors was observed too little (0065, part 3) |
 | [0061](docs/adr/0061-deleted-organizations.md) | Accepted, built: a deleted organization keeps its row and schema with `deleted_at`, `purge_after` (from `PULSE_GRACE_DAYS`, on the database clock), who deleted it and why; it is left out of `active()`, so of routing, serving and every loop over organizations; each of its tasks stops where it starts; `migrate_all` migrates it, one organization per call, and skips a deleted one whose grace period is over and whose schema is gone; every request under its slug answers as an unknown slug; the owner deletes it (`DELETE /t/<slug>/`, 202) and restores it before `purge_after` (`POST /me/organizations/<slug>/restore`, everyone else 404), the restore ending every delivery still waiting |
-| [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each |
-| [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
+| [0062](docs/adr/0062-unsent-deliveries.md) | Accepted, built: a callback run after a commit that raises is logged with its organization and swallowed, and the ones registered after it still run; a test fails on such a line unless marked `after_commit_may_fail`. Every minute, on the queue `deliveries` (expiring after a minute), the sweep queues in each organization the `pending` deliveries 2 minutes past due that wait for no earlier one, and the `sending` ones whose lease ran out, at most 1000 of each; it writes nothing, and the claim sends, takes over, skips or expires each; a second pass decides fallbacks (ADR 0070) |
+| [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` and `fallback_used` read from the deliveries (ADR 0070); two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Accepted, built in steps: the README is a front page of at most 15 KB with a map of the docs by reader; every other section has one home by its reader (`docs/guide/`, `docs/API.md`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/BACKUPS.md`, `docs/HEALTH.md`, `docs/DEPLOY.md`, `docs/DEVELOPMENT.md`, `docs/RELEASES.md`), moved unchanged once its facts are right; the README keeps a _Moved sections_ table for good, for the names released code prints |
 | [0065](docs/adr/0065-reports-by-time.md) | Accepted, built in six parts. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones. Part 2: the time each check stands for (until the next one, at most its interval and a grace), in milliseconds per hour on `check_hours`, written by the roll-up; v0.2.0's hours measured again from their raw checks after a rollback, the others estimated from their counts and marked (`time_estimated`), 31 days a run. Uptime, coverage, the status page and the report are shares of that time (0055 and 0047 counted checks and hours). The interval changes inside one past hour are folded into one row (`folded_hours`), so a read costs what its hours cost, whatever the number of changes; Postgres's JIT is off. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report gives each stretch of days with one target its own verdict (`targets`), none on estimated time. Part 4: each stored day keeps the coverage line it was stored with (`check_days.coverage_line`), and a period requires their mean, each day weighing its eligible time. Part 5: the report is three routes, the organization, its teams and its monitors, the last two in pages of 40 at most, every sum made by Postgres, so its memory and its answer are bounded whatever the organization has. Part 6: a report has half a second in any process, and an organization a second in each five; then it needs one of the places "check now" uses, one for each organization, for 20 s at most |
-| [0070](docs/adr/0070-alert-routes.md) | Accepted; built: the tables, the matching, the organization's routes through the API, a monitor's severity and the preview of who would be told: a route sends the alerts all its filters match (monitor, team, contact, tags, kind, lowest severity) to one destination, in three layers, each destination told once; an incident keeps the severity its monitor had when it opened; filters are judged before a destination's state, and the backups take over when every primary is off; a purge never widens a route, and one to a purged destination still matches; the preview, `routed` and `?routed=` ask the function a real opening asks; triggers stand in for the previous release, dropped one release later |
+| [0070](docs/adr/0070-alert-routes.md) | Accepted; built: the tables, the matching, the organization's routes through the API, a monitor's severity and the preview of who would be told: a route sends the alerts all its filters match (monitor, team, contact, tags, kind, lowest severity) to one destination, in three layers, each destination told once; an incident keeps the severity its monitor had when it opened; filters are judged before a destination's state, and the backups take over when every primary is off; a purge never widens a route, and one to a purged destination still matches; the preview, `routed` and `?routed=` ask the function a real opening asks; an opening keeps the backups it matched (`alerts.backups`), and if it reaches none of its shared destinations it goes to those that still stand, decided once (`notifications.fallback_at`): at once when every delivery ended unsent, else 5 minutes after the first attempt; triggers stand in for the previous release, dropped one release later |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -3075,7 +3116,10 @@ request.
 | A delivery's `cycles` are as old as the audit log keeps | they are read from the `delivery.retried` entries; with an audit retention shorter than the deliveries', the oldest cycles are no longer told apart | a cycle stored on the delivery, if audit retention is set shorter (ADR 0063) |
 | An opening retried in the instant its incident's ending is inserted may get no ending | its opening expired untried, so the ending owed it nothing, and neither transaction sees the other's row; the opening still says the incident ended | accepted (ADR 0063) |
 | The delivery log is for the owner and admins only | a member gets 403 on `/deliveries/`, though the alerts view shows them each alert's deliveries by destination name | personal destinations (ADR 0063) |
-| `fallback` and `fallback_used` are always false | nothing routes to a fallback yet | fallback routes (ADR 0063) |
+| No route can be made a fallback yet | an opening that reaches nobody says `no_matching_route` | routes in the API (ADR 0070) |
+| A fallback at 5 minutes can be a minute late, later behind a deep queue | the sweep decides it unless a worker's next attempt does first; no sweep runs while the `deliveries` queue is more than a minute deep; at most 20 per organization and sweep, no turn after its first 30 s, the next sweep starting after the last organization that began one; later still, by up to an hour, once failed attempts have used up the organization's hour | accepted: ADR 0070 |
+| Both the first destination and the fallback can be told | the first answers after the fallback was decided | accepted: the message says which is the fallback (ADR 0070) |
+| A fallback can fail too | one level, and no escalation when nobody reacts | accepted: ADR 0070 |
 | A deleted monitor's alerts are not listed | `/monitors/<id>/alerts/` answers 404 until it is restored; its deliveries stay in the log | accepted: as every read of a deleted monitor (ADR 0048) |
 | Alerts from before destinations show no deliveries | `routed` is null: they went to `PULSE_WEBHOOK_URL`, which kept no row per receiver | accepted (ADR 0063) |
 | A destination's test does not wait for its pacing | a test may reach a receiver beside a delivery | accepted (ADR 0063) |

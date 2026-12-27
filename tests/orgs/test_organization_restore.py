@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from accounts.models import User
 from apikeys.models import ApiKey
 from core.db import database_clock
-from monitors import folding, retention, uptime
+from monitors import folding, incident_rules, retention, uptime
 from monitors.models import (
     Check,
     FoldedHour,
@@ -23,6 +23,7 @@ from monitors.models import (
     MonitorIntervalPeriod,
 )
 from monitors.services import claim_due_monitors
+from notifications import fallback
 from notifications.models import (
     AttemptOutcome,
     Delivery,
@@ -38,6 +39,7 @@ from tests.conftest import (
     client_with_key,
     create_api_key,
     create_monitor,
+    create_route,
     create_team,
     membership_of,
     token_for,
@@ -273,6 +275,23 @@ def test_nothing_still_waiting_is_sent_after_it(acme, alice):
     leased.refresh_from_db()
     assert leased.status == DeliveryStatus.SENDING
     assert DeliveryAttempt.objects.get(delivery=leased).finished_at is None
+
+
+def test_an_alert_nobody_got_before_it_goes_to_no_fallback_after_it(acme, alice):
+    """Its only destination was switched off, and no sweep ran before the deletion."""
+    general = webhook("General", "general.example.com")
+    backup = webhook("Backup", "backup.example.com", routed=False)
+    create_route(backup, is_fallback=True)
+    incident_rules.open_incident_for(create_monitor(None))
+    Delivery.objects.filter(destination=general).update(
+        status=DeliveryStatus.SKIPPED, reason=Reason.DESTINATION_INACTIVE
+    )
+    deleted_by(alice)
+
+    restore(alice)
+
+    assert fallback.sweep() == 0
+    assert not Delivery.objects.filter(destination=backup).exists()
 
 
 def test_its_destinations_are_kept_as_they_were(acme, alice):

@@ -20,7 +20,8 @@ from core.shown_urls import shown_url
 from notifications import services as notifications
 from notifications.deliveries import skip_pending
 from notifications.messages import Message, from_payload
-from notifications.models import Delivery, Notification, Reason
+from notifications.models import Delivery, NoFallback, Notification, Reason
+from notifications.router import Backups
 from orgs import schemas, tenancy
 from orgs.models import Membership, Organization
 from orgs.policy import Actor
@@ -32,6 +33,7 @@ from .models import (
     IncidentClosedReason,
     IncidentKind,
     Monitor,
+    NotRouted,
     Severity,
 )
 
@@ -86,7 +88,8 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
         ]
         notification = notifications.notify(
             **common,
-            destination_ids=[m.destination_id for m in decision.told],
+            destination_ids=[m.destination_id for m in decision.told if not m.fallback],
+            fallback=_in_place_of_primaries(decision),
             sequence=1,
             closes=False,
             occurred_at=incident.opened_at,
@@ -104,6 +107,24 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
     if not decided:
         alert.refresh_from_db()
     return notification
+
+
+def _in_place_of_primaries(decision: routing.Decision) -> Backups | None:
+    """The backups an opening is told to at once, when its primaries are all off or an
+    override has none; None when it has primaries to try first, or a filter left it
+    out."""
+    if decision.reason in (None, NotRouted.NO_MATCHING_ROUTE):
+        return None
+    ids = [match.destination_id for match in decision.told if match.fallback]
+    if ids:
+        return Backups(ids, None)
+    # None is told now, so each one that matches stands by: it is not usable.
+    return Backups(
+        [],
+        NoFallback.DESTINATION_NOT_USABLE
+        if decision.standby
+        else NoFallback.NO_MATCHING_ROUTE,
+    )
 
 
 def _routed(opening: Alert) -> routing.Decision:

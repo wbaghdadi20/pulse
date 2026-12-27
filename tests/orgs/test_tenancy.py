@@ -28,7 +28,7 @@ from orgs.models import Membership, Organization
 from orgs.permissions import IsMember
 from orgs.policy import SecondFactor
 from orgs.template import _compose
-from orgs.tenancy import current_schema
+from orgs.tenancy import current_schema, in_each_organization
 from tests.conftest import (
     MONITOR_PAYLOAD,
     Published,
@@ -774,3 +774,22 @@ def test_the_daily_roll_up_stores_each_organizations_days_in_its_own_schema(
         with org:
             stored = set(CheckDay.objects.values_list("monitor_id", flat=True))
             assert stored == monitors[org.slug], f"only its own in {org.slug}"
+
+
+@pytest.mark.starts_in_public
+@pytest.mark.parametrize(
+    ("after", "order"),
+    [
+        ("none", ["acme", "globex"]),
+        ("acme", ["globex", "acme"]),
+        ("globex", ["acme", "globex"]),
+        ("gone since", ["acme", "globex"]),
+    ],
+)
+def test_the_organizations_can_start_after_one_and_go_round(acme, globex, after, order):
+    schemas = {"acme": acme.schema_name, "globex": globex.schema_name}
+    start = None if after == "none" else schemas.get(after, "org_0")
+
+    ran = in_each_organization("a job", current_schema, after=start)
+
+    assert ran == [schemas[name] for name in order]

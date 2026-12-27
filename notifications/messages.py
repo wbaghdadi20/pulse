@@ -11,7 +11,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from .models import Notification
+from core.mail import one_line
+
+from .models import WAITING, Delivery, DeliveryStatus, Notification, Scope
 
 # An attempt this long after the event says how late it is.
 LATE_AFTER = timedelta(minutes=2)
@@ -57,7 +59,42 @@ def marked_late(message: Message, occurred_at: datetime, now: datetime) -> Messa
     late = now - occurred_at
     if late <= LATE_AFTER:
         return message
-    note = f"Sent {int(late.total_seconds() // 60)} minutes after the event."
+    return _noted(
+        message, f"Sent {int(late.total_seconds() // 60)} minutes after the event."
+    )
+
+
+def for_delivery(message: Message, delivery: Delivery) -> Message:
+    """A webhook's body says whether it is told as a fallback. The words of an opening
+    say so too, with who failed; those of an ending do not repeat it."""
+    message = replace(message, body=message.body | {"fallback": delivery.fallback})
+    if not delivery.fallback or delivery.notification.closes:
+        return message
+    return _noted(message, _who_failed(delivery))
+
+
+def _who_failed(fallback: Delivery) -> str:
+    """The first of the others that were tried, or ended untried, and are not told
+    yet, by its name, with a code; and how many more. Never where it points, and
+    nothing of somebody's own destination."""
+    failed = list(
+        Delivery.objects.filter(notification=fallback.notification_id, fallback=False)
+        .exclude(destination__scope=Scope.PERSONAL)
+        .exclude(status=DeliveryStatus.SENT)
+        .exclude(status__in=WAITING, attempts=0)
+        .order_by("pk")
+        .values_list("destination__name", "reason", "last_error")
+    )
+    if not failed:
+        return "Sent to a fallback destination."
+    # While it is still tried it has no reason; its last error is then a code.
+    name, reason, last_error = failed[0]
+    code = reason or last_error or "no_answer_yet"
+    more = f", and {len(failed) - 1} more" if len(failed) > 1 else ""
+    return f"Fallback: {one_line(name)} failed ({code}){more}."
+
+
+def _noted(message: Message, note: str) -> Message:
     return replace(
         message,
         line=f"{message.line} {note}" if message.line else note,
