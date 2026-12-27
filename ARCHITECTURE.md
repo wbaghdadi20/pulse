@@ -2324,7 +2324,7 @@ its team's.
 
 A `timeout` or `degraded` check during which the worker itself stood still for at least
 200 ms and more than half of the wait (`monitors/standstill.py`) is made again at once,
-unless the monitor was deleted or given another address meanwhile. The second result is
+unless the monitor was deleted, or a setting the check reads was edited, meanwhile. The second result is
 the one saved ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27).
 
 ### A run of slow answers (ADR 0038)
