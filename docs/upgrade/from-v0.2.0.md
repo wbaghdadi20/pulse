@@ -55,9 +55,11 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 - **Alerts go to each organization's destinations, no longer to `PULSE_WEBHOOK_URL`**
   ([ADR 0054](../adr/0054-delivery-per-destination.md)). After the upgrade, the owner or an admin of each
   organization creates its destinations ([README → Alert destinations](../../README.md#alert-destinations)):
-  until it has one, its alerts go nowhere. An alert v0.2.0 made and had not sent yet goes to the destinations
-  the organization has when the new version picks it up. An incident open across the upgrade gets no ending:
-  its opening went to the old receiver, and no destination was told. An organization's deliveries make at most 600
+  until it has one, its alerts go nowhere, and an incident that opened meanwhile is not announced later.
+  [After upgrading](#after-upgrading-who-is-not-alerted-yet) lists the organizations without one. An
+  alert v0.2.0 made and had not sent yet goes to the destinations the organization has when the new version picks it up.
+  An incident open across the upgrade gets no ending: its opening went to the old receiver, and no destination was told.
+  An organization's deliveries make at most 600
   attempts an hour, retries included; past that an alert waits for its turn, late and not given up. So does an alert by mail past the 100 mails an
   hour of its organization or `PULSE_EMAIL_MAX_PER_MINUTE`. Undo: the
   previous version, whose alerts go to `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next
@@ -299,6 +301,31 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   owner makes an admin a member, who still reads, until v0.3.0 runs again.
 - **`make restore-tenant` refuses a dump made before the upgrade**: its shared tables
   differ. `make restore` takes it whole.
+
+### After upgrading: who is not alerted yet
+
+After [DEPLOY.md → Running one](../DEPLOY.md#running-one), step 8, on the Pulse host, in the checkout Pulse runs from:
+
+```bash
+make without-destination
+```
+
+It lists each organization with no active destination, by slug and public id, then their number:
+
+```text
+acme 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07: no destination
+globex 7d3f1a52-8c0e-4b6d-a1f4-5e9b2c7d6a18: 1 inactive
+2 of 3 organizations have no active destination
+```
+
+Right after the upgrade that is every organization. Tell the owner of each one listed to make a destination
+([README → Alert destinations](../../README.md#alert-destinations)), and run it again until it ends `0 of`. It reads
+only: nothing to undo. An organization that `could not be read` is named too, and the command then fails: the list is
+incomplete, and the log above it says why. Until each has one:
+
+- each incident that opens there is one WARNING in the log of `worker`, `alert_not_routed`, with the ids of the
+  alert, the incident and the monitor;
+- everyone in the organization sees `no_active_destination` under `warnings` in `GET /t/<slug>/`.
 
 ### Rolling back to v0.2.0 takes protections away
 
