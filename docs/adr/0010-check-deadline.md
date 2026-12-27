@@ -1,7 +1,8 @@
 # 10. A check has a total deadline, not only a timeout per wait
 
 - Status: accepted; amended 2026-12-02 (an answer after `timeout_s` is judged a timeout, ADR 0037),
-  2026-12-14 (a body is read up to 1 MiB, decompressed) and 2026-12-26 (how many "check now" run at once)
+  2026-12-14 (a body is read up to 1 MiB, decompressed), 2026-12-26 (how many "check now" run at once) and
+  2026-12-27 (a worker that stood still checks again)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -198,3 +199,58 @@ When to revisit:
   processes do not change them.
 - `/health` takes seconds while a "check now" runs: three processes, with the memory above.
 - The API moves to threads or an asynchronous server: a waiting request then costs little, and the limit can rise.
+
+## Amended 2026-12-27: a worker that stood still checks again
+
+The deadline is counted by the worker. When the worker itself stands still (a cloud host moved to another machine, a
+paused container, heavy swapping), the time runs on while nothing reads the answer. A target that answered 200 in
+4 ms, checked by a process stopped for 1.5 s with `timeout_s` 1, was saved as `down` with `timeout`; three such checks
+opened an incident. How long such pauses are: Google Cloud says a live migration is "typically much less than 1 second"
+([source](https://docs.cloud.google.com/compute/docs/instances/live-migration-process)); Azure says "no more than
+5 seconds", and rarely about 30 for other maintenance
+([source](https://learn.microsoft.com/en-us/azure/virtual-machines/maintenance-and-updates)).
+
+**What tells a pause from a slow target.** Measured on Linux 6.18 with a process stopped by `SIGSTOP` at each stage of
+its request, and a container stopped by `docker pause`:
+
+| Signal | A stopped process | Verdict |
+| --- | --- | --- |
+| The wall clock against the monotonic one | both ran on: they differed by less than 1 ms after 1.5 s, and not at all in the container | sees nothing |
+| What the probe saw | a healthy target under a pause and a silent target both gave `timeout` and no status code. One that hung up on the stopped client gave `error` | cannot tell them apart |
+| **A thread that wakes every 20 ms and notes how late it woke** (`monitors/standstill.py`) | 1.82 s seen for a container paused about 1.8 s | chosen |
+
+**What to do with such a check.**
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Take the pause off the measured time | no second request | the target worked during the pause too, so a slow one becomes fast; and with no answer read there is nothing to take it off |
+| Save `invalid` ([ADR 0057](0057-pulse-side-network-failures.md)) | no second request | on a host that keeps pausing, a real outage is `unknown` for as long as that lasts, and nobody is alerted |
+| Check again at once; `invalid` if the worker stood still again | nothing false in the history | the same, for a host that pauses in both |
+| **Check again at once, once; the second result counts, whatever it says** (chosen) | a real failure fails twice and is `down` on time, however often the worker pauses; nothing new for the incident rules, the reports or the API | a false `down` is still possible when the worker stands still in both probes of one check; an incident then needs that in 3 checks in a row |
+
+**When.** `verdict.may_be_our_pause`: the check did not pass as `up`, its cause is not an answer (`wrong_status`,
+`assertion_failed`, `connection_refused`, `blocked` stand, whenever they were read), and the worker stood still, in one
+piece, for more than half of the probe. The check is dated by the probe that counted. The worker logs a WARNING,
+`monitor <id>: the worker stood still for <n> ms during its check (<cause>), checking again`.
+
+| Number | From |
+| --- | --- |
+| Half of the probe | it follows from what is to be protected. If a target needs less than half of its limit, only a pause longer than its own time can push it over, so every such pause is caught. A lower share also protects slower targets, and probes more real failures twice. Assumed: healthy targets answer within half of their limit. To check: the share of monitors whose median `latency_ms` over a week is above half of `timeout_s`, or of their threshold |
+| In one piece | a container short of CPU stops often and briefly. 12 busy processes on 1, 0.5 and 0.2 CPU: of 401 waits of 1 s, 2 had one standstill longer than half. So a starved host does not check its silent targets twice |
+| 20 ms | the most a standstill is underestimated by: 2% of the shortest `timeout_s`. Cost, measured: 0.25 ms of CPU for each check, and 2.7 ms for each second it waits. 50 ms would cost 1.1 ms a second |
+| Both probes within 60 s | what one probe may already take, twice the longest `timeout_s`. So the 75 s limit, the lock's 90 s and the worker's grace period stay as they are |
+
+Known limits:
+
+- With `timeout_s` t, a second probe is made only if the first took at most 60 - 2t seconds: 40 s for 10, 20 s for 20. A
+  timeout is therefore never checked again above `timeout_s` 20, and nothing is at 30. Those results are saved as before.
+- A target that by itself needs more than half of its limit can still be saved as failed by a shorter pause.
+- "Check now" is not checked again: it saves nothing, and it holds an API process.
+- A target that fails only sometimes gets a second chance in those checks.
+
+When to revisit:
+
+- The WARNING on most days: the host pauses. Its provider or its memory is the thing to change, not this rule.
+- An incident whose failed checks each follow that WARNING, on a target that was fine: the worker stood still in both
+  probes. Then `invalid` for the second one is worth its cost, together with a signal in `/ready/pipeline`.
+- Checks move to an asynchronous client: one standstill then hits many checks at once.
