@@ -127,6 +127,9 @@ def test_any_history_reads_the_same_from_checks_hours_and_days(seed, kept_days):
 
     def check() -> None:
         assert uptime.time_per_day(of, window, at).get(monitor.pk, {}) == in_window
+        assert uptime.time_in_all(of, window, at).get(monitor.pk, NO_TIME) == sum(
+            in_window.values(), NO_TIME
+        )
         assert {
             (day.day, day.team_id or 0): day.time
             for day in daily.figures(first, last, at)
