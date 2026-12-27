@@ -221,6 +221,14 @@ class Reason(models.TextChoices):
     ORGANIZATION_WAS_DELETED = "organization_was_deleted"
 
 
+class NoFallback(models.TextChoices):
+    """Why a decided fallback told nobody (docs/adr/0070)."""
+
+    NO_MATCHING_ROUTE = "no_matching_route"  # nor does one that matched still stand
+    DESTINATION_NOT_USABLE = "destination_not_usable"
+    TOO_OLD = "too_old"  # past the age limit of any delivery
+
+
 class Notification(models.Model):
     """One event to announce, as its producer built it."""
 
@@ -239,6 +247,13 @@ class Notification(models.Model):
     created_at = models.DateTimeField(db_default=Now())
     # When its monitor's purge stripped it (docs/adr/0059): never sent again.
     content_purged_at = models.DateTimeField(null=True, blank=True)
+    # When its fallback was decided, once, whether or not there was somebody to tell
+    # (docs/adr/0070).
+    fallback_at = models.DateTimeField(null=True, blank=True)
+    # Why it told nobody; blank otherwise.
+    fallback_reason = models.CharField(
+        max_length=32, choices=NoFallback.choices, blank=True, db_default=""
+    )
 
     class Meta:
         db_table = "notifications"
@@ -255,6 +270,14 @@ class Notification(models.Model):
             models.CheckConstraint(
                 condition=Q(content_purged_at__isnull=True) | Q(payload={}),
                 name="ck_notification_content_purged",
+            ),
+            models.CheckConstraint(
+                condition=Q(fallback_reason="")
+                | Q(
+                    fallback_reason__in=NoFallback.values,
+                    fallback_at__isnull=False,
+                ),
+                name="ck_notification_fallback_reason",
             ),
         ]
         indexes = [
@@ -319,6 +342,8 @@ class Delivery(models.Model):
     last_status_code = models.SmallIntegerField(null=True, blank=True)
     last_error = models.CharField(max_length=255, blank=True, db_default="")
     sent_at = models.DateTimeField(null=True, blank=True)
+    # Its destination is told only because the others were not (docs/adr/0070).
+    fallback = models.BooleanField(db_default=False)
     created_at = models.DateTimeField(db_default=Now())
 
     class Meta:

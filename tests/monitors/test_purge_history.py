@@ -243,6 +243,8 @@ KEPT = {
         "occurred_at",
         "created_at",
         "content_purged_at",
+        "fallback_at",
+        "fallback_reason",
     },
     Delivery: {
         "id",
@@ -261,6 +263,7 @@ KEPT = {
         "sent_at",
         "created_at",
         "last_status_code",
+        "fallback",
     },
     DeliveryAttempt: {
         "id",

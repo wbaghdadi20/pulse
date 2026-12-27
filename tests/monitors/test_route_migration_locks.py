@@ -24,6 +24,8 @@ STEPS = [
     (("monitors", "0048_alert_routes_monitors"), "monitors"),
     (("monitors", "0049_alert_routes_destinations"), "destinations"),
     (("monitors", "0050_alert_backups"), "alerts"),
+    (("notifications", "0011_notification_fallback"), "notifications"),
+    (("notifications", "0012_delivery_fallback"), "deliveries"),
 ]
 
 TABLES = """
@@ -192,6 +194,43 @@ def test_a_transaction_of_the_previous_release_and_the_steps_both_end(
 
     assert not steps.is_alive(), "the steps never ended"
     assert failed == []
+
+
+def test_what_an_opening_decided_is_added_beside_rows_and_goes_without_them(schema):
+    """The previous release goes on inserting without naming the new columns."""
+
+    def recorded() -> None:
+        with transaction.atomic():
+            execute(_compose("DELETE FROM {}.alerts", schema))
+            for statement in (*A_NOTIFICATION_MADE, *AN_ALERT_RECORDED):
+                execute(_compose(statement, *[schema] * statement.count("{}")))
+
+    def rows(columns: str) -> list[tuple[object, ...]]:
+        return execute(
+            _compose(
+                f"SELECT {columns} FROM {{}}.alerts a"
+                " JOIN {}.notifications n ON n.id = a.notification_id",
+                schema,
+                schema,
+            )
+        )
+
+    recorded()
+    decided = "routing_reason, backups, fallback_at, fallback_reason"
+    for step, _ in STEPS:
+        to(*step, schema=schema)
+    assert rows(decided) == [(None, None, None, "")]
+
+    execute(_compose("DELETE FROM {}.deliveries", schema))
+    execute(_compose("DELETE FROM {}.alerts", schema))
+    execute(_compose("DELETE FROM {}.notifications", schema))
+    recorded()
+    assert rows(decided) == [(None, None, None, "")]
+
+    to("notifications", "0010_destination_needs_route", schema=schema)
+    to("monitors", "0049_alert_routes_destinations", schema=schema)
+    assert rows("a.kind, n.kind") == [("opened", "k")]
+    assert execute(_compose("SELECT count(*) FROM {}.deliveries", schema)) == [(1,)]
 
 
 def someone_waits_for_us() -> bool:
