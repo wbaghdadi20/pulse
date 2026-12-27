@@ -216,7 +216,7 @@ its request, and a container stopped by `docker pause`:
 | Signal | A stopped process | Verdict |
 | --- | --- | --- |
 | The wall clock against the monotonic one | both ran on: they differed by less than 1 ms after 1.5 s, and not at all in the container | sees nothing |
-| What the probe saw | a healthy target under a pause and a silent target both gave `timeout` and no status code. One that hung up on the stopped client gave `error` | cannot tell them apart |
+| What the probe saw | a healthy target under a pause and a silent target both gave `timeout` and no status code | cannot tell them apart |
 | **A thread that wakes every 20 ms and notes how late it woke** (`monitors/standstill.py`) | 1.82 s seen for a container paused about 1.8 s | chosen |
 
 **What to do with such a check.**
@@ -226,27 +226,35 @@ its request, and a container stopped by `docker pause`:
 | Take the pause off the measured time | no second request | the target worked during the pause too, so a slow one becomes fast; and with no answer read there is nothing to take it off |
 | Save `invalid` ([ADR 0057](0057-pulse-side-network-failures.md)) | no second request | on a host that keeps pausing, a real outage is `unknown` for as long as that lasts, and nobody is alerted |
 | Check again at once; `invalid` if the worker stood still again | nothing false in the history | the same, for a host that pauses in both |
-| **Check again at once, once; the second result counts, whatever it says** (chosen) | a real failure fails twice and is `down` on time, however often the worker pauses; nothing new for the incident rules, the reports or the API | a false `down` is still possible when the worker stands still in both probes of one check; an incident then needs that in 3 checks in a row |
+| **Check again at once, once; the second result counts, whatever it says** (chosen) | a real failure fails twice and is `down`, however often the worker pauses; nothing new for the incident rules, the reports or the API | a false `down` is still possible when the worker stands still in both probes of one check; an incident then needs that in 3 checks in a row |
 
-**When.** `verdict.may_be_our_pause`: the check did not pass as `up`, its cause is not an answer (`wrong_status`,
-`assertion_failed`, `connection_refused`, `blocked` stand, whenever they were read), and the worker stood still, in one
-piece, for more than half of the probe. The check is dated by the probe that counted. The worker logs a WARNING,
-`monitor <id>: the worker stood still for <n> ms during its check (<cause>), checking again`.
+**When.** `verdict.may_be_our_pause`: the verdict is about time (`timeout`, or `degraded`), and the worker stood still,
+in one piece, for more than half of the probe. Every other failure stands: a wrong status read in time, a refused or
+broken connection. The check is dated by the probe that counted. The worker logs a WARNING, `monitor <id>: the worker
+stood still for <n> ms during its check (<cause>), checking again`, or `no time to check again` at the end.
 
 | Number | From |
 | --- | --- |
 | Half of the probe | it follows from what is to be protected. If a target needs less than half of its limit, only a pause longer than its own time can push it over, so every such pause is caught. A lower share also protects slower targets, and probes more real failures twice. Assumed: healthy targets answer within half of their limit. To check: the share of monitors whose median `latency_ms` over a week is above half of `timeout_s`, or of their threshold |
-| In one piece | a container short of CPU stops often and briefly. 12 busy processes on 1, 0.5 and 0.2 CPU: of 401 waits of 1 s, 2 had one standstill longer than half. So a starved host does not check its silent targets twice |
+| In one piece | a container short of CPU stops often and briefly. 12 busy processes on 1, 0.5 and 0.2 CPU: of 401 waits of 1 s, 2 had one standstill longer than half. So a starved host rarely checks its silent targets twice |
 | 20 ms | the most a standstill is underestimated by: 2% of the shortest `timeout_s`. Cost, measured: 0.25 ms of CPU for each check, and 2.7 ms for each second it waits. 50 ms would cost 1.1 ms a second |
 | Both probes within 60 s | what one probe may already take, twice the longest `timeout_s`. So the 75 s limit, the lock's 90 s and the worker's grace period stay as they are |
 
 Known limits:
 
-- With `timeout_s` t, a second probe is made only if the first took at most 60 - 2t seconds: 40 s for 10, 20 s for 20. A
-  timeout is therefore never checked again above `timeout_s` 20, and nothing is at 30. Those results are saved as before.
+- With `timeout_s` t, a second probe is made only if the first took at most 60 - 2t seconds: 40 s for 10, 22 s for 19. So a
+  timeout is not checked again from `timeout_s` 20 up, and nothing is at 30. Those results are saved as before.
+- The 60 s leave out a pause in the second probe. Two pauses of about 30 s in one check can reach the 75 s limit: the
+  check is then killed and nothing is saved, as for one long pause before.
+- Two probes can outlast the interval (`timeout_s` 10, `interval_s` 15), and the next slot is then skipped (ADR 0008). An
+  outage during which the worker pauses in every check is reported later, not missed.
+- A target that hangs up on a stopped worker (it needs a pause longer than the target's patience with a client) is saved
+  as `error`.
+- Measured with a stopped process and a paused container, whose kernel runs on. A whole virtual machine frozen by its
+  host was not tried. If its clock stops too, the deadline does not count the pause either.
 - A target that by itself needs more than half of its limit can still be saved as failed by a shorter pause.
 - "Check now" is not checked again: it saves nothing, and it holds an API process.
-- A target that fails only sometimes gets a second chance in those checks.
+- A target that is broken only sometimes gets a second chance in those checks, also when the late answer was a 500.
 
 When to revisit:
 

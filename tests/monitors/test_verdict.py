@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from monitors.models import Check, CheckOutcome, Incident, Monitor
+from monitors.models import CheckOutcome, Incident, Monitor
 from monitors.verdict import (
     Observation,
     Verdict,
@@ -195,30 +195,19 @@ DEGRADED = Verdict(CheckOutcome.DEGRADED, None)
         (UP, False),
         (DEGRADED, True),
         (down("timeout"), True),
-        (down("error"), True),
-        (down("tls"), True),
-        (down("dns"), True),
+        (down("error"), False),
+        (down("tls"), False),
+        (down("dns"), False),
         (down("wrong_status"), False),
         (down("assertion_failed"), False),
         (down("connection_refused"), False),
         (down("blocked"), False),
     ],
 )
-def test_a_long_standstill_explains_a_slow_answer_or_none_never_a_wrong_one(
-    found, ours
-):
+def test_a_long_standstill_explains_only_a_verdict_about_time(found, ours):
     seen = Observation(status_code=None, latency_ms=1000)
 
     assert may_be_our_pause(found, seen, stood_still_s=0.9) is ours
-
-
-def test_every_cause_was_decided_on():
-    causes = {
-        "timeout", "error", "tls", "dns", "wrong_status", "assertion_failed",
-        "connection_refused", "blocked",
-    }  # fmt: skip
-
-    assert causes == set(Check.ErrorType.values), "add the new cause to the test above"
 
 
 @pytest.mark.parametrize(("stood_still_s", "ours"), [(0.5, False), (0.501, True)])

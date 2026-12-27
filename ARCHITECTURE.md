@@ -2322,10 +2322,9 @@ passed is `degraded` when its `latency_ms` is above the threshold that
 `thresholds.degraded_latency` resolves: the monitor's `degraded_latency_ms`, else
 its team's.
 
-A failed or slow check during which the worker itself stood still for more than half
-of the time (`monitors/standstill.py`) is made again at once, and the second result is
-the one saved. An answer that failed (a wrong status, a refused connection) is not
-([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27).
+A `timeout` or `degraded` check during which the worker itself stood still for more than
+half of the time (`monitors/standstill.py`) is made again at once, and the second result
+is the one saved ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27).
 
 ### A run of slow answers (ADR 0038)
 
@@ -2886,7 +2885,7 @@ request.
 | `checking` sees check tasks end, not results recorded | a worker whose database writes fail, or that lets messages expire unrun, stays `ok`; monitors turn `unknown` on the status pages | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)): a backlog signal from the broker if it happens |
 | A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |
 | The check deadline is only looked at between reads | a connect and a first read can add up to twice `timeout_s`, and trickled headers run to the 75 s kill, which records no check; either can skip slots (ADR 0010) | not scheduled: an async client under one deadline |
-| A worker that stands still in both probes of one check, or in one with a `timeout_s` above 20 s | a healthy target's check is saved as `down`; an incident needs 3 in a row | accepted: ADR 0010, amended 2026-12-27 |
+| A worker that stands still in both probes of one check, or in one with a `timeout_s` of 20 s or more | a healthy target's check is saved as `down`; an incident needs 3 in a row | accepted: ADR 0010, amended 2026-12-27 |
 | A worker that crashes mid-check leaves its lock for up to 90 s | that monitor is not checked until the lock expires | accepted: the price of a TTL that never expires under a live check |
 | A crash between claiming a monitor and queueing its check | that interval's check is lost, the next one runs | accepted: at most once per interval |
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
