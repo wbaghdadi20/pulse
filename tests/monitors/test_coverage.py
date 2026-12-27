@@ -422,14 +422,14 @@ def test_a_private_monitors_time_is_never_read_for_the_page(monkeypatch):
     create_monitor(name="private")
     Monitor.objects.update(created_at=now - timedelta(days=2))
     asked = []
-    read = uptime.time_per_day
+    read = uptime.time_in_all
 
     def spy(of, days, at):
         found = read(of, days, at)
         asked.append(set(found))
         return found
 
-    monkeypatch.setattr(uptime, "time_per_day", spy)
+    monkeypatch.setattr(uptime, "time_in_all", spy)
 
     page = status_page.build_status_page(now)
 
@@ -560,6 +560,9 @@ def test_whatever_v0_2_0_summed_up_a_read_gives_what_the_job_will_store(
         for pk in Monitor.objects.values_list("pk", flat=True):
             alone = uptime.time_per_day(Q(pk=pk), 7, now)
             assert alone.get(pk) == together.get(pk)
+        assert uptime.time_in_all(Q(), 7, now) == {
+            pk: uptime.in_all(days) for pk, days in together.items()
+        }
         return [
             together,
             uptime.time_per_day(Q(), 2, now),

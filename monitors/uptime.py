@@ -311,6 +311,20 @@ def time_per_day(of: Q, days: int, now: datetime) -> dict[int, dict[date, Time]]
     return dict(found)
 
 
+def time_in_all(of: Q, days: int, now: datetime) -> dict[int, Time]:
+    """time_per_day(), each monitor's days added up by Postgres: one row for each,
+    where many monitors' days would not fit in a process."""
+    ctes, params = time_statement(
+        Monitor.objects.filter(of), start_of_window(days, now), now, "day"
+    )
+    sums = ", ".join(f"sum({name})::bigint" for name in TIME_FIELDS)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"WITH {ctes} SELECT monitor_id, {sums} FROM time GROUP BY 1", params
+        )
+        return {monitor_id: Time(*figures) for monitor_id, *figures in cursor}
+
+
 def in_all(days: Mapping[date, Time] | None) -> Time:
     return sum((days or {}).values(), NO_TIME)
 
