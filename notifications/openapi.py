@@ -305,9 +305,10 @@ destinations_update = extend_schema(
         "alert. A webhook keeps its secret. `status` `inactive` stops everything "
         "going to it, as after a leaked URL: its deliveries not yet sent are "
         "skipped. Switching it back to `active` needs a recent password too, and "
-        "sends none of them. The type cannot change. Order of answers: 404, then 409 "
-        "for a URL no key opens, then 400, then 403 `reauth_required`, then 409 "
-        "`open_incidents` for a new URL or address. "
+        "sends none of them, except one that was `sending` at the switch-off, if it is "
+        "active again before the worker has finished with it. The type cannot change. "
+        "Order of answers: 404, then 409 for a URL no key opens, then 400, then 403 "
+        "`reauth_required`, then 409 `open_incidents` for a new URL or address. "
         f"{FOR_OWNER_AND_ADMINS}"
     ),
     tags=TAGS,

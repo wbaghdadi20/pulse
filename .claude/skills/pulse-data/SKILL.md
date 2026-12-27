@@ -48,7 +48,7 @@ applied migration, and never add to that list to make a new migration pass.
    team locks its deleted monitors after the team row; restoring one locks only its row (ADR 0048); purging one locks it (`SKIP LOCKED`), then its
    notifications' deliveries `FOR NO KEY UPDATE` in id order, then their attempts (ADR 0059). Deliveries
    (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
-   (`FOR SHARE` to claim and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
+   (`FOR SHARE` to claim, to end one unsent and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
    to change or delete it; ADR 0063), then delivery rows (a manual retry: every row of its order, in id order), then
    attempt rows.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live

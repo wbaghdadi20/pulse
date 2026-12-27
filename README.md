@@ -1291,7 +1291,9 @@ alerted.
   needs `?confirm=true`: without it the answer is `409`
   `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2}`,
   since their endings would go to the new address. Setting `status` to
-  `inactive` skips what it was still to be sent; `active` again sends none of it.
+  `inactive` skips what it was still to be sent; `active` again sends none of it,
+  except a delivery that was `sending` at the switch-off, if it is on again before
+  the worker has finished with it.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
   `?confirm=true` while it has open incidents (the same `409`); what it was still
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`

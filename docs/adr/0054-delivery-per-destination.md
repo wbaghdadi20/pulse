@@ -120,7 +120,7 @@ again 2 s later):
 5. Older than `PULSE_DELIVERY_MAX_AGE_HOURS` from `age_from`: `expired`
    (`not_sent_in_time`), no attempt. A delivery no message reaches is queued by
    the sweep ([ADR 0062](0062-unsent-deliveries.md)), and its claim ends it here:
-   the claim is the only writer of a delivery's state.
+   no sweep writes a delivery's state.
 6. The destination deleted or inactive: `skipped` with that reason.
 7. A delivery to the same destination with the same ordering key and a lower
    sequence still `pending` or `sending`: wait; it is queued when that one ends.
@@ -251,10 +251,16 @@ destination change wait for each other: no attempt starts after a switch-off or 
 deletion commits. One claimed first reads its row once more right before the
 request (amended 2026-12-16, with ADR 0059): still `sending` with its lease token, the lease not passed on the
 database's clock, its notification not stripped by a monitor's purge and its
-destination not deleted. If not, it sends nothing and records nothing, as a lost
-lease: the lease runs out and the next claim ends it (`destination_deleted`,
-`monitor_deleted`) or takes it over. One past that read finishes and is recorded;
-a worker that pauses between the read and the request can still send once. Producers lock no destination: their
+destination neither deleted nor switched off (the switch-off since 2026-12-27).
+If not, it sends nothing. When the destination is the cause, the worker ends the
+delivery itself (since 2026-12-27; before, it waited for the lease to run out): in
+one transaction, the destination `FOR SHARE`, then the delivery while it is still
+under its token, `skipped` with `destination_deleted` or `destination_inactive`.
+Its attempt row goes and is not counted, since no request was made: the
+organization's place and its hour's slot are free at once, and a destination never
+tried is owed no ending. Otherwise it records nothing, as a lost lease: the lease
+runs out and the next claim ends it (`monitor_deleted`) or takes it over. One past
+that read finishes and is recorded; a worker that pauses between the read and the request can still send once. Producers lock no destination: their
 foreign key checks take `KEY SHARE`, which conflicts with neither.
 
 ### A destination with open incidents
@@ -425,7 +431,7 @@ release drops the three columns and the stub (the contract half).
 - A slow receiver costs one process for up to its hard limit (2T + 5 s, a mail
   13 reads); the organization's other
   deliveries and every other organization's keep moving.
-- Every attempt is a row: 600 an hour at most per organization. A purge strips
+- Every attempt is a row, save one stopped right before its request: 600 an hour at most per organization. A purge strips
   attempts and removes none (ADR 0059): they stay until delivery-log retention
   (ticket 61).
 
@@ -452,6 +458,12 @@ release drops the three columns and the stub (the contract half).
   to many destinations is sent in turn, each claim refused for pacing tried again
   2 s later.
 - Order holds within one ordering key and destination only.
+- A URL or address changed between an attempt's claim and its request: that attempt
+  goes to the old one, as a request already on its way does; the next goes to the
+  new one.
+- A destination switched off while a worker holds one of its deliveries, and on again
+  before that worker reads or records, is still sent it: by the same attempt, by a
+  retry, or by the next claim once the lease has run out.
 - "Sent" means the receiver or relay accepted it; a later bounce is not seen.
 - An ending can reach a receiver that did not keep its opening (an attempt it
   answered with an error still counts as told).
