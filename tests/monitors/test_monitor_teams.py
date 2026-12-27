@@ -146,7 +146,7 @@ def test_a_monitor_with_no_contact_shows_null(db):
     """No API call reaches one yet: the answer as the serializer gives it."""
     create_monitor(None, name="nobody's")
 
-    shown = MonitorSerializer(Monitor.objects.get()).data
+    shown = MonitorSerializer(Monitor.objects.get(), context={"unrouted": set()}).data
 
     assert (shown["team"], shown["contact"]) == (None, None)
 
@@ -155,10 +155,11 @@ def test_a_monitor_with_no_contact_shows_null(db):
 def test_team_and_contact_come_with_the_monitors_query(
     api, team, django_assert_num_queries, count
 ):
+    """The six of the plain list (tests/monitors/test_latest_check.py)."""
     for n in range(count):
         create_monitor(name=f"m{n}", team=team if n % 2 else None)
 
-    with django_assert_num_queries(4):
+    with django_assert_num_queries(6):
         rows = api.get("/monitors/?limit=100").json()["results"]
 
     assert all(row["contact"]["email"] for row in rows)
@@ -219,15 +220,15 @@ def test_a_team_that_is_not_one_is_a_400_on_team(api, value, error):
 
 
 @pytest.mark.parametrize("count", [1, 20])
-def test_listing_a_teams_monitors_takes_five_queries_however_many(
+def test_listing_a_teams_monitors_takes_seven_queries_however_many(
     api, team, django_assert_num_queries, count
 ):
-    """The four of the plain list (tests/monitors/test_latest_check.py), and the team
+    """The six of the plain list (tests/monitors/test_latest_check.py), and the team
     looked up first: an id that is no team is a 400, not an empty page."""
     for n in range(count):
         create_monitor(name=f"m{n}", team=team)
 
-    with django_assert_num_queries(5):
+    with django_assert_num_queries(7):
         rows = api.get(f"/monitors/?team={team.pk}&limit=100").json()["results"]
 
     assert [row["team"]["name"] for row in rows] == ["ERP"] * count

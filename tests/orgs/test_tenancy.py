@@ -212,12 +212,13 @@ def test_a_public_path_runs_in_public_and_the_connection_comes_back(db, monkeypa
     assert current_schema() == schema_of("acme")
 
 
-# main's statements for the load test's requests: the token's user, then COUNT and the
-# page, or the monitor, the aggregate, whether an hour waits for its estimate and
-# coverage (over 30 days also how far the roll-up got).
+# The statements of the load test's requests, but the one that enters the organization:
+# the token's user, then COUNT, the page, its tags and the alert routes, or the monitor,
+# the aggregate, whether an hour waits for its estimate and coverage (over 30 days also
+# how far the roll-up got).
 # Nothing is rolled up here, as in the load test.
 LOAD_TEST_REQUESTS = [
-    pytest.param("/t/acme/monitors/", True, 3, id="monitor list"),
+    pytest.param("/t/acme/monitors/", True, 5, id="monitor list"),
     pytest.param("/t/acme/monitors/{pk}/uptime/", True, 5, id="uptime, 7 days"),
     pytest.param(
         "/t/acme/monitors/{pk}/uptime/?days=30", True, 6, id="uptime, 30 days"
@@ -262,10 +263,10 @@ def test_the_first_request_to_a_slug_looks_it_up_and_the_next_ones_do_not(
     create_monitor(alice)
     client = client_of(alice, "acme")
 
-    # SET public and the slug's lookup, then the four of every request.
-    with django_assert_num_queries(6):
+    # SET public and the slug's lookup, then the six of every request.
+    with django_assert_num_queries(8):
         client.get("/t/acme/monitors/")
-    with django_assert_num_queries(4):
+    with django_assert_num_queries(6):
         client.get("/t/acme/monitors/")
 
 
@@ -284,15 +285,15 @@ def test_a_slug_is_read_again_once_its_entry_is_too_old(
     monkeypatch.setattr(
         middleware, "clock", lambda: now + middleware.SLUG_CACHE_SECONDS - 0.001
     )
-    with django_assert_num_queries(4):
+    with django_assert_num_queries(6):
         client.get("/t/acme/monitors/")
     monkeypatch.setattr(
         middleware, "clock", lambda: now + middleware.SLUG_CACHE_SECONDS
     )
-    # SET public and the slug's lookup, then the four of every request.
-    with django_assert_num_queries(6):
+    # SET public and the slug's lookup, then the six of every request.
+    with django_assert_num_queries(8):
         client.get("/t/acme/monitors/")
-    with django_assert_num_queries(4):
+    with django_assert_num_queries(6):
         client.get("/t/acme/monitors/")
 
 

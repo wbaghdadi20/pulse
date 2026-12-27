@@ -98,14 +98,15 @@ def test_patch_answers_with_the_latest_check(api, monitor):
 
 
 @pytest.mark.parametrize("count", [1, 5])
-def test_listing_monitors_takes_four_queries_however_many_there_are(
+def test_listing_monitors_takes_six_queries_however_many_there_are(
     api, db, django_assert_num_queries, count
 ):
     """No N+1: SET search_path into the organization, the token's user with their
-    membership, COUNT, then one query for the page with every latest check in it."""
+    membership, COUNT, one query for the page with every latest check in it, then its
+    tags and the alert routes, for `routed`."""
     make_monitors(count)
 
-    with django_assert_num_queries(4):
+    with django_assert_num_queries(6):
         rows = api.get("/monitors/").json()["results"]
 
     assert [row["latest_check"]["ok"] for row in rows] == [False] * count

@@ -41,7 +41,9 @@ class OpenIncidents(ConflictError):
     deletion changes who hears that they ended. Asked again with confirm, it goes
     ahead."""
 
-    def __init__(self, count: int, named_by: RouteCounts) -> None:
+    def __init__(
+        self, count: int, named_by: RouteCounts, uncovered_monitors: int
+    ) -> None:
         incidents = "open incident" if count == 1 else "open incidents"
         super().__init__(
             f"This destination has {count} {incidents}. Send ?confirm=true to go ahead.",
@@ -49,6 +51,7 @@ class OpenIncidents(ConflictError):
             count=count,
             routes=named_by.routes,
             fallback_routes=named_by.fallback_routes,
+            uncovered_monitors=uncovered_monitors,
         )
         self.count = count
 
@@ -57,7 +60,7 @@ class DestinationInUse(ConflictError):
     """No incident is open, and enabled routes send to the destination: deleted, what
     they match may reach nobody. Asked again with confirm, it goes ahead."""
 
-    def __init__(self, named_by: RouteCounts) -> None:
+    def __init__(self, named_by: RouteCounts, uncovered_monitors: int) -> None:
         routes = (
             "1 route sends"
             if named_by.routes == 1
@@ -69,6 +72,7 @@ class DestinationInUse(ConflictError):
             count=0,
             routes=named_by.routes,
             fallback_routes=named_by.fallback_routes,
+            uncovered_monitors=uncovered_monitors,
         )
 
 

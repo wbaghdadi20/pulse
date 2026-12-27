@@ -15,7 +15,7 @@ from core.pagination import ReportPagination
 from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .breakdown import STATUS_CLASSES
-from .errors import DaysNotStoredYet, ReportTooSlow
+from .errors import DaysNotStoredYet, FilterTooSlow, ReportTooSlow
 from .models import Check
 from .reliability import DEFAULT_DAYS, MONTHS_BACK, NOTES, WINDOWS_DAYS
 from .serializers import (
@@ -96,6 +96,7 @@ SHOP = {
     },
     "state": "up",
     "stale": False,
+    "routed": True,
 }
 NEW_SHOP = {
     "name": "shop",
@@ -216,6 +217,14 @@ IN_MAINTENANCE = OpenApiParameter(
         "`maintenance_until` is ahead. `false`: the others."
     ),
 )
+ROUTED = OpenApiParameter(
+    "routed",
+    bool,
+    description=(
+        "`false`: the monitors whose `availability` incident would be told to no "
+        "destination of the organization or of the monitor. `true`: the others."
+    ),
+)
 LIMIT = openapi.limit_parameter("Monitors")
 OFFSET = openapi.offset_parameter("by id")
 AFTER = OpenApiParameter(
@@ -242,7 +251,8 @@ monitors_list = extend_schema(
         "check, whatever your role: every member reads them all. With `team`, "
         "those of one team, or those in none; with `in_maintenance`, those in a "
         "maintenance window, or the others; with `contact=none`, those nobody is "
-        "the contact of. Filters combine. Two kinds of page: without `after` "
+        "the contact of; with `routed=false`, those whose `routed` is false. "
+        "Filters combine. Two kinds of page: without `after` "
         "(`limit` and `offset`, or "
         "nothing) the answer has `count`, `next`, `previous` and `results`; with "
         "`after`, only `next` and `results`. Follow `next` until it is null."
@@ -253,6 +263,7 @@ monitors_list = extend_schema(
         TEAM,
         IN_MAINTENANCE,
         CONTACT,
+        ROUTED,
         LIMIT,
         OFFSET,
         AFTER,
@@ -261,17 +272,34 @@ monitors_list = extend_schema(
         200: MONITOR_PAGE,
         400: openapi.field_errors(
             "`team` is neither a team's id nor `none`, or no team of this "
-            "organization has that id; `in_maintenance` is neither true nor false; "
+            "organization has that id; `in_maintenance` or `routed` is neither true "
+            "nor false; "
             "`contact` is not `none`; or `after` is not a number of 0 or more.",
             bad_team={"team": [NOT_A_TEAM_FILTER]},
             unknown_team={"team": [UNKNOWN_TEAM]},
             bad_in_maintenance={"in_maintenance": ['"yes" is not a valid choice.']},
             bad_contact={"contact": ['"me" is not a valid choice.']},
+            bad_routed={"routed": ['"no" is not a valid choice.']},
             bad_after={
                 "after": ["Must be the id of the last row seen, or 0 to start."]
             },
         ),
         **TENANT_ERRORS,
+        429: openapi.tenant_throttled(
+            "Or, with `routed` only: matching the monitors takes longer than half a "
+            "second, or it and the organization's reliability reports took a second of "
+            "the last five, and Pulse is busy with another long request "
+            "(`long_reports_at_once`, as for `/t/<slug>/reliability/`).",
+            routed_while_busy={
+                "detail": "Request was throttled. Expected available in 5 seconds.",
+                "limit": "long_reports_at_once",
+            },
+        ),
+        503: openapi.error(
+            "With `routed` only: matching the monitors took too long. One team takes "
+            "less. Try again after `Retry-After` seconds.",
+            too_slow=FilterTooSlow().args[0],
+        ),
     },
     examples=[
         OpenApiExample(

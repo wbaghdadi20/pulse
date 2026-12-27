@@ -172,6 +172,13 @@ def change_destination(
     )
     if (target_changes or switched_on) and not recent_password:
         raise ReauthRequired()
+    # A new address alone leaves every route as it is.
+    switched_off = data.get("status") == DestinationStatus.INACTIVE
+    uncovered = (
+        router().uncovered_without(pk)
+        if target_changes and switched_off and not confirm
+        else 0
+    )
     with transaction.atomic():
         row = _locked(_alive(), pk)
         if (
@@ -196,7 +203,7 @@ def change_destination(
         if after == before and not resealed:
             return
         if resealed and not confirm:
-            _refuse_while_open(row)
+            _refuse_while_open(row, uncovered)
         with _name_taken_as_conflict(row.name):
             row.save(
                 update_fields=[
@@ -233,16 +240,17 @@ def change_destination(
 
 def delete_destination(actor: Actor, pk: int, *, confirm: bool = False) -> None:
     """Restorable for PULSE_GRACE_DAYS, on the database's clock. While it has open
-    incidents or an enabled route names it, only with `confirm`. Its pending deliveries are skipped; restoring it
-    brings none back."""
+    incidents or an enabled route names it, only with `confirm`. Its pending deliveries
+    are skipped; restoring it brings none back."""
     policy.require(actor, Action.MANAGE_DESTINATIONS)
+    uncovered = 0 if confirm else router().uncovered_without(pk)
     with transaction.atomic():
         row = _locked(_alive(), pk)
         if not confirm:
-            _refuse_while_open(row)
+            _refuse_while_open(row, uncovered)
             named_by = router().routes_to(row)
             if named_by.routes:
-                raise DestinationInUse(named_by)
+                raise DestinationInUse(named_by, uncovered)
         row.deleted_at = database_clock()
         row.purge_after = row.deleted_at + timedelta(days=settings.PULSE_GRACE_DAYS)
         row.save(update_fields=["deleted_at", "purge_after"])
@@ -298,10 +306,10 @@ def _locked(found: QuerySet[Destination], pk: int) -> Destination:
     return row
 
 
-def _refuse_while_open(row: Destination) -> None:
+def _refuse_while_open(row: Destination, uncovered: int) -> None:
     count = deliveries.open_count(row)
     if count:
-        raise OpenIncidents(count, router().routes_to(row))
+        raise OpenIncidents(count, router().routes_to(row), uncovered)
 
 
 def _opened_or_none(row: Destination) -> dict[str, Any] | None:

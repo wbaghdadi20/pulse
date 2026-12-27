@@ -59,8 +59,8 @@ def test_a_page_past_the_end_is_empty_not_an_error(api, monitors):
 
 def test_there_is_no_count_and_no_count_query(api, monitors, django_assert_num_queries):
     # Entering the organization (SET search_path), the token's user with their
-    # membership, then the page.
-    with django_assert_num_queries(3):
+    # membership, the page, then its tags and the alert routes, for `routed`.
+    with django_assert_num_queries(5):
         body = api.get("/monitors/?after=0&limit=2").json()
 
     assert set(body) == {"next", "results"}

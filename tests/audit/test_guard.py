@@ -155,6 +155,7 @@ EXEMPT: dict[str, str] = {
     "monitors.routes.list_routes": READS,
     "monitors.routes.route_by_id": READS,
     "monitors.routes.routes_to": READS,
+    "monitors.routes.uncovered_without": READS,
     "monitors.routes.lock_routes_naming": LOCKS,
     "monitors.routes.lock_routes_to": LOCKS,
     "orgs.purge.run": "each object's purge records itself",

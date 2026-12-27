@@ -1803,7 +1803,9 @@ row's lock, so one switched off meanwhile is not revived without it
 incidents, a new URL or address and a delete also need `?confirm=true` (409
 `open_incidents` otherwise), since its endings would go to the new address or
 nowhere. So does deleting one that an enabled route names (409 `destination_in_use`).
-Both answers hold counts only, after the role's `403` and the `404`. Switching a
+Both answers hold counts only (`uncovered_monitors` too: how many monitors would be left
+with no destination), after the role's `403` and the `404`: nobody but the owner and
+admins gets them. Switching a
 destination off never asks: it is the way to stop a leaked URL at once.
 
 The delivery log ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
@@ -1819,6 +1821,17 @@ part or domain alone, so only the log shows it. A monitor's alerts, which every
 member and key reads, name each destination (`name`, `layer`) and never where it
 points, and give that refusal's reply code only
 (`tests/monitors/test_alerts_view.py`).
+
+A monitor's routing preview ([ADR 0070](docs/adr/0070-alert-routes.md)), which every
+member and key reads too, names the destinations its next incident would reach (id,
+name, type, layer, route id, health as codes and times), never a URL or an address, not
+even shortened. Somebody's own destination is named only to that person, and to an owner
+or admin whose session has proven its second factor (`MANAGE_DESTINATIONS`); everyone
+else, and every API key whatever its role, gets a count of them. So a member can tell
+that a monitor's contact has a destination of their own, not which. `coverage`, `reason`
+and `standby` leave personal destinations out, so they read the same for every reader and
+do not tell that such a one is switched off or deleted
+(`tests/monitors/test_routing_preview.py`).
 
 **Sending a delivery again by hand** ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
 is the owner's and admins' too (`MANAGE_DESTINATIONS`, behind their second factor;

@@ -2,8 +2,9 @@
 
 - Status: accepted. Built 2026-12-26: the tables, who an opening goes to, an incident's
   severity, what a purge does to a route; then the organization's routes and a monitor's
-  severity through the API, the default route and its warning. Not built: tags, teams,
-  personal and monitors' own routes, fallback, `alert_mode`.
+  severity through the API, the default route and its warning; then the
+  preview of who would be told. Not built: tags, teams, personal and monitors' own
+  routes, fallback, `alert_mode`.
   Changed 2026-12-27, before the merge: filters are judged before a destination's state,
   and a destination's purge leaves the routes to it enabled.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database holds),
@@ -70,7 +71,7 @@ route sends to. In this order:
   line, `alert_not_routed`, with the alert's and the monitor's ids and the reason above.
 
 `monitors.routing.Routes.decide` is the one function that decides, for a real opening and
-for whatever will show in advance who would be told.
+for what shows in advance who would be told.
 
 ### Who manages the organization's routes
 
@@ -126,7 +127,14 @@ another organization's.
 An enabled route that names a destination says that somebody counts on it. Its deletion
 answers `409` `destination_in_use` unless the request has `?confirm=true`; while an
 incident is open, `open_incidents` comes first, as before. Both carry `count` (open
-incidents), `routes` (enabled ones) and `fallback_routes` (of those).
+incidents), `routes` (enabled ones), `fallback_routes` (of those) and
+`uncovered_monitors`: how many are `routed` now and would not be after the change, a
+backup that takes over counted. A new address alone leaves it at 0.
+
+`uncovered_monitors` matches every monitor of the organization, so it is worked out
+before the transaction: no lock waits for it. It can be a moment old, and it never
+decides the answer. It costs about what `?routed=` does (below): at most 170 ms with
+1,000 monitors and 712 ms with 5,000, once for each deletion not confirmed yet.
 
 | Request without `?confirm=true` | Answer |
 | --- | --- |
@@ -152,6 +160,111 @@ destination is restored.
 A route that a purge disabled is enabled only by a request that says `monitor_id` again,
 `null` for every monitor on purpose: its filter is gone, and enabling it as it is would
 send every monitor's alerts there.
+
+### Seeing it in advance
+
+`GET /t/<slug>/monitors/<id>/routing/` says who would be told if an incident of each kind
+opened now, by which route, and why no primary. Every monitor has `routed`: whether an
+availability incident would be told to a destination of the organization or of the
+monitor, a fallback one included. `?routed=false` lists those that would not.
+
+| Field, per kind | Says |
+| --- | --- |
+| `coverage` | `primary`, `fallback` (the backups in their place) or `none` |
+| `reason` | why no primary, as in the table above; null with `primary` |
+| `destinations` | those told at the opening, each by its route, with `fallback` true or false |
+| `standby` | the usable backups that a later failure of every primary may tell |
+| `personal_not_shown` | how many more are told: other people's own |
+
+- **The next incident, not the open one.** An open incident keeps its severity and its
+  ending reads no route, so neither it nor a maintenance window changes the answer.
+  `open_incidents` counts them: a route changed now is for the one after.
+- **The contact's own destination does not make a monitor `routed`.** It may be the only
+  one told; its person may be asleep or gone, and nobody else would know.
+- `routed` asks about availability alone: every monitor can go down, and only one with a
+  slow-response threshold can be slow. The preview answers for both kinds.
+- A deleted monitor's `routed` is `false`: it opens no incident.
+
+| Who sees a destination in it | Gives | Costs |
+| --- | --- | --- |
+| **The organization's and the monitor's own: every reader. A personal one: its person, the owner and admins; a count for everyone else, and for every API key** (chosen) | nobody takes a monitor for silent when a colleague hears of it; no personal name is shown | a member learns that the contact has a destination of their own |
+| Personal ones left out, uncounted | nothing learnt | a colleague is told and nobody can see that somebody is |
+| Every one named | the simplest rule | a personal destination's name is its person's words, and may say how to reach them |
+
+No answer has a URL or an address, not even the shortened form the owner and admins see
+(ADR 0046). An owner or admin whose session has not proven the second factor sees what a
+member does: `/destinations/` refuses them.
+
+| How a page knows `routed` | Gives | Costs |
+| --- | --- | --- |
+| **The page's monitors matched in memory, in two queries** (chosen): their tags, the routes | the rule of a real opening; the same cost for 1 or 100 monitors | each view must ask for it; one that forgets answers an error, never a wrong `false` |
+| A subquery in the monitors' query | no query more | the rules a second time, in SQL, free to disagree |
+| Stored on the monitor | a plain filter | every change of a route, a destination, a tag or a contact would rewrite monitors |
+
+`coverage`, `reason` and `standby` read the same for everybody: a colleague's own
+destination, on or off, changes none of them.
+
+`?routed=` matches every monitor the other filters leave, then reads the page. A monitor
+is compared with the organization's routes, its own and its contact's, never with another
+monitor's or person's: the work grows with monitors plus their own routes, not with one
+times the other. Measured on Postgres 16, the matching with its queries, medians of 5
+(of 3 at 5,000), 16 cores at a load of 13, so upper bounds:
+
+| Routes | 100 monitors | 1,000 | 5,000 |
+| --- | --- | --- | --- |
+| One without filters | 5 ms | 20 ms | 86 ms |
+| 20, with 2 tags each, none matching | 5 ms | 25 ms | 108 ms |
+| 200, with 2 tags each, none matching | 10 ms | 55 ms | 247 ms |
+| 200, with 100 tags each, none matching | 10 ms | 61 ms | 280 ms |
+| 200 without filters, all matching | 15 ms | 98 ms | 402 ms |
+| 1 of each monitor's own, none matching | 5 ms | 33 ms | 180 ms |
+| 10 of each monitor's own (the limit), none matching | 8 ms | 76 ms | 452 ms |
+| 10 of each of 50 contacts' own (the limit), none matching | 8 ms | 25 ms | 107 ms |
+| These limits together: 200 with 100 tags, 10 own, 10 of each contact | 23 ms | 126 ms | 559 ms |
+
+A page of 100 monitors costs 3 to 26 ms more for `routed`, whatever the organization's
+size. Reading a list of N unrouted monitors page by page matches all of them once a page.
+
+**It may not keep every API process.** An API process answers one request at a time and
+there are two, so a few such requests together would keep `/health` and every other
+organization waiting. `?routed=` counts as a report of ADR 0065, part 6: half a second in
+any process, a second in five for all of the organization's reports and filters together,
+then one of the places that leave a process free, else `429` `long_reports_at_once`; past
+20 s, `503`. The page and its count are read inside that time too. The list without
+`?routed=` is not held to it.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The reports' time, shared with them** (chosen) | one bound for all long reads of an organization; none of it is met under half a second a request and a second in five | a large one that reads its report may have to ask for the filter again, and the other way round |
+| A time of its own | neither waits for the other | twice the free time for each organization, so `/health` may wait longer |
+| Always in a place | simpler | a "check now" that hangs refuses everybody's filter |
+
+Two gunicorn processes, 100 routes, 20 clients asking for `?routed=false&limit=1` without
+a pause for 8 s; the longer of two runs, on a shared machine at a load of 15 on 16 cores:
+
+| Monitors | Longest wait of `/health` without the bound | with it | Filters answered without | with |
+| --- | --- | --- | --- | --- |
+| 1,000 | 0.9 s | 0.8 s | 200 to 208 | 108 to 122, the others `429` |
+| 5,000 | 2.7 s | 1.8 s (0.8 s in the other run) | 76 to 80 | 37 to 39, the others `429` |
+
+The median wait at 5,000 fell from 2.5 to 2.7 s to 0.4 s. With nobody else there, one
+filter took 0.13 to 0.2 s at 1,000 monitors and 0.26 to 0.28 s at 5,000, so it needed no
+place.
+
+`routed` asks for the whole decision, though the first usable route would answer it. A
+shortcut would be faster where many routes match (106 ms, not 417, with 200 without
+filters), and no faster in the worst case above, where reading the routes takes most of
+the time. It would also be a second reading of the rules, free to disagree.
+
+The warning `no_default_destination` does not say how many monitors are not `routed`.
+`GET /t/<slug>/` is read often, and the count costs more than the rest of its answer:
+
+| `GET /t/<slug>/`, 100 routes, medians of 15 | without the count | with it |
+| --- | --- | --- |
+| 1,000 monitors | 5 ms | 30 ms |
+| 5,000 monitors | 7 ms | 159 ms |
+
+`GET /t/<slug>/monitors/?routed=false&limit=1` has it, as `count`, for whoever asks.
 
 ## Options
 
@@ -374,9 +487,8 @@ What they add up to:
 - Whoever may change a monitor may lower its severity, and so take it out of a
   critical-only route. They could already change its URL or put it in maintenance.
   `monitor.updated` records it.
-- Nothing shows in advance who a monitor's alert would reach. The warning says only that
-  no route takes everything: critical-only and warning-only routes may still cover every
-  monitor there is.
+- Nothing bounds an organization's monitors yet, so nor the work of `?routed=`. Its time is
+  bounded: with enough monitors it is refused while Pulse is busy.
 - **A purged destination's emptied row stays, with its name**, while a route names it:
   an admin deletes the route, and the next night's purge the row, unless a delivery
   names it too. Its secret and its configuration are gone at the first purge.
@@ -393,7 +505,10 @@ What they add up to:
 - One release after this one: drop the triggers, their functions and
   `destinations.needs_route`, marked `# contract:`.
 - `alert_not_routed` lines in an organization that has destinations: somebody expects an
-  alert that no route sends. Show it where they look, not only in the log.
+  alert that no route sends, and did not see `routed`. Tell them, do not only show it.
+- An organization passes 5,000 monitors, or `GET /monitors/?routed=` shows over 300 ms:
+  match monitors that share a team, contact, tags, severity and mode once, or store the
+  answer.
 - Reading the routes shows in the time of an opening: more than 200 routes, or tags on
   most of them.
 - An alert storm in which first tries come later than 5 minutes: fewer destinations per

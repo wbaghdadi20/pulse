@@ -80,6 +80,7 @@ OPERATIONS = {
     ("get", "/t/{slug}/monitors/{id}/breakdown/"): "monitors_breakdown",
     ("post", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_create",
     ("get", "/t/{slug}/monitors/{id}/alerts/"): "monitors_alerts_list",
+    ("get", "/t/{slug}/monitors/{id}/routing/"): "monitors_routing_retrieve",
     ("get", "/t/{slug}/reliability/"): "reliability_report",
     ("get", "/t/{slug}/reliability/teams/"): "reliability_teams_list",
     ("get", "/t/{slug}/reliability/monitors/"): "reliability_monitors_list",
@@ -149,7 +150,7 @@ ERRORS = {
     "members_list": {"401", "403", "404", "429"},
     "members_partial_update": {"400", "401", "403", "404", "429"},
     "ownership_create": {"400", "401", "403", "404", "429"},
-    "monitors_list": {"400", "401", "404", "429"},
+    "monitors_list": {"400", "401", "404", "429", "503"},
     "monitors_create": {"400", "401", "403", "404", "409", "429", "503"},
     "monitors_retrieve": {"401", "404", "429"},
     "monitors_deleted_list": {"401", "404", "429"},
@@ -164,6 +165,7 @@ ERRORS = {
     "monitors_breakdown": {"400", "401", "404", "429"},
     "monitors_incidents_create": {"400", "401", "403", "404", "409", "429"},
     "monitors_alerts_list": {"400", "401", "404", "429"},
+    "monitors_routing_retrieve": {"401", "404", "429"},
     "reliability_report": {"400", "401", "404", "429", "503"},
     "reliability_teams_list": {"400", "401", "404", "429", "503"},
     "reliability_monitors_list": {"400", "401", "404", "429", "503"},
@@ -399,7 +401,14 @@ CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping", "deliveries_retry"}
 LIMITED = {"api_keys_create", "routes_create"}
 LIMITED_OR_TAKEN = {"destinations_create", "destinations_restore"}
 # What a change that asks for ?confirm=true would cut off.
-NEEDS_CONFIRM = {"detail", "code", "count", "routes", "fallback_routes"}
+NEEDS_CONFIRM = {
+    "detail",
+    "code",
+    "count",
+    "routes",
+    "fallback_routes",
+    "uncovered_monitors",
+}
 # Their 401 says what to do next with a `code`; /login's only for a second factor.
 CODED_401 = {"login_mfa"}
 

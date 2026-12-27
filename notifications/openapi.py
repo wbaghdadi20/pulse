@@ -90,6 +90,7 @@ OPEN_INCIDENTS = {
     "count": 2,
     "routes": 1,
     "fallback_routes": 0,
+    "uncovered_monitors": 0,
 }
 OPEN_INCIDENTS_TEXT = (
     "`open_incidents`: the destination was told of incidents that have not ended, "
@@ -103,11 +104,13 @@ IN_USE = {
     "count": 0,
     "routes": 3,
     "fallback_routes": 1,
+    "uncovered_monitors": 12,
 }
 IN_USE_TEXT = (
     "`destination_in_use`: no incident is open, and enabled routes send to it "
     "(`routes`, `fallback_routes` of them fallback): what they match may then reach "
-    "nobody. They stay, and send to it again once it is restored."
+    "nobody (`uncovered_monitors`). They stay, and send to it again once it is "
+    "restored."
 )
 BAD_CONFIRM = {"confirm": ["Must be a valid boolean."]}
 BAD_AFTER = {"after": ["Must be the id of the last row seen, or 0 to start."]}

@@ -493,9 +493,9 @@ def test_any_other_value_is_a_400(carol, value):
 
 def test_the_filter_costs_no_query_more(some_without, carol, django_assert_num_queries):
     client = as_(carol)
-    with django_assert_num_queries(4):
+    with django_assert_num_queries(6):
         client.get("/monitors/?limit=100")
-    with django_assert_num_queries(4):
+    with django_assert_num_queries(6):
         client.get("/monitors/?limit=100&contact=none")
 
 

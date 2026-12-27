@@ -794,7 +794,9 @@ so another organization's teams are out of reach (_Database_).
   value that is neither a team's id nor `none`, or an id that is no team here, is
   a 400 on `team`. `?in_maintenance=true` lists the monitors in a maintenance
   window now, `false` the others; `?contact=none` the monitors without a contact
-  (any other value is a 400). The filters combine.
+  (any other value is a 400); `?routed=false` the monitors whose outage no
+  destination of the organization or of the monitor would hear of, `true` the others
+  (_Alerts_, "Who would be told"). The filters combine.
 - **Reading teams**: `GET /t/<slug>/teams/` lists every team by name with how
   many people are in it and its leads, 20 a page by default (`?limit`, `?offset`);
   `GET /t/<slug>/teams/<id>/` adds its roster, everyone in it with their role
@@ -1293,13 +1295,14 @@ not alerted. At most 40 live ones (`max_organization_destinations` in
   changes: delete it and make another. While the destination has open incidents
   (it was told one opened and not yet that it ended), a new `url` or `to` also
   needs `?confirm=true`: without it the answer is `409`
-  `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2, "routes": 1, "fallback_routes": 0}`,
+  `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2, "routes": 1, "fallback_routes": 0, "uncovered_monitors": 0}`,
   since their endings would go to the new address. Setting `status` to
   `inactive` skips what it was still to be sent; `active` again sends none of it.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
   `?confirm=true` while it has open incidents (the same `409`) or an enabled route
   names it: without it, `409` `destination_in_use`, with how many do (`routes`, and
-  `fallback_routes` of them), since what they match may then reach nobody. In an
+  `fallback_routes` of them), since what they match may then reach nobody;
+  `uncovered_monitors` says how many monitors would go from `routed` true to false. In an
   emergency set `status` to `inactive` instead: that is never refused. What it was still
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
   with its `purge_after`, 30 days later (`PULSE_GRACE_DAYS`), and
@@ -1361,6 +1364,7 @@ exists.
   destination is active. Nothing refuses to change or delete the last one; while there is none,
   `GET /t/<slug>/` has a warning that every member and key sees:
   `{"code": "no_default_destination", "detail": "Alerts that match no route are not delivered."}`.
+  `GET /t/<slug>/monitors/?routed=false` lists the monitors that this leaves uncovered.
 - **Switched off by Pulse.** When the monitor a route names is purged, the route is
   disabled with `disabled_reason` `target_purged`, never widened. To enable it, send
   `monitor_id` in the same request, a monitor's id or `null` for every monitor.
@@ -2573,6 +2577,32 @@ least one attempt, or still being tried), even one whose URL changed since, and
 never to one added after: nobody there knew it had opened. A destination deleted
 or switched off since gets nothing (`skipped`).
 
+**Who would be told.** `GET /t/<slug>/monitors/<id>/routing/` answers it before
+anything breaks, for each kind of incident. It is decided as a real opening is.
+
+| Field | Says |
+| --- | --- |
+| `coverage` | `primary`: a route that is not a fallback one sends it. `fallback`: none of those can, and fallback routes do. `none` |
+| `reason` | Why not `primary`: `no_matching_route`; `destination_not_usable`, each matching route's destination is switched off or deleted; `no_own_route`, the monitor overrides the organization's routes and has no enabled one |
+| `destinations` | Those told when it opens, each with the route that sends there, its layer, its health and `fallback` |
+| `standby` | The active destinations of the matching fallback routes that are not told when it opens |
+
+- Everyone who reads the monitor reads it, API keys too. Destinations are named, never
+  where they point. Somebody's own destination is named to them, the owner and admins;
+  for everyone else, and for every key, it is only counted (`personal_not_shown`).
+- It is about the next incident. Those open already (`open_incidents`) keep their
+  severity and the destinations chosen when they opened. In a maintenance window none
+  opens; what the preview says holds again after it.
+- Every monitor has `routed`: whether an `availability` incident would be told to a
+  destination of the organization or of the monitor, a fallback one included.
+  Somebody's own destination does not count. `GET /t/<slug>/monitors/?routed=false`
+  lists those where it is false, and its `count` says how many they are. A deleted
+  monitor's is `false`.
+- `?routed=` matches every monitor to find a page, so it is held to the time of the
+  reliability reports, and shares it with them: over half a second, or after a second of
+  both in the last five, it needs Pulse free of other long requests, else `429` with
+  `Retry-After: 5` and `"limit": "long_reports_at_once"`; past 20 s, `503`.
+
 **Retries** are per delivery: _Sending to a destination_ says which answers stop
 them and how long they last. A *monitored target* being down is never a task
 failure: `run_check` records the result and finishes normally, so it is never
@@ -3605,7 +3635,8 @@ period; why, and what would repair the lost alert better:
   slow, or the lookups took their time of this minute (10 seconds for you or your API
   key, 15 for your organization). Nothing was
   saved; send it again after `Retry-After`. `long_reports_at_once`: a reliability report
-  that takes long, while another one, a "check now" or a slow lookup runs. A 429 on `/login` with the right password, from an
+  or a `GET /t/<slug>/monitors/?routed=` that takes long, while another one, a
+  "check now" or a slow lookup runs. A 429 on `/login` with the right password, from an
   address that has not tried 5 times: someone has made 10 wrong guesses at that
   email this minute. `GET /me/activity`, once logged in, shows them as
   `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts

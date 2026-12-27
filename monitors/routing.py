@@ -3,8 +3,9 @@ are read once; matching them runs no query. One function for real openings and f
 whoever asks who would be told. Endings go to those told the opening
 (notifications.services.notify_ending) and read no route."""
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections import defaultdict
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from django.contrib.postgres.expressions import ArraySubquery
@@ -12,7 +13,15 @@ from django.db.models import F, OuterRef, Q
 
 from notifications.models import DestinationStatus, Scope
 
-from .models import AlertMode, AlertRoute, Incident, MonitorTag, RouteLayer, RouteTag
+from .models import (
+    AlertMode,
+    AlertRoute,
+    Incident,
+    Monitor,
+    MonitorTag,
+    RouteLayer,
+    RouteTag,
+)
 from .reading import contact_may_read
 
 SCOPE_OF = {
@@ -108,8 +117,24 @@ class Decision:
 
 
 class Routes:
+    """The enabled ones by whose they are: an event is compared with the
+    organization's, its monitor's and its contact's, never with every monitor's."""
+
     def __init__(self, enabled: Iterable[Route]) -> None:
         self._enabled = sorted(enabled, key=lambda route: route.id)
+        self._organizations: list[Route] = []
+        self._backups: list[Route] = []
+        self._of_monitor: defaultdict[int | None, list[Route]] = defaultdict(list)
+        self._of_person: defaultdict[int | None, list[Route]] = defaultdict(list)
+        for route in self._enabled:
+            if route.layer == RouteLayer.MONITOR:
+                self._of_monitor[route.monitor_id].append(route)
+            elif route.layer == RouteLayer.PERSONAL:
+                self._of_person[route.member_id].append(route)
+            elif route.is_fallback:
+                self._backups.append(route)
+            else:
+                self._organizations.append(route)
 
     @classmethod
     def for_events(cls, events: Iterable[Event]) -> Routes:
@@ -130,7 +155,16 @@ class Routes:
                 | Q(layer=RouteLayer.PERSONAL, destination__membership_id__in=contacts)
                 | Q(layer=RouteLayer.MONITOR, monitor__in=monitors)
             )
-            .annotate(
+            .values(
+                "id",
+                "layer",
+                "destination_id",
+                "is_fallback",
+                "monitor_id",
+                "team_id",
+                "contact_id",
+                "incident_kind",
+                "min_severity",
                 member_id=F("destination__membership_id"),
                 destination_status=F("destination__status"),
                 destination_deleted_at=F("destination__deleted_at"),
@@ -142,19 +176,19 @@ class Routes:
         return cls(
             [
                 Route(
-                    id=row.pk,
-                    layer=row.layer,
-                    destination_id=row.destination_id,
-                    usable=row.destination_deleted_at is None
-                    and row.destination_status == DestinationStatus.ACTIVE,
-                    member_id=row.member_id,
-                    is_fallback=row.is_fallback,
-                    monitor_id=row.monitor_id,
-                    team_id=row.team_id,
-                    contact_id=row.contact_id,
-                    tag_ids=frozenset(row.tag_ids),
-                    incident_kind=row.incident_kind,
-                    min_severity=row.min_severity,
+                    id=row["id"],
+                    layer=row["layer"],
+                    destination_id=row["destination_id"],
+                    usable=row["destination_deleted_at"] is None
+                    and row["destination_status"] == DestinationStatus.ACTIVE,
+                    member_id=row["member_id"],
+                    is_fallback=row["is_fallback"],
+                    monitor_id=row["monitor_id"],
+                    team_id=row["team_id"],
+                    contact_id=row["contact_id"],
+                    tag_ids=frozenset(row["tag_ids"]),
+                    incident_kind=row["incident_kind"],
+                    min_severity=row["min_severity"],
                 )
                 for row in rows
             ]
@@ -163,27 +197,19 @@ class Routes:
     def decide(self, event: Event) -> Decision:
         """Filters come first, then whether a destination can be used: an alert that a
         filter leaves out is left out whatever became of the destination."""
-        own, organizations, backups, contacts = [], [], [], []
-        for route in self._enabled:
-            if not route.matches(event):
-                continue
-            if route.layer == RouteLayer.MONITOR:
-                own.append(route)
-            elif route.layer == RouteLayer.PERSONAL:
-                contacts.append(route)
-            elif route.is_fallback:
-                backups.append(route)
-            else:
-                organizations.append(route)
-        additive = event.mode == AlertMode.ADDITIVE
-        primaries = own + organizations if additive else own
+        its_own = self._of_monitor.get(event.monitor_id, [])
+        primaries = _matching(its_own, event)
+        if event.mode == AlertMode.ADDITIVE:
+            primaries += _matching(self._organizations, event)
+        backups = _matching(self._backups, event)
+        contacts = _matching(self._of_person.get(event.contact_id, []), event)
 
         reason = None
         shared = _usable(primaries)
         if not shared:
             if primaries:
                 reason = NotRouted.DESTINATION_NOT_USABLE
-            elif not additive and not self._has_its_own(event):
+            elif event.mode == AlertMode.OVERRIDE and not its_own:
                 reason = NotRouted.NO_OWN_ROUTE
             else:
                 reason, backups = NotRouted.NO_MATCHING_ROUTE, []
@@ -199,11 +225,18 @@ class Routes:
             ],
         )
 
-    def _has_its_own(self, event: Event) -> bool:
-        return any(
-            route.layer == RouteLayer.MONITOR and route.monitor_id == event.monitor_id
+    def without(self, destination_id: int) -> Routes:
+        """The same, had this destination been switched off."""
+        return Routes(
+            replace(route, usable=False)
+            if route.destination_id == destination_id
+            else route
             for route in self._enabled
         )
+
+
+def _matching(routes: Iterable[Route], event: Event) -> list[Route]:
+    return [route for route in routes if route.matches(event)]
 
 
 def _usable(routes: Iterable[Route]) -> list[Route]:
@@ -223,14 +256,30 @@ def _once_each(routes: Iterable[Route]) -> list[Match]:
 
 
 def event_of(incident: Incident) -> Event:
-    monitor = incident.monitor
-    tags = MonitorTag.objects.filter(monitor=monitor).values_list("tag_id", flat=True)
-    return Event(
-        monitor_id=monitor.pk,
-        team_id=monitor.team_id,
-        contact_id=monitor.contact_id,
-        tag_ids=frozenset(tags),
-        severity=incident.severity,
-        kind=incident.kind,
-        mode=monitor.alert_mode,
-    )
+    (opening,) = openings([incident.monitor], incident.kind)
+    return replace(opening, severity=incident.severity)
+
+
+# What openings() reads of a monitor, for a query that reads nothing else.
+MATCHED_FIELDS = ("team", "contact", "severity", "alert_mode")
+
+
+def openings(monitors: Collection[Monitor], kind: str) -> list[Event]:
+    """An incident of this kind opening now on each, at the monitor's severity. One
+    query, for their tags."""
+    tags: defaultdict[int, set[int]] = defaultdict(set)
+    links = MonitorTag.objects.filter(monitor__in=[monitor.pk for monitor in monitors])
+    for monitor_id, tag_id in links.values_list("monitor_id", "tag_id"):
+        tags[monitor_id].add(tag_id)
+    return [
+        Event(
+            monitor_id=monitor.pk,
+            team_id=monitor.team_id,
+            contact_id=monitor.contact_id,
+            tag_ids=frozenset(tags[monitor.pk]),
+            severity=monitor.severity,
+            kind=kind,
+            mode=monitor.alert_mode,
+        )
+        for monitor in monitors
+    ]

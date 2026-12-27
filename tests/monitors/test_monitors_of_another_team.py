@@ -37,6 +37,7 @@ BY_ID = [
     ("get", "monitor-uptime", None),
     ("get", "monitor-breakdown", None),
     ("get", "monitor-alerts", None),
+    ("get", "monitor-routing", None),
     ("post", "monitor-incidents", {"cause": "planted"}),
 ]
 # Routes for a deleted monitor, 404 on a live one: tests/monitors/test_restore.py.
@@ -125,14 +126,14 @@ def test_the_list_holds_every_monitor_of_the_organization(
 def test_reading_costs_the_same_queries_whatever_the_role_or_the_number(
     owner, carol, dan, erp, count, django_assert_num_queries
 ):
-    """SET search_path, the caller's membership, the count, the page: no team role
-    is read for a read."""
+    """SET search_path, the caller's membership, the count, the page, its tags and
+    the alert routes: no team role is read for a read."""
     for n in range(count):
         create_monitor(name=f"m{n}", team=erp if n % 2 else None)
 
     for caller in (owner, carol, dan):
         client = as_(caller)
-        with django_assert_num_queries(4):
+        with django_assert_num_queries(6):
             client.get("/monitors/?limit=100")
 
 

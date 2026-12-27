@@ -107,7 +107,8 @@ organization_retrieve = extend_schema(
         "organization is gone. With an API key: the key's role here, null for a "
         "team key, and `teams` its one team with its role there, or `[]`. "
         "`warnings` says what needs an owner or admin: `no_default_destination` "
-        "while no active destination has an enabled route without filters."
+        "while no active destination has an enabled route without filters; "
+        "`GET /t/<slug>/monitors/?routed=false` lists the monitors it leaves uncovered."
     ),
     tags=["organizations"],
     parameters=TENANT_PARAMETERS,

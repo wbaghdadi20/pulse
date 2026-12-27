@@ -5,16 +5,18 @@ what it has not been sent yet."""
 
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
 from audit.models import AuditEvent
-from monitors.models import AlertRoute
+from monitors import routes
+from monitors.models import AlertRoute, Monitor
 from notifications import services
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from notifications.secrets import credentials_of
 from orgs.models import Membership
-from tests.conftest import create_destination, create_route
+from tests.conftest import create_destination, create_monitor, create_route
 from tests.notifications.test_destinations import client_of, person
 
 pytestmark = pytest.mark.django_db
@@ -23,7 +25,7 @@ AT = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
 NEW_URL = {"url": "https://hooks.example.com/new"}
 
 
-def open_conflict(count: int) -> dict[str, object]:
+def open_conflict(count: int, uncovered: int = 0) -> dict[str, object]:
     incidents = "open incident" if count == 1 else "open incidents"
     return {
         "detail": f"This destination has {count} {incidents}. Send ?confirm=true to "
@@ -32,6 +34,7 @@ def open_conflict(count: int) -> dict[str, object]:
         "count": count,
         "routes": 1,
         "fallback_routes": 0,
+        "uncovered_monitors": uncovered,
     }
 
 
@@ -167,6 +170,7 @@ def in_use(detail: str, routes: int, fallback_routes: int) -> dict[str, object]:
         "count": 0,
         "routes": routes,
         "fallback_routes": fallback_routes,
+        "uncovered_monitors": 0,
     }
 
 
@@ -199,6 +203,86 @@ def test_the_409_counts_the_enabled_routes_and_which_are_fallback(admin, destina
     refused = admin.delete(f"/destinations/{destination.pk}/")
 
     assert refused.json() == in_use("3 routes send", 3, 1)
+
+
+# --- how many monitors it would leave uncovered -----------------------------------------
+
+
+@pytest.fixture
+def three_monitors(destination) -> None:
+    """Of three that this destination hears of, one has another to tell as well. A
+    fourth, deleted, alerts nobody."""
+    create_monitor(name="web")
+    create_monitor(name="shop")
+    elsewhere = create_monitor(name="erp")
+    create_route(create_destination("erp", routed=False), monitor=elsewhere)
+    Monitor.objects.filter(pk=create_monitor(name="old").pk).update(
+        deleted_at=AT, purge_after=AT
+    )
+
+
+def uncovered(response: Any) -> int:
+    assert response.status_code == 409, response.content
+    count: int = response.json()["uncovered_monitors"]
+    return count
+
+
+def test_the_409_says_how_many_monitors_only_this_destination_covers(
+    admin, destination, three_monitors
+):
+    path = f"/destinations/{destination.pk}/"
+
+    assert uncovered(admin.delete(path)) == 2
+    opened(destination, 1)
+    assert admin.delete(path).json() == open_conflict(1, uncovered=2)
+
+
+def test_what_it_never_covered_is_not_counted(admin, destination, three_monitors):
+    """Switched off already, it leaves nobody uncovered by going; the routes that name
+    it still ask."""
+    Destination.objects.filter(pk=destination.pk).update(status="inactive")
+
+    assert uncovered(admin.delete(f"/destinations/{destination.pk}/")) == 0
+
+
+def test_a_backup_that_takes_over_covers_them(admin, destination, three_monitors):
+    create_route(create_destination("backup", routed=False), is_fallback=True)
+
+    assert uncovered(admin.delete(f"/destinations/{destination.pk}/")) == 0
+
+
+def test_a_new_address_leaves_nobody_uncovered_unless_it_is_switched_off_too(
+    admin, destination, three_monitors
+):
+    opened(destination, 1)
+    path = f"/destinations/{destination.pk}/"
+    off = {**NEW_URL, "status": "inactive"}
+
+    assert uncovered(admin.patch(path, NEW_URL, format="json")) == 0
+    assert uncovered(admin.patch(path, off, format="json")) == 2
+
+
+def test_the_monitors_are_matched_before_anything_is_locked(
+    admin, destination, three_monitors, django_assert_max_num_queries
+):
+    with django_assert_max_num_queries(20) as ran:
+        admin.delete(f"/destinations/{destination.pk}/")
+
+    statements = [query["sql"] for query in ran.captured_queries]
+    matched = [n for n, sql in enumerate(statements) if 'FROM "monitors"' in sql]
+    locked = [n for n, sql in enumerate(statements) if "FOR NO KEY UPDATE" in sql]
+    assert matched and locked
+    assert max(matched) < min(locked)
+
+
+def test_a_confirmed_deletion_matches_no_monitor(admin, destination, monkeypatch):
+    def called(destination_id: int) -> int:
+        raise AssertionError("matched")
+
+    monkeypatch.setattr(routes, "uncovered_without", called)
+
+    path = f"/destinations/{destination.pk}/"
+    assert admin.delete(path + "?confirm=true").status_code == 204
 
 
 def test_one_no_enabled_route_names_is_deleted_without_a_confirmation(
