@@ -72,6 +72,19 @@ def unrouted(monitors: Collection[Monitor]) -> set[int]:
     return {event.monitor_id for event in events if not routes.decide(event).covered}
 
 
+def covered_only_by(destination_id: int) -> int:
+    """How many monitors `unrouted` would add, had this destination been switched off:
+    the organization's monitors decided twice, in three queries."""
+    monitors = Monitor.objects.only(*routing.MATCHED_FIELDS)
+    events = routing.openings(monitors, IncidentKind.AVAILABILITY)
+    routes = Routes.for_events(events)
+    without = routes.without(destination_id)
+    return sum(
+        routes.decide(event).covered and not without.decide(event).covered
+        for event in events
+    )
+
+
 def _destinations(matches: Iterable[Match]) -> dict[int, Destination]:
     """Read without where they point: no reader of a monitor is shown that."""
     return Destination.objects.only(

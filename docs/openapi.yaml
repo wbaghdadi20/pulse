@@ -12523,6 +12523,7 @@ paths:
                     count: 2
                     routes: 1
                     fallback_routes: 0
+                    uncovered_monitors: 0
                   summary: open incidents
           description: 'A live destination of the organization has this name, or a
             new URL was sent for a webhook whose sealed URL no configured key opens:
@@ -12748,6 +12749,7 @@ paths:
                     count: 2
                     routes: 1
                     fallback_routes: 0
+                    uncovered_monitors: 0
                   summary: open incidents
                 DestinationInUse:
                   value:
@@ -12757,13 +12759,15 @@ paths:
                     count: 0
                     routes: 3
                     fallback_routes: 1
+                    uncovered_monitors: 12
                   summary: destination in use
           description: '`open_incidents`: the destination was told of incidents that
             have not ended, and the change would send their end elsewhere or nowhere;
             `count` says how many. Send the request again with `?confirm=true` to
             go ahead. `destination_in_use`: no incident is open, and enabled routes
             send to it (`routes`, `fallback_routes` of them fallback): what they match
-            may then reach nobody. They stay, and send to it again once it is restored.'
+            may then reach nobody (`uncovered_monitors`). They stay, and send to it
+            again once it is restored.'
         '429':
           headers:
             Retry-After:
@@ -16852,12 +16856,19 @@ components:
         fallback_routes:
           type: integer
           description: How many of `routes` are fallback routes.
+        uncovered_monitors:
+          type: integer
+          description: How many monitors have `routed` true now and would have it
+            false after the change. 0 for a new address, whose routes stay, unless
+            the request also switches the destination off. Counted a moment before
+            the answer; it does not decide it.
       required:
       - code
       - count
       - detail
       - fallback_routes
       - routes
+      - uncovered_monitors
     NewApiKey:
       type: object
       description: 'The key just made, and the key itself: shown in this answer only.'

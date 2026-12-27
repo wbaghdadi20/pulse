@@ -401,7 +401,14 @@ CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping", "deliveries_retry"}
 LIMITED = {"api_keys_create", "routes_create"}
 LIMITED_OR_TAKEN = {"destinations_create", "destinations_restore"}
 # What a change that asks for ?confirm=true would cut off.
-NEEDS_CONFIRM = {"detail", "code", "count", "routes", "fallback_routes"}
+NEEDS_CONFIRM = {
+    "detail",
+    "code",
+    "count",
+    "routes",
+    "fallback_routes",
+    "uncovered_monitors",
+}
 # Their 401 says what to do next with a `code`; /login's only for a second factor.
 CODED_401 = {"login_mfa"}
 

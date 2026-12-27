@@ -1803,7 +1803,9 @@ row's lock, so one switched off meanwhile is not revived without it
 incidents, a new URL or address and a delete also need `?confirm=true` (409
 `open_incidents` otherwise), since its endings would go to the new address or
 nowhere. So does deleting one that an enabled route names (409 `destination_in_use`).
-Both answers hold counts only, after the role's `403` and the `404`. Switching a
+Both answers hold counts only (`uncovered_monitors` too: how many monitors would be left
+with no destination), after the role's `403` and the `404`: nobody but the owner and
+admins gets them. Switching a
 destination off never asks: it is the way to stop a leaked URL at once.
 
 The delivery log ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))

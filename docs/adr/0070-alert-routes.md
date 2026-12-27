@@ -127,7 +127,14 @@ another organization's.
 An enabled route that names a destination says that somebody counts on it. Its deletion
 answers `409` `destination_in_use` unless the request has `?confirm=true`; while an
 incident is open, `open_incidents` comes first, as before. Both carry `count` (open
-incidents), `routes` (enabled ones) and `fallback_routes` (of those).
+incidents), `routes` (enabled ones), `fallback_routes` (of those) and
+`uncovered_monitors`: how many are `routed` now and would not be after the change, a
+backup that takes over counted. A new address alone leaves it at 0.
+
+`uncovered_monitors` matches every monitor of the organization, so it is worked out
+before the transaction: no lock waits for it. It can be a moment old, and it never
+decides the answer. It costs about what `?routed=` does (below): at most 170 ms with
+1,000 monitors and 712 ms with 5,000, once for each deletion not confirmed yet.
 
 | Request without `?confirm=true` | Answer |
 | --- | --- |

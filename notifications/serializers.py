@@ -295,6 +295,12 @@ class NeedsConfirmSerializer(serializers.Serializer[Any]):
     fallback_routes = serializers.IntegerField(
         help_text="How many of `routes` are fallback routes."
     )
+    uncovered_monitors = serializers.IntegerField(
+        help_text="How many monitors have `routed` true now and would have it false "
+        "after the change. 0 for a new address, whose routes stay, unless the request "
+        "also switches the destination off. Counted a moment before the answer; it does "
+        "not decide it."
+    )
 
 
 # --- the delivery log (docs/adr/0063) --------------------------------------------------

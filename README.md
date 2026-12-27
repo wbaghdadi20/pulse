@@ -1295,13 +1295,14 @@ not alerted. At most 40 live ones (`max_organization_destinations` in
   changes: delete it and make another. While the destination has open incidents
   (it was told one opened and not yet that it ended), a new `url` or `to` also
   needs `?confirm=true`: without it the answer is `409`
-  `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2, "routes": 1, "fallback_routes": 0}`,
+  `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2, "routes": 1, "fallback_routes": 0, "uncovered_monitors": 0}`,
   since their endings would go to the new address. Setting `status` to
   `inactive` skips what it was still to be sent; `active` again sends none of it.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
   `?confirm=true` while it has open incidents (the same `409`) or an enabled route
   names it: without it, `409` `destination_in_use`, with how many do (`routes`, and
-  `fallback_routes` of them), since what they match may then reach nobody. In an
+  `fallback_routes` of them), since what they match may then reach nobody;
+  `uncovered_monitors` says how many monitors would go from `routed` true to false. In an
   emergency set `status` to `inactive` instead: that is never refused. What it was still
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
   with its `purge_after`, 30 days later (`PULSE_GRACE_DAYS`), and

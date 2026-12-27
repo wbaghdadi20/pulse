@@ -15,7 +15,7 @@ from hypothesis import given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
-from monitors import incident_rules, preview, routing, services
+from monitors import incident_rules, preview, routes, routing, services
 from monitors.models import (
     AlertMode,
     Incident,
@@ -660,6 +660,31 @@ def test_the_preview_is_what_a_real_opening_does(seed):
             assert {row.pk for row in rows} == {
                 monitor.pk for monitor in monitors if (monitor.pk in covered) == routed
             }
+        transaction.set_rollback(True)
+
+
+@hypothesis_settings(deadline=None, max_examples=30)
+@given(seed=st.integers(0, 2**32))
+def test_the_monitors_a_destination_alone_covers_are_those_its_switch_off_uncovers(
+    seed,
+):
+    def covered() -> set[int]:
+        return {row.pk for row in services.list_monitors(admin, routed=True)}
+
+    with transaction.atomic():
+        any_organization(random.Random(seed))
+        admin = Actor.of(person("admin@example.com"), SecondFactor.PROVEN)
+        before = covered()
+        for destination in Destination.objects.all():
+            said = routes.uncovered_without(destination.pk)
+            was = destination.status
+            Destination.objects.filter(pk=destination.pk).update(
+                status=DestinationStatus.INACTIVE
+            )
+            after = covered()
+            Destination.objects.filter(pk=destination.pk).update(status=was)
+            assert after <= before
+            assert said == len(before - after)
         transaction.set_rollback(True)
 
 

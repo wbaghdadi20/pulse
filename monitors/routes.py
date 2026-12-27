@@ -35,6 +35,7 @@ from orgs.models import Organization
 from orgs.policy import Action, Actor
 from orgs.tenancy import on_commit
 
+from . import preview
 from .errors import (
     RouteLostItsTarget,
     RouteNotFound,
@@ -282,6 +283,12 @@ def routes_to(destination: Destination) -> RouteCounts:
             fallback_routes=Count("pk", filter=Q(is_fallback=True)),
         )
     )
+
+
+def uncovered_without(destination_id: int) -> int:
+    if not destinations_routed().filter(destination_id=destination_id).exists():
+        return 0
+    return preview.covered_only_by(destination_id)
 
 
 def lock_routes_to(destination: Destination) -> None:

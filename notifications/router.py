@@ -36,6 +36,10 @@ class Router(Protocol):
     def routes_to(self, destination: Destination) -> RouteCounts:
         """With it locked, exact for a new route, which takes the same lock."""
 
+    def uncovered_without(self, destination_id: int) -> int:
+        """How many monitors only this destination covers. It reads every monitor: call
+        it before a transaction, so that no lock waits for it."""
+
     def lock_routes_to(self, destination: Destination) -> None:
         """Before its deliveries are locked: routes come first."""
 
