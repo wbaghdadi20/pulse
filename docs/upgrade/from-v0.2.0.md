@@ -227,30 +227,39 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   hourly `rolled up` line says `0 monitor days`, with no `roll_up_checks skipped` line in the same run:
   `docker compose logs worker | grep -E "rolled up|roll_up_checks skipped"` shows both
   ([OPERATIONS.md → Data retention](../OPERATIONS.md#data-retention)).
-- **The first three hourly runs after the upgrade take longer**, about 5 s more each for an organization of 500
-  monitors: they store the time v0.2.0's hourly sums stand for ([ADR 0065](../adr/0065-reports-by-time.md)). Until
-  then each read estimates it itself, the same way, so no figure changes when they run. `check_hours` roughly doubles
-  on disk and does not shrink; later rows reuse the space. After a rollback and a second upgrade, the first run also sums up again the
-  hours v0.2.0 did (6 s for two days of 500 monitors): measured, their figures can then move a little.
-- **An organization with hundreds of public monitors: make those three runs right after the upgrade.** The job runs at
-  ten past each hour, so by itself it needs two to three hours, and until then the status page is slow to compute. On a
-  development machine, with 91 days of checks every minute:
+- **The first hourly runs after the upgrade take longer.** The first three store the time v0.2.0's hourly sums stand for
+  ([ADR 0065](../adr/0065-reports-by-time.md)), and each stores 31 past days: 28 to 41 s a run for 1,190 monitors, where
+  a later one takes 3 s, and 75 to 150 s for 1,000 with 1 GB of memory for Postgres. Until then each read estimates that time itself, the same way, so no figure changes when they
+  run, but two things wait for them:
+  - the reports (`/t/<slug>/reliability/`) answer 503, `Some days of this period are not stored yet`, until the days of
+    their period are stored, the oldest first: after four runs where the monitors were 100 days old, 13 for 400 days;
+  - the public status page is slow to compute. On a development machine, with 91 days of checks every 30 s:
 
-  | Public monitors | Before the runs | After them |
-  | --- | --- | --- |
-  | 20 | 0.3 s | 0.15 s |
-  | 250 | 6.5 s | 1.1 s |
-  | 1,000 | 20 to 22 s | 6 s |
-  | 2,000 | 49 to 52 s | 13 s |
+    | Public monitors, memory of Postgres | v0.2.0 | Before the runs | After them |
+    | --- | --- | --- | --- |
+    | 200, 1 GB | 0.5 s | 5 s | 0.2 s |
+    | 1,000, 1 GB | 3 s | 43 to 50 s, up to 150 s on a busy machine | 0.8 s |
+    | 1,000, 4 GB | 1.5 s | 15 to 21 s | 0.8 s |
 
-  Each computation holds one of the `WEB_CONCURRENCY` (2) `api` processes, and gunicorn kills one after 60 s: by
-  these figures, from about 2,300 public monitors the page does not answer at all. On the Pulse host, once the new release runs, this makes
-  the three runs one after the other (about 1 minute for 1,000 monitors) and prints a `rolled up` line for each. After a
-  `roll_up_checks skipped` line, type it again: it is safe to repeat.
+    Each computation holds one of the `WEB_CONCURRENCY` (2) `api` processes, and gunicorn kills one after 60 s: with
+    about 1,000 public monitors on a small Postgres the page may not answer at all until the days are stored.
+
+  By itself the job runs once an hour. To have it done at once, on the Pulse host, in the checkout, after `make up`:
 
   ```bash
-  for run in 1 2 3; do deploy/release compose exec -T worker python manage.py shell -v 0 -c "from monitors.tasks import roll_up_checks; roll_up_checks()"; done
+  for run in $(seq 14); do
+    line=$(deploy/release compose exec -T worker python manage.py shell -v 0 -c "from monitors.tasks import roll_up_checks; roll_up_checks()" 2>&1 | grep -oE 'rolled up [^"]*|roll_up_checks skipped [^"]*')
+    echo "$line"
+    case "$line" in *skipped*) ;; *"and 0 monitor days"*) break ;; esac
+  done
   ```
+
+  Each pass prints its `rolled up` line, here and not in the worker's log; it stops once a line says `0 monitor days`, and
+  after 14 passes at the latest (about 2 minutes for 1,190 monitors, 100 days old; 4 to 8 for 1,000 with 1 GB for Postgres). It is safe to repeat. Nothing to undo.
+
+  `check_hours` roughly doubles on disk and does not shrink (680 MB to 1.4 GB for those 1,190 monitors, the whole
+  database 4.4 to 5.2 GB); later rows reuse the space. After a rollback and a second upgrade, the first run also sums up again the
+  hours v0.2.0 did (6 s for two days of 500 monitors): measured, their figures can then move a little.
 - **Rolling back to v0.2.0 keeps the new tables and columns**, and v0.2.0 ignores them. What v0.2.0 then does
   with soft-deleted monitors, deleted organizations, emptied destinations and slug holds, and why none of those
   migrations is unapplied, is in [README → Rolling back](../../README.md#rolling-back).
