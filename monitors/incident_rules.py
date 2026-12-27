@@ -388,8 +388,8 @@ def open_incident_for(
     )
     try:
         with transaction.atomic():
-            live = Monitor.objects.select_for_update(no_key=True).filter(pk=monitor.pk)
-            if not live.exists():
+            is_public = _locked(monitor.pk)
+            if is_public is None:
                 raise MonitorNotFound(monitor.pk)
             incident = Incident.objects.create(
                 monitor=monitor,
@@ -398,7 +398,8 @@ def open_incident_for(
                 **columns,
             )
             alerting.queue_alert(incident, Alert.Kind.OPENED)
-            status_page.invalidate()
+            if is_public:
+                status_page.invalidate()
             return incident
     except IntegrityError as exc:
         if violated_constraint(exc) == "uq_one_open_incident_per_kind":
@@ -411,6 +412,7 @@ def resolve_incident(incident: Incident, now: datetime | None = None) -> Inciden
     and no alert goes out. An incident ends once, whichever way. On the database
     clock, as it opened."""
     with transaction.atomic():
+        is_public = _locked(incident.monitor_id)
         resolved_at = now or database_clock()
         ended = Incident.objects.filter(
             pk=incident.pk, resolved_at__isnull=True
@@ -419,5 +421,17 @@ def resolve_incident(incident: Incident, now: datetime | None = None) -> Inciden
             incident.resolved_at = resolved_at
             incident.closed_reason = Incident.ClosedReason.RECOVERED
             alerting.queue_alert(incident, Alert.Kind.RESOLVED)
-            status_page.invalidate()
+            if is_public:
+                status_page.invalidate()
     return incident
+
+
+def _locked(monitor_id: int) -> bool | None:
+    """Whether the monitor is public, its row locked: what a caller read earlier may
+    have changed since. None once it is deleted."""
+    return (
+        Monitor.objects.select_for_update(no_key=True)
+        .filter(pk=monitor_id)
+        .values_list("is_public", flat=True)
+        .first()
+    )
