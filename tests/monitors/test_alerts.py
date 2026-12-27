@@ -9,11 +9,12 @@ answering by host. `send` runs a delivery's task as a message would.
 import hashlib
 import hmac
 import json
+import logging
 from datetime import timedelta
 
 import pytest
 from django.core import mail as django_mail
-from django.db import connection
+from django.db import connection, transaction
 from django.utils import timezone
 
 from monitors import alerting, incident_rules, services, tasks
@@ -123,6 +124,80 @@ def test_an_organization_without_destinations_records_the_alert_and_sends_nothin
     assert alert.notification_id is not None
     assert deliveries_of(alert) == []
     assert queued(published) == []
+
+
+def not_routed(caplog) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage().startswith("alert_not_routed")]
+
+
+def switch_off(destination: Destination) -> None:
+    Destination.objects.filter(pk=destination.pk).update(
+        status=DestinationStatus.INACTIVE
+    )
+
+
+@pytest.mark.parametrize("destinations", ["none", "inactive", "deleted"])
+def test_an_opening_that_reaches_nobody_is_one_warning_with_ids_only(
+    monitor, caplog, django_capture_on_commit_callbacks, destinations
+):
+    if destinations == "inactive":
+        switch_off(webhook("off", HOST))
+    if destinations == "deleted":
+        webhook("gone", HOST, deleted=True)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        incident = incident_rules.open_incident_for(monitor)
+
+    alert = Alert.objects.get(incident=incident)
+    (line,) = not_routed(caplog)
+    assert line.levelno == logging.WARNING
+    assert (
+        line.getMessage()
+        == f"alert_not_routed: alert {alert.pk}, no_active_destination"
+    )
+    assert {
+        name: getattr(line, name)
+        for name in ("alert_id", "incident_id", "monitor_id", "reason")
+    } == {
+        "alert_id": alert.pk,
+        "incident_id": incident.pk,
+        "monitor_id": monitor.pk,
+        "reason": "no_active_destination",
+    }
+
+
+def test_an_opening_that_reaches_a_destination_is_no_warning(
+    monitor, general, clock, published, caplog, django_capture_on_commit_callbacks
+):
+    switch_off(webhook("off", "off.acme.test"))
+
+    with django_capture_on_commit_callbacks(execute=True):
+        incident_rules.open_incident_for(monitor)
+
+    assert not_routed(caplog) == []
+
+
+def test_an_opening_that_reached_nobody_is_not_said_again(
+    monitor, caplog, django_capture_on_commit_callbacks
+):
+    with django_capture_on_commit_callbacks(execute=True):
+        incident = incident_rules.open_incident_for(monitor)
+    caplog.clear()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        assert alerting.queue_alert(incident, Alert.Kind.OPENED) is None
+        alerting.notify_alert(Alert.objects.get(incident=incident))
+        incident_rules.resolve_incident(incident)
+
+    assert not_routed(caplog) == []
+
+
+def test_an_opening_rolled_back_is_no_warning(monitor, caplog):
+    with pytest.raises(RuntimeError), transaction.atomic():
+        incident_rules.open_incident_for(monitor)
+        raise RuntimeError("the check's transaction fails")
+
+    assert not_routed(caplog) == []
 
 
 def test_resolving_goes_to_each_destination_told_the_opening(incident, general, clock):

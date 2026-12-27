@@ -70,9 +70,12 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
         "group_key": group_key_for_monitor(incident.monitor_id),
     }
     if alert.kind == Alert.Kind.OPENED:
+        destination_ids = routing.destinations_for(incident)
+        if not destination_ids and alert.notification_id is None:
+            _warn_not_routed(alert)
         notification = notifications.notify(
             **common,
-            destination_ids=routing.destinations_for(incident),
+            destination_ids=destination_ids,
             sequence=1,
             closes=False,
             occurred_at=incident.opened_at,
@@ -84,6 +87,22 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
     Alert.objects.filter(pk=alert.pk).update(notification=notification)
     alert.notification = notification
     return notification
+
+
+def _warn_not_routed(opening: Alert) -> None:
+    fields = {
+        "alert_id": opening.pk,
+        "incident_id": opening.incident_id,
+        "monitor_id": opening.incident.monitor_id,
+        "reason": "no_active_destination",
+    }
+    tenancy.on_commit(
+        lambda: log.warning(
+            "alert_not_routed: alert %d, no_active_destination",
+            opening.pk,
+            extra=fields,
+        )
+    )
 
 
 def close_alerts_of_deleted(
