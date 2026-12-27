@@ -43,9 +43,9 @@ PULSE_HSTS_SECONDS = env_int("PULSE_HSTS_SECONDS", default=31_536_000)
 if PULSE_HTTPS:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = True
-    # Docker's health check, monitors of /ready and Pulse's self-watch on
-    # /ready/pipeline and /ready/backups call the api directly, over HTTP.
-    SECURE_REDIRECT_EXEMPT = [r"^(health|ready|ready/pipeline|ready/backups)\Z"]
+    # Docker's health check, monitors of /ready, Pulse's self-watch on /ready/pipeline
+    # and /ready/backups and a scraper of /metrics call the api directly, over HTTP.
+    SECURE_REDIRECT_EXEMPT = [r"^(health|ready|ready/pipeline|ready/backups|metrics)\Z"]
     SECURE_HSTS_SECONDS = PULSE_HSTS_SECONDS
     CSRF_COOKIE_SECURE = True
 # includeSubDomains and preload: not before Pulse has a host name of its own.
@@ -143,8 +143,8 @@ WSGI_APPLICATION = "config.wsgi.application"
 # connect to a host that does not answer waits for the system's TCP timeout.
 # Also each signal's budget in /ready/pipeline (core/pipeline.py).
 PULSE_DEPENDENCY_TIMEOUT_S = env_int("PULSE_DEPENDENCY_TIMEOUT_S", default=2)
-# Shows what failed in /ready/pipeline and /ready/backups to `Authorization: Bearer
-# <it>`. Blank: to nobody.
+# Opens /metrics and shows what failed in /ready/pipeline and /ready/backups to
+# `Authorization: Bearer <it>`. Blank: to nobody.
 PULSE_METRICS_TOKEN = env_str("PULSE_METRICS_TOKEN", default="")
 # Read by the backup service (backup/backup.py); here, how old the last good dump may
 # get before /ready/backups fails.
@@ -330,14 +330,16 @@ SPECTACULAR_SETTINGS = {
     # Served by Pulse from drf-spectacular-sidecar, not from a CDN.
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
-    # The optional token of /ready/pipeline and /ready/backups (core/openapi.py).
+    # The token of /metrics, and the optional one of /ready/pipeline and
+    # /ready/backups (core/openapi.py).
     "APPEND_COMPONENTS": {
         "securitySchemes": {
             "metricsToken": {
                 "type": "http",
                 "scheme": "bearer",
-                "description": "`PULSE_METRICS_TOKEN`: shows what failed in "
-                "`/ready/pipeline` and `/ready/backups`. Nothing else accepts it.",
+                "description": "`PULSE_METRICS_TOKEN`: opens `/metrics` and shows "
+                "what failed in `/ready/pipeline` and `/ready/backups`. Nothing else "
+                "accepts it.",
             }
         }
     },

@@ -18,8 +18,8 @@ name>` lists them.
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames Django will serve. Include `api` if Pulse monitors itself. Blank (the default): none, so every request is refused. |
 | `WEB_CONCURRENCY`      | gunicorn worker processes in `api`. 1–50, default `2` (`pulse.E046`). Each needs about 200 MiB of `PULSE_API_MEMORY`: `768m` for `3`. One fewer "check now", slow DNS lookup or long reliability report runs at once, so none takes the last process; with `1`, each stops the API until it ends ([ADR 0010](adr/0010-check-deadline.md), [ADR 0015](adr/0015-ssrf-guard.md), [ADR 0065](adr/0065-reports-by-time.md), part 6). |
 | `PULSE_LOG_LEVEL`      | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, for every process. Defaults to `INFO`. |
-| `PULSE_DEPENDENCY_TIMEOUT_S` | Seconds to wait for Postgres (any connection) or Redis (the `/ready` ping) before calling it unreachable, and each signal's budget in `/ready/pipeline`. 1–10, default `2`. |
-| `PULSE_METRICS_TOKEN` | Shows what failed in `/ready/pipeline` and `/ready/backups` to `Authorization: Bearer <it>`. Blank (the default): to nobody. At least 32 characters (`pulse.E041`); generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. |
+| `PULSE_DEPENDENCY_TIMEOUT_S` | Seconds to wait for Postgres (any connection) or Redis (the `/ready` ping) before calling it unreachable, each signal's budget in `/ready/pipeline`, and each read's in `/metrics`. 1–10, default `2`. |
+| `PULSE_METRICS_TOKEN` | Opens `/metrics` ([HEALTH.md](HEALTH.md)) and shows what failed in `/ready/pipeline` and `/ready/backups` to `Authorization: Bearer <it>`. Blank (the default): to nobody, and `/metrics` is a 404. At least 32 characters (`pulse.E041`); generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. |
 | `POSTGRES_DB`          | Database name. Required.                                              |
 | `POSTGRES_USER`        | Database user. Required.                                              |
 | `POSTGRES_PASSWORD`    | Database password. Required.                                          |
