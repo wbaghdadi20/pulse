@@ -172,8 +172,10 @@ sum up hours and delete checks during a build, and no figure moves.
   previous release makes, for a deleted monitor, are missing from the p95 when the hourly job began
   a run after that day: it stores nothing for it. Accepted: Pulse was not to make those checks, and
   their days count in no share.
-- **A check saved after its day was stored** is not in the day (ADR 0055), so not on the page.
-  Nor was it before: its hour was summed up already.
+- **A check saved after its day was stored** is not in the day (ADR 0055), so not on the page,
+  which then agrees with the report. Before, it was not on the page either once its hour was
+  summed up. After hours without any check in the organization it was: they stay open until the
+  next check. It takes a check saved a day late, which does not happen in normal operation.
 - With `PULSE_RAW_CHECK_DAYS` at 90 or more the p95 is exact, read from every check, and that
   part of the build is as long as it was.
 
