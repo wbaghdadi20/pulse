@@ -14,6 +14,7 @@ there.
 
 import fcntl
 import ipaddress
+import logging
 import os
 import socket
 import tempfile
@@ -69,6 +70,7 @@ from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_publ
 from teams.models import Team, TeamMember, TeamRole
 from tests import loopback
 from tests.after_commit_guard import after_commit_guard  # noqa: F401  (autouse)
+from tests.written_log import Written
 
 # Property tests: a fast everyday profile, a thorough one for CI.
 # Select with HYPOTHESIS_PROFILE=ci pytest
@@ -487,10 +489,12 @@ def as_the_worker(
     schema: str,
     *args: Any,
     time_limit: int | None = None,
+    expires: datetime | None = None,
 ) -> Any:
     """Run one message for `schema` the way the worker does, not in place: with
     Redis, the message's headers arrive merged into the task's request. `time_limit`
-    is the hard limit the message carries, as `apply_async(time_limit=...)` sets."""
+    is the hard limit the message carries, as `apply_async(time_limit=...)` sets, and
+    `expires` when it expires."""
     from celery.app.trace import build_tracer
 
     run = build_tracer(task.name, task, eager=False, app=task.app)
@@ -502,6 +506,8 @@ def as_the_worker(
     }
     if time_limit is not None:
         request["timelimit"] = (time_limit, None)
+    if expires is not None:
+        request["expires"] = expires.isoformat()
     return run(task_id, list(args), {}, request)
 
 
@@ -1114,6 +1120,25 @@ def _observation(
     return Observation(
         status_code=status_code, latency_ms=latency_ms, transport_error=error_type
     )
+
+
+@pytest.fixture
+def level() -> str:
+    """PULSE_LOG_LEVEL for `written`: parametrize it to change it."""
+    return "INFO"
+
+
+@pytest.fixture
+def written(level: str) -> Iterator[Written]:
+    """Every line from now on, as a process writes it."""
+    log = Written(level)
+    root = logging.getLogger()
+    before = root.level
+    root.addHandler(log.handler)
+    root.setLevel(level)
+    yield log
+    root.setLevel(before)
+    root.removeHandler(log.handler)
 
 
 @pytest.fixture

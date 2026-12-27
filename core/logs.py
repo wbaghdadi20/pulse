@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from celery import Task, current_task
+from celery.app.trace import LOG_RECEIVED, LOG_SUCCESS
 from celery.signals import before_task_publish, task_postrun, task_prerun
 from pythonjsonlogger.core import RESERVED_ATTRS
 
@@ -84,6 +85,21 @@ class ContextFilter(logging.Filter):
         return True
 
 
+# The tasks that write their own line when there is something to say.
+SPEAK_FOR_THEMSELVES = frozenset({"monitors.tasks.run_check"})
+
+
+class RoutineTaskFilter(logging.Filter):
+    """Drops Celery's "received" and "succeeded" lines of those tasks, which would be
+    most of the log (docs/adr/0017, amended 2026-12-27). Celery's lines about a
+    failure, a kill or a discarded message stay."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.msg not in (LOG_RECEIVED, LOG_SUCCESS):
+            return True
+        return getattr(record, "data", {}).get("name") not in SPEAK_FOR_THEMSELVES
+
+
 # A task queued while a request is being served takes the request's id with it, in
 # the message headers, so the worker's lines can be found by the same id. A task
 # that beat queued has none.
@@ -119,7 +135,10 @@ def logging_config(level: str) -> dict[str, Any]:
     return {
         "version": 1,
         "disable_existing_loggers": False,
-        "filters": {"context": {"()": "core.logs.ContextFilter"}},
+        "filters": {
+            "context": {"()": "core.logs.ContextFilter"},
+            "routine_tasks": {"()": "core.logs.RoutineTaskFilter"},
+        },
         "formatters": {
             "json": {
                 "()": "pythonjsonlogger.json.JsonFormatter",
@@ -138,7 +157,9 @@ def logging_config(level: str) -> dict[str, Any]:
                 "formatter": "json",
                 # On the handler, not on a logger: a logger's filters are skipped
                 # for records that reach it from a child logger.
-                "filters": ["context"],
+                "filters": (
+                    ["context"] if level == "DEBUG" else ["routine_tasks", "context"]
+                ),
             },
             "null": {"class": "logging.NullHandler"},
         },

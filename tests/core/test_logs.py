@@ -86,7 +86,7 @@ def test_a_record_logged_outside_a_request_has_no_request_id_key():
 def test_the_filter_is_on_the_handler_so_every_logger_passes_it():
     config = logging_config("INFO")
 
-    assert config["handlers"]["stdout"]["filters"] == ["context"]
+    assert "context" in config["handlers"]["stdout"]["filters"]
     assert config["root"]["handlers"] == ["stdout"]
 
 
