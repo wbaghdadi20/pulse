@@ -51,6 +51,10 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
     `/etc/docker/daemon.json` still apply.
   - an agent reads Docker's log files: set `PULSE_LOG_DRIVER=json-file`, with a limit in `/etc/docker/daemon.json`.
 
+  **A healthy check no longer writes a log line.** An alarm or a script that waits for `outcome=up`, or for Celery's
+  `received` and `succeeded` lines of `run_check`, in the worker's log finds nothing: use `/ready/pipeline`
+  ([OPERATIONS.md → What a check writes](../OPERATIONS.md#what-a-check-writes)).
+
   The upgrade replaces the containers, and Docker deletes the old ones' logs with them: save first what you still
   need, before the checkout moves to the new version:
   `(umask 077; docker compose -f compose.yaml -f compose.release.yaml logs --no-color api worker beat > pulse-v0.2.0.log)`,

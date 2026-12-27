@@ -4,20 +4,26 @@ Arguments cross the broker as JSON, so tasks take ids, never model instances, an
 load the row fresh: it may have changed since the message was queued.
 """
 
-from typing import Any
+import logging
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any, NamedTuple
 
 import redis
 from celery import Task, shared_task
-from celery.signals import task_failure, task_postrun
+from celery.app.task import Context
+from celery.exceptions import TimeLimitExceeded
+from celery.signals import task_failure, task_postrun, task_revoked, task_success
 from celery.utils.log import get_task_logger
 from django.db import transaction
 from django.db.models.expressions import RawSQL
+from django.utils import timezone
 
 from orgs.tenancy import current_organization, current_schema, in_each_organization
 
 from . import alerting, folding, locks, progress, retention, rollup, services
 from .errors import MonitorNotFound
-from .models import MAX_TIMEOUT_S, Alert, Monitor
+from .models import MAX_TIMEOUT_S, Alert, CheckOutcome, Monitor
 
 log = get_task_logger(__name__)
 
@@ -59,16 +65,23 @@ def _record_queued() -> None:
         log.warning("could not record queued checks for /ready/pipeline", exc_info=True)
 
 
+class Checked(NamedTuple):
+    monitor_id: int
+    outcome: str
+    error_type: str | None
+    timeout_s: int
+
+
 @shared_task(time_limit=CHECK_TIME_LIMIT_S)
-def run_check(monitor_id: int) -> None:
+def run_check(monitor_id: int) -> Checked | None:
     """Check one monitor, unless another worker is checking it right now."""
     key = lock_key(monitor_id)
     token = locks.acquire(key, CHECK_LOCK_TTL_S)
     if token is None:
         log.info("monitor %d is already being checked, skipping", monitor_id)
-        return
+        return None
     try:
-        _check(monitor_id)
+        return _check(monitor_id)
     finally:
         if not locks.release(key, token):
             log.warning(
@@ -81,8 +94,88 @@ def run_check(monitor_id: int) -> None:
 @task_postrun.connect
 @task_failure.connect
 def a_check_ended(sender: Task[Any, Any] | None = None, **kwargs: Any) -> None:
-    if sender is not None and sender.name == run_check.name:
+    if _is_a_check(sender):
         progress.finished()
+
+
+@task_success.connect
+def a_check_was_made(
+    sender: Task[Any, Any] | None = None,
+    result: Checked | None = None,
+    runtime: float = 0,
+    **kwargs: Any,
+) -> None:
+    """`runtime` is the whole task's, what came before and after the check included."""
+    if sender is None or not _is_a_check(sender) or result is None:
+        return
+    late = _is_after(sender.request.expires)
+    # Longer than its target may take: held up in Pulse itself, which no row says.
+    held_up = runtime > result.timeout_s
+    routine = result.outcome == CheckOutcome.UP and not held_up and not late
+    log.log(
+        logging.DEBUG if routine else logging.INFO,
+        "monitor %d outcome=%s error=%s in %.1f s%s",
+        result.monitor_id,
+        result.outcome,
+        result.error_type,
+        runtime,
+        ", after its next check was due" if late else "",
+    )
+
+
+def _is_after(expires: object) -> bool:
+    """A message carries the time it expires as text (celery-types says a number)."""
+    return isinstance(expires, str) and timezone.now() >= datetime.fromisoformat(
+        expires
+    )
+
+
+_last_killed: str | None = None
+
+
+# For a kill, a lost process and an expired message, Celery's own line has at most
+# the task's id, and no other line ties that id to a monitor.
+@task_failure.connect
+def a_check_failed(
+    sender: Task[Any, Any] | None = None,
+    task_id: str | None = None,
+    args: Sequence[Any] = (),
+    exception: BaseException | None = None,
+    **kwargs: Any,
+) -> None:
+    global _last_killed
+    if _is_a_check(sender):
+        # Celery sends a kill at the hard limit twice in a row: on_failure, on_timeout.
+        if isinstance(exception, TimeLimitExceeded):
+            if task_id == _last_killed:
+                return
+            _last_killed = task_id
+        log.error(
+            "monitor %s: its check ended without a result: %r", _named(args), exception
+        )
+
+
+@task_revoked.connect
+def a_check_was_discarded(
+    sender: Task[Any, Any] | None = None,
+    request: Context | None = None,
+    expired: bool = False,
+    **kwargs: Any,
+) -> None:
+    if _is_a_check(sender) and expired and request is not None:
+        log.warning(
+            "monitor %s: its check waited in the queue for a whole interval and was "
+            "not run",
+            _named(request.args or ()),
+        )
+
+
+def _is_a_check(sender: Task[Any, Any] | None) -> bool:
+    return sender is not None and sender.name == run_check.name
+
+
+def _named(args: Sequence[Any]) -> Any:
+    return args[0] if args else "unknown"
 
 
 def lock_key(monitor_id: int) -> str:
@@ -90,22 +183,19 @@ def lock_key(monitor_id: int) -> str:
     return f"lock:{current_schema()}:monitor:{monitor_id}"
 
 
-def _check(monitor_id: int) -> None:
+def _check(monitor_id: int) -> Checked | None:
     try:
         monitor = Monitor.objects.select_related("team").get(pk=monitor_id)
     except Monitor.DoesNotExist:
         log.info("monitor %d was deleted before its check ran", monitor_id)
-        return
+        return None
     try:
         result = services.check_monitor(monitor)
     except MonitorNotFound:
         log.info("monitor %d was deleted before its check ran", monitor_id)
-        return
-    log.info(
-        "monitor %d outcome=%s error=%s",
-        monitor_id,
-        result["outcome"],
-        result["error_type"],
+        return None
+    return Checked(
+        monitor_id, result["outcome"], result["error_type"], monitor.timeout_s
     )
 
 

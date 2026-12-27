@@ -3334,16 +3334,9 @@ sleep 5; time docker compose stop worker
 | 80 s (the setting)  | 16.8 s      | 0             | finished and saved, 20,005 ms  | released                |
 | 5 s                 | 5.4 s       | 137 (SIGKILL) | no row                         | left, 79 s still to run |
 
-With 80 s, the worker's log, reduced to time and message (`worker: Warm shutdown`
-is printed by Celery, not logged, so in the real output it is the one line that
-is not JSON):
-
-```
-08:03:39 Task monitors.tasks.run_check[229b3530-...] received
-worker: Warm shutdown (MainProcess)
-08:03:59 monitor 8 outcome=up error=None
-08:03:59 Task monitors.tasks.run_check[229b3530-...] succeeded in 20.019698635005625s: None
-```
+With 80 s, the worker's log says `worker: Warm shutdown (MainProcess)` and nothing
+about the check: it was `up`, and a healthy check writes no line
+([docs/OPERATIONS.md, _What a check writes_](docs/OPERATIONS.md#what-a-check-writes)).
 
 The stop returned when the check was done, not after 80 s. With 5 s the check was
 killed with nothing saved, and its lock outlived it: the next check of that
