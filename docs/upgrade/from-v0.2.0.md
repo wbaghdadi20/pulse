@@ -42,6 +42,19 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY` and
   `PULSE_PROXY_MEMORY`, `PULSE_WORKER_CONCURRENCY`, and the optional TLS proxy's `PULSE_DOMAIN`,
   `PULSE_PROXY_TLS` and ports (off unless `COMPOSE_PROFILES=proxy`).
+- **Container logs now have a limit, and Compose chooses the log driver (`PULSE_LOG_DRIVER`, default `local`).**
+  Docker keeps the newest 100 MB of each container's log; v0.2.0 left the choice to the host, whose usual default,
+  `json-file`, deletes nothing. Two hosts must act before the upgrade
+  ([OPERATIONS.md → How long logs are kept](../OPERATIONS.md#how-long-logs-are-kept)):
+  - `docker info --format '{{.LoggingDriver}}'` prints another driver than `json-file` or `local`: Pulse's logs go to a
+    store of yours, and would stop going there. Set `PULSE_LOG_DRIVER` to that name in `.env`; the options in
+    `/etc/docker/daemon.json` still apply.
+  - an agent reads Docker's log files: set `PULSE_LOG_DRIVER=json-file`, with a limit in `/etc/docker/daemon.json`.
+
+  The upgrade replaces the containers, and Docker deletes the old ones' logs with them: save first what you still
+  need, before the checkout moves to the new version:
+  `(umask 077; docker compose -f compose.yaml -f compose.release.yaml logs --no-color api worker beat > pulse-v0.2.0.log)`,
+  a file only you can read. Not `postgres`'s, which can hold password hashes (_Database and migration_, below).
 - **The template's `PULSE_BACKUP_INTERVAL_HOURS` is now 1** (hourly). An existing `.env` keeps its own value;
   change it if hourly dumps are wanted. Off-site copies are optional, set in `.env.backup`
   ([ADR 0052](../adr/0052-offsite-backups.md)).
@@ -185,8 +198,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   after a rollback to v0.2.0, which published no `pulse-backup`
   ([DEPLOY.md → Rolling back](../DEPLOY.md#rolling-back)).
 - **`postgres` and `redis` restart once, at `make preflight`** (at `make up` if you skip it): both have a new image,
-  the same versions with Debian's security fixes, `redis` a memory limit and `postgres` 256 MB of shared memory, taken
-  from the host only as it fills
+  the same versions with Debian's security fixes, and a log limit; `redis` also gets a memory limit and `postgres`
+  256 MB of shared memory, taken from the host only as it fills
   ([DEBUGGING.md → Postgres's shared memory fills up](../../DEBUGGING.md#postgress-shared-memory-fills-up)). Their
   volumes are kept. v0.2.0 is still the version that runs, and for those seconds (4 on a small database; a large or busy one can take longer to
   stop):
