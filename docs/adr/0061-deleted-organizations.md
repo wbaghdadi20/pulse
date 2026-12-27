@@ -575,8 +575,8 @@ organization's row and rows are locked, so no other organization waits.
 - **An owner who left the customer but can still log in gets every owner right back**:
   they can delete it again, or hand it to someone else. No command takes ownership from
   them. The runbook has the operator ask before restoring, and have them transfer it
-  right after when they agree; that leaves them an admin, whom the new owner makes a
-  member.
+  right after when they agree; that leaves them an admin, whom the new owner
+  removes (ADR 0014, amended 2026-12-26).
 - An operator cannot undo a restore: only its owner deletes it again.
 - An organization with no owner with an account is purged at its `purge_after`. A
   deactivated account counts as none: `make deactivate-user` closes the account of a

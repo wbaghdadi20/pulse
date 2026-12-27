@@ -217,7 +217,7 @@ membership does not end, so a restore finds its owner.
 ### How much one removal does
 
 It grows with what the person holds, which nothing limits today, but not in
-statements: 14 to 16 of them, whatever the number of monitors, teams and invites
+statements: 14 to 18 of them, whatever the number of monitors, teams and invites
 (`test_a_removal_makes_as_many_statements_whatever_they_hold`).
 
 | Monitors they are the contact of | Teams | Statements | Time |
@@ -228,6 +228,7 @@ statements: 14 to 16 of them, whatever the number of monitors, teams and invites
 | 1,000 | 100 | 16 | 105 to 148 ms |
 | 10,000 | 1,000 | 16 | 639 to 752 ms |
 
+With no invite to revoke; revoking any adds 2 statements, one `UPDATE` and one `INSERT`.
 Measured 2026-12-26, two runs each, Postgres 16 in Docker on a 16-core development
 host that other work shared: the growth is the evidence, not the milliseconds.
 
@@ -250,7 +251,7 @@ BY 2 DESC LIMIT 5`.
 - The previous release knows neither column. While a release rolls, and after a
   rollback to it, a removed person is a member again, until this release runs again. A
   deactivated account stays closed, having no password. What they did meanwhile stays, and no second
-  removal clears it: docs/upgrade/from-v0.3.0.md says how to list and clear it.
+  removal clears it: docs/upgrade/from-v0.2.0.md says how to list and clear it.
 - A deactivation has no undo, and an account is never deleted.
 - A removed person keeps what they copied: monitors' URLs, API keys.
 - An invite to another address of theirs still works: Pulse cannot tell that two
