@@ -753,7 +753,7 @@ error.
 ## A healthy target's checks fail now and then
 
 First see whether the worker itself stood still: a cloud host moved to another machine, a paused container, a host that
-swaps. In the checkout the stack runs from:
+swaps or is short of CPU. In the checkout the stack runs from:
 
 ```bash
 docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.message | test("stood still")) | [.time, .organization, .message]'
@@ -762,12 +762,20 @@ docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.messa
 prints, for example,
 `["2026-12-27T13:00:00.123456+00:00","acme","monitor 7: the worker stood still for 1503 ms during its check (timeout), checking again"]`.
 
-- **Lines at the times of the failures**: the host pauses. `checking again`: the second result was saved
-  ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27), so the target failed twice, or the worker stood
-  still twice. `no time to check again` (a `timeout_s` of 20 s or more, or a very long pause): the failure may be the
-  pause's. Lines on most days are the host's to solve: its provider's
-  maintenance log, and `vmstat 5` on the host, whose `si` and `so` above 0 mean it swaps.
-- **No line**: the worker ran for at least half of the check, so look at the target and the network first.
+- **Lines at the times of the failures**: the host pauses, or is short of CPU. The end of the line says what Pulse did
+  ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27):
+  - `checking again`: the second result was saved, so the target failed twice, or the worker stood still twice.
+  - `no time to check again` (a `timeout_s` of 20 s or more, or a very long pause): the failure may be the pause's.
+  - `not checking again: the monitor changed meanwhile`: it was edited or deleted during the check.
+
+  Lines on most days are the host's to solve. Run `vmstat 5` on it: `si` and `so` above 0 mean it swaps; `r` above its
+  number of CPUs, that it is short of CPU; `st` above 0, that its provider gives the CPU to others. If all are quiet,
+  see the provider's maintenance log.
+- **No line, and the checks failed with `timeout` or were slow**: the worker stood still for less than 200 ms, or for
+  no more than half of the check, so look at the target and the network first.
+- **No line, and another cause** (`error`, `tls`, `dns`): the worker does not say whether it stood still. A target can hang
+  up on a worker that stopped for longer than the target waits for a client, so look for lines of other monitors at the
+  same time.
 
 ## An alert did not reach a destination
 

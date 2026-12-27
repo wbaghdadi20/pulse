@@ -205,13 +205,20 @@ DEGRADED = Verdict(CheckOutcome.DEGRADED, None)
     ],
 )
 def test_a_long_standstill_explains_only_a_verdict_about_time(found, ours):
-    seen = Observation(status_code=None, latency_ms=1000)
+    seen = Observation(status_code=None, latency_ms=1000, stood_still_ms=900)
 
-    assert may_be_our_pause(found, seen, stood_still_s=0.9) is ours
+    assert may_be_our_pause(found, seen) is ours
 
 
-@pytest.mark.parametrize(("stood_still_s", "ours"), [(0.5, False), (0.501, True)])
-def test_a_standstill_explains_it_only_past_half_of_the_probe(stood_still_s, ours):
-    seen = Observation(status_code=None, latency_ms=1000)
+@pytest.mark.parametrize(("stood_still_ms", "ours"), [(500, False), (501, True)])
+def test_a_standstill_explains_it_only_past_half_of_the_probe(stood_still_ms, ours):
+    seen = Observation(status_code=None, latency_ms=1000, stood_still_ms=stood_still_ms)
 
-    assert may_be_our_pause(down("timeout"), seen, stood_still_s) is ours
+    assert may_be_our_pause(down("timeout"), seen) is ours
+
+
+@pytest.mark.parametrize(("stood_still_ms", "ours"), [(199, False), (200, True)])
+def test_the_short_stops_of_a_host_short_of_cpu_explain_nothing(stood_still_ms, ours):
+    seen = Observation(status_code=200, latency_ms=250, stood_still_ms=stood_still_ms)
+
+    assert may_be_our_pause(DEGRADED, seen) is ours

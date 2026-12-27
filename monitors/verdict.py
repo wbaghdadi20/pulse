@@ -4,25 +4,29 @@ Decided once, when the check is saved, and stored with it: docs/adr/0037.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from .models import Check, CheckOutcome, Incident, Monitor
 
 # RFC 9110 calls them invalid.
 INVALID_CODES = range(600, 1000)
+# A worker short of CPU stops again and again, mostly for less (docs/adr/0010).
+PAUSE_AT_LEAST_MS = 200
 
 
 @dataclass(frozen=True)
 class Observation:
     """What the probe saw. `transport_error`: why no answer was read (timeout, dns,
     connection_refused, blocked, tls or error). `assertions_held`: None when the monitor
-    has none or no answer was read."""
+    has none or no answer was read. `stood_still_ms`: the longest time the worker itself
+    did not run while it waited (docs/adr/0010)."""
 
     status_code: int | None
     latency_ms: int
     transport_error: str | None = None
     assertions_held: bool | None = None
+    stood_still_ms: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True)
@@ -50,16 +54,17 @@ def judge(
     return Verdict(CheckOutcome.UP, None)
 
 
-def may_be_our_pause(
-    found: Verdict, observation: Observation, stood_still_s: float
-) -> bool:
+def may_be_our_pause(found: Verdict, observation: Observation) -> bool:
     """The verdict is about time, and the worker stood still for more of the probe
     than it ran: a healthy target could have got it too (docs/adr/0010)."""
     too_late = (
         found.outcome == CheckOutcome.DEGRADED
         or found.error_type == Check.ErrorType.TIMEOUT
     )
-    return too_late and stood_still_s * 1000 > observation.latency_ms / 2
+    paused = observation.stood_still_ms >= PAUSE_AT_LEAST_MS
+    return (
+        too_late and paused and observation.stood_still_ms > observation.latency_ms / 2
+    )
 
 
 def passed(outcome: str) -> bool:

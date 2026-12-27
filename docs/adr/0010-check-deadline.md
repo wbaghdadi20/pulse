@@ -225,19 +225,40 @@ its request, and a container stopped by `docker pause`:
 | Take the pause off the measured time | no second request | the target worked during the pause too, so a slow one becomes fast; and with no answer read there is nothing to take it off |
 | Save `invalid` ([ADR 0057](0057-pulse-side-network-failures.md)) | no second request | on a host that keeps pausing, a real outage is `unknown` for as long as that lasts, and nobody is alerted |
 | Check again at once; `invalid` if the worker stood still again | nothing false in the history | the same, for a host that pauses in both |
-| **Check again at once, once; the second result counts, whatever it says** (chosen) | a real failure fails twice and is `down`, however often the worker pauses; nothing new for the incident rules, the reports or the API | a false `down` is still possible when the worker stands still in both probes of one check; an incident then needs that in 3 checks in a row |
+| **Check again at once, once; the second result counts, whatever it says** (chosen) | a real failure fails twice and is `down`, however often the worker pauses; nothing new for the incident rules, the reports or the API | a false `down` is still possible when the worker stands still in both probes of one check. It counts like any failed check: `PULSE_FAIL_THRESHOLD` of them in a row (3 by default), or 9 among the last 30, open an incident. So on a host that pauses often, scattered ones can add up |
 
 **When.** `verdict.may_be_our_pause`: the verdict is about time (`timeout`, or `degraded`), and the worker stood still,
-in one piece, for more than half of the probe. Every other failure stands: a wrong status read in time, a refused or
-broken connection. The check is dated by the probe that counted. The worker logs a WARNING, `monitor <id>: the worker
-stood still for <n> ms during its check (<cause>), checking again`, or `no time to check again` at the end.
+in one piece, for at least 200 ms and for more than half of the probe. Every other failure stands: a wrong status read in time, a refused or
+broken connection. Only the wait for the target is watched, as `latency_ms` measures it: parsing a large body also stops
+every thread, but that is Pulse's own work. If the monitor was deleted, or its address or method edited, during the first
+probe, there is no second one: nothing is saved for a deleted monitor, and the first result stands for an edited one, as
+before. The check is dated by the probe that counted. The worker logs a WARNING, `monitor <id>: the worker
+stood still for <n> ms during its check (<cause>), checking again`, or why it does not.
 
 | Number | From |
 | --- | --- |
 | Half of the probe | it follows from what is to be protected. If a target needs less than half of its limit, only a pause longer than its own time can push it over, so every such pause is caught. A lower share also protects slower targets, and probes more real failures twice. Assumed: healthy targets answer within half of their limit. To check: the share of monitors whose median `latency_ms` over a week is above half of `timeout_s`, or of their threshold |
-| In one piece | a container short of CPU stops often and briefly. 12 busy processes on 1, 0.5 and 0.2 CPU: of 401 waits of 1 s, 2 had one standstill longer than half. So a starved host rarely checks its silent targets twice |
+| In one piece, and at least 200 ms | a worker short of CPU also stands still, briefly and again and again: about 80 ms at a time, and 200 ms or more in 10 of 447 probes, the longest 778 ms (table below). It cannot hide a false `timeout`: that needs more than half of at least 1 s. A real pause under 200 ms can still leave one false slow check |
 | 20 ms | the most a standstill is underestimated by: 2% of the shortest `timeout_s`. Cost, measured: 0.25 ms of CPU for each check, and 2.7 ms for each second it waits. 50 ms would cost 1.1 ms a second |
 | Both probes within 60 s | what one probe may already take, twice the longest `timeout_s`. So the 75 s limit, the lock's 90 s and the worker's grace period stay as they are |
+
+**On a host short of CPU** many waits look like a pause. With 12 busy processes on 1, 0.5 and 0.2 CPU, the worker stood
+still for more than half of the wait in 355 of 929 waits of 50 ms, and in 2 of 401 of 1 s. What that costs: 8 processes made real probes of a target that answers in 20 to 500 ms and called an answer
+slow above twice that, in containers held to 1, 0.5 and 0.25 CPU; 4 other busy processes ran beside the first two. "In
+time": the second answer was no longer slow. Small samples: 211, 124 and 112 probes, 2026-12-27.
+
+| Smallest pause | Second requests in the 447 probes | Time they added to the waiting | In time |
+| --- | --- | --- | --- |
+| none | 51 (95 to 134 in 1,000 checks) | 3.2 to 6.2% | 27 |
+| 100 ms | 18 (24 to 62) | 0.9 to 2.9% | 11 |
+| **200 ms** (chosen; 250 gave the same) | 3 (0 to 18) | 0 to 0.9% | 0 |
+| 500 ms | 1 (0 to 8) | 0 to 0.3% | 0 |
+
+Without a smallest pause, the host that has least to spare does the most extra work, and half of it for nothing. 500 ms
+saves two more requests and misses every real pause between 200 and 500 ms beside a slow threshold. With 4 CPUs, no
+probe of 547 was late and the longest standstill was 4 ms. The false slow results a shortage of CPU itself causes stay,
+as before this change. However short of CPU the worker is, a check makes one more request at most, and both together
+stay within the 60 s.
 
 Known limits:
 
@@ -257,7 +278,7 @@ Known limits:
 
 When to revisit:
 
-- The WARNING on most days: the host pauses. Its provider or its memory is the thing to change, not this rule.
+- The WARNING on most days: the host pauses or is short of CPU. The host is the thing to change, not this rule.
 - An incident whose failed checks each follow that WARNING, on a target that was fine: the worker stood still in both
   probes. Then `invalid` for the second one is worth its cost, together with a signal in `/ready/pipeline`.
 - Checks move to an asynchronous client: one standstill then hits many checks at once.
