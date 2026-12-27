@@ -164,6 +164,7 @@ tests/core/test_docs_routes.py
 tests/core/test_rate_limit.py
 tests/core/test_error_answers.py
 tests/core/test_metrics.py
+tests/core/test_backup_states.py
 tests/core/test_ready_backups.py
 tests/core/test_metrics_locked.py
 tests/orgs/test_alerts_per_organization.py

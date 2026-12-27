@@ -145,8 +145,8 @@ credentials at all.
   organization is read in a transaction of its own, so no lock outlives its visit.
 - **`/ready/backups` tells anyone only `ok` or `degraded`** (ADR 0066): which copy failed,
   and that an off-site copy is off, only to the metrics token's holder, under the same rules
-  as `/ready/pipeline`. It reads one file of times and a dump's name, and answers no name and
-  no time (`tests/core/test_ready_backups.py`).
+  as `/ready/pipeline`. It reads one file, of times, a dump's name and whether an off-site copy is
+  set up, and answers no name and no time (`tests/core/test_ready_backups.py`).
 - **A deleted organization is an unknown slug** (since 2026-12-15,
   [ADR 0061](docs/adr/0061-deleted-organizations.md)): every request under its
   slug, with a token, a key or nothing, answers the unknown slug's 404, from the

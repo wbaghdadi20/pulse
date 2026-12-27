@@ -105,9 +105,21 @@ leaves it to this answer to tell it outside development.
 | 200, and the answer's text says `off` | no alarm | a poller that reads the status alone is told all is well |
 | **503 until the operator decides: `PULSE_OFFSITE_BACKUP_REQUIRED=false` makes it 200, still told as `off`**, chosen | a copy nobody thought of is an alarm; one decided against is none, and a failing dump shows again | one setting; until someone decides, the 503 for the copy hides a failing dump from a poller without the token |
 
-The setting is read by `api` and not by `backup`, so it is in `.env`, and it excuses only a
-copy that is off: one that is set up and fails, is late or was never made fails the answer
-either way.
+The setting is read by `api` and not by `backup`, so it is in `.env`, and it excuses no copy
+that is set up. So `backup` publishes what `.env.backup` asks for, `setup`, and never only
+"no copy": settings it refuses read as `refused`, or a mistake made while repairing a copy
+would end the alarm.
+
+### Who decides what a state means
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Times in `/metrics`, and each rule works out the state | no new metric | the answer, the metrics and the rules each decide, and disagree: a refused copy was 200 in one and silent in the others; a rule carries the interval as a number to edit |
+| **`judge` in `core/backup_status.py`, published as `pulse_backup_state`; the rules only name states**, chosen | one decision, one table ([docs/HEALTH.md](../HEALTH.md#the-backups-readybackups)), one test over the real `backup.py`, the answer, the metrics and the rules | up to 15 more series |
+
+Of two states that hold, the more urgent is told, so `failing` never hides `late`. A time
+after now is `future` and never `ok`: `backup` and `api` run on one host and read one clock,
+so no tolerance is needed.
 
 ### Who sees which copy failed
 
@@ -148,21 +160,22 @@ off-site copy, and at its start:
 
 ```json
 {"last_good_at": 1798284335, "last_good": "pulse-20261226T112534Z.dump", "failing_since": null,
- "offsite": {"last_good_at": 1798284334, "last_good": "pulse-20261226T112534Z.dump", "failing_since": null}}
+ "offsite": {"setup": "on", "last_good_at": 1798284334, "last_good": "pulse-20261226T112534Z.dump", "failing_since": null}}
 ```
 
-`offsite` is null when the copy is off. A failure to write it is logged and fails no
-dump. `GET /ready/backups` reads the file at each request, and asks neither Postgres nor
-Redis: 503 when the latest dump or copy failed, or when the last good one is over
-`PULSE_BACKUP_INTERVAL_HOURS` plus 2 hours old. Each change is a WARNING in the log, with
-its times.
+`setup` is `on`, `off`, `refused`, `fetch_only`, or `unknown` in a file written anew before
+the service has said it again, which it does at each slot. A failure to write the file is
+logged and fails no dump.
+
+`GET /ready/backups` reads the file at each request, and asks neither Postgres nor Redis.
+What each state answers, which rule it fires and who should ask are in
+[docs/HEALTH.md](../HEALTH.md#the-backups-readybackups), once. Each change is a WARNING in
+the log, with its times. A copy is late when the last good one is over
+`PULSE_BACKUP_INTERVAL_HOURS` plus 2 hours old.
 For an off-site copy that is the limit of the container's own health check (ADR 0052). For
 the dumps that check waits two intervals (ADR 0029): with daily dumps the answer fails at
 26 hours and the container at 48, so a schedule that stopped is known a day sooner here.
-Assumed: that a dump takes under 2 hours; the log's `duration_s` says what it takes. A
-missing file, dump or copy fails it outside development, and a copy that is off unless
-`PULSE_OFFSITE_BACKUP_REQUIRED` is false. What each state means and who should ask:
-[docs/HEALTH.md](../HEALTH.md#the-backups-readybackups).
+Assumed: that a dump takes under 2 hours; the log's `duration_s` says what it takes.
 
 The example rules, `deploy/prometheus/pulse-alerts.example.yml`, are a file to copy.
 Pulse depends on no monitoring tool.
@@ -225,6 +238,8 @@ Pulse depends on no monitoring tool.
 
 ## Known limits
 
+- The `backup` container's own health check does not know `future`: a dump dated after now
+  keeps it healthy. `/ready/backups` and its rule tell it.
 - The numbers are each process's own, up to 15 s old: two scrapes answered by two
   processes can go back by a few seconds. `pulse_ready` and `pulse_redis_up` can be 25 s
   old when something also polls `/ready/pipeline`, which keeps its signals 10 s.

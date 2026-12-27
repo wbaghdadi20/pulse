@@ -52,6 +52,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import IO, Any
 from urllib.parse import unquote
@@ -210,6 +211,15 @@ def dumps(directory: Path) -> list[Dump]:
         if started and path.is_file():
             found.append(Dump(path, started))
     return sorted(found, key=lambda dump: dump.started)
+
+
+def latest[T: (Dump, Snapshot)](found: Sequence[T], at: datetime) -> T | None:
+    """The newest, leaving out what a clock that was ahead dated after `at`."""
+    return max(
+        (copy for copy in found if copy.started <= at),
+        key=lambda copy: copy.started,
+        default=None,
+    )
 
 
 class LockWaitStopped(Exception):
@@ -375,14 +385,24 @@ def mark_failing(directory: Path, at: datetime) -> None:
     publish(directory, lambda status: status | first_failure(status, at))
 
 
-# The status file: what /metrics and /ready/pipeline learn of the backups
-# (docs/adr/0066-metrics.md). Unix seconds; `offsite` is null while the copy is off.
+# The status file: what /metrics and /ready/backups learn of the backups, times in Unix
+# seconds. What each state answers: docs/HEALTH.md, "The backups".
 
-NOTHING_KNOWN: dict[str, Any] = {
+
+class Setup(StrEnum):
+    """What .env.backup asks of the off-site copy."""
+
+    ON = "on"
+    OFF = "off"  # no repository is set
+    REFUSED = "refused"  # one is set, and its settings cannot work
+    FETCH_ONLY = "fetch_only"
+    UNKNOWN = "unknown"  # the service has not said yet
+
+
+NO_COPIES: dict[str, Any] = {
     "last_good_at": None,
     "last_good": None,
     "failing_since": None,
-    "offsite": None,
 }
 
 
@@ -396,7 +416,16 @@ def published() -> dict[str, Any]:
     except (OSError, ValueError):
         status = None
     known = status if isinstance(status, dict) else {}
-    return {name: known.get(name) for name in NOTHING_KNOWN}
+    offsite = known.get("offsite")
+    if not isinstance(offsite, dict):
+        offsite = {}
+    return {
+        **{name: known.get(name) for name in NO_COPIES},
+        "offsite": {
+            "setup": offsite.get("setup", Setup.UNKNOWN),
+            **{name: offsite.get(name) for name in NO_COPIES},
+        },
+    }
 
 
 def publish(
@@ -430,42 +459,49 @@ def first_failure(status: Mapping[str, Any], at: datetime) -> dict[str, Any]:
     return {"failing_since": status["failing_since"] or timestamp(at)}
 
 
-def publish_start(directory: Path, offsite_on: bool) -> None:
+def publish_volume(directory: Path, setup: Setup, at: datetime) -> None:
     """What the volume holds. A dump the status does not name (a new host, an upgrade,
-    an import) is known by its start; a failure stays until a good dump."""
-    found = dumps(directory)
+    an import), or says ended after now, is known by its start; a failure stays until
+    a good dump or copy."""
+    newest = latest(dumps(directory), at)
     failing = failing_path(directory).exists()
     since = recorded_time(failing_path(directory))
 
     def change(status: dict[str, Any]) -> dict[str, Any]:
-        if not found:
+        ended = status["last_good_at"]
+        believed = isinstance(ended, int) and ended <= timestamp(at)
+        if newest is None:
             status |= {"last_good_at": None, "last_good": None}
-        elif status["last_good"] != found[-1].path.name:
+        elif status["last_good"] != newest.path.name or not believed:
             status |= {
-                "last_good_at": timestamp(found[-1].started),
-                "last_good": found[-1].path.name,
+                "last_good_at": timestamp(newest.started),
+                "last_good": newest.path.name,
             }
         if failing and not status["failing_since"]:
             status["failing_since"] = timestamp(
-                datetime.fromisoformat(since) if since else utcnow()
+                datetime.fromisoformat(since) if since else at
             )
-        status["offsite"] = offsite_status(directory, status) if offsite_on else None
+        failed_before = status["offsite"]["failing_since"]
+        status["offsite"] = offsite_status(directory, setup, failed_before)
         return status
 
     publish(directory, change)
 
 
-def offsite_status(directory: Path, status: Mapping[str, Any]) -> dict[str, Any]:
+def offsite_status(
+    directory: Path, setup: Setup, failed_before: int | None
+) -> dict[str, Any]:
     """The off-site record without its reasons, which can name the repository."""
+    if setup in (Setup.OFF, Setup.FETCH_ONLY):
+        return {"setup": setup, **NO_COPIES}
     record = offsite_state(directory)
     good, failing = record.get("last_good_at"), record.get("failing_since")
-    before = (status["offsite"] or {}).get("failing_since")
     return {
+        "setup": setup,
         "last_good_at": timestamp(datetime.fromisoformat(good)) if good else None,
         "last_good": record.get("last_good"),
-        "failing_since": (before or timestamp(datetime.fromisoformat(failing)))
-        if failing
-        else None,
+        "failing_since": failed_before
+        or (timestamp(datetime.fromisoformat(failing)) if failing else None),
     }
 
 
@@ -534,9 +570,11 @@ def serve(
     make_dump: Callable[[Path, int], Dump | None] = dump,
     sync: Callable[[Path, datetime], bool] | None = None,
     off: tuple[str, str] | None = None,
+    setup: Setup = Setup.OFF,
 ) -> None:
     """Dump on every slot, for ever, and copy off-site after each dump when sync
-    is given, never past the next slot; without it, log off once. A failed dump
+    is given, never past the next slot; without it, log off once and publish setup,
+    the reason there is none. A failed dump
     or copy is logged and tried again every RETRY_S until the next slot; a dump
     made is not made again for its copy. A missed slot (the service was not
     running), or a last dump or copy that failed, is made up at start."""
@@ -548,8 +586,13 @@ def serve(
     )
     if sync is None:
         log(*(off or ("WARNING", OFFSITE_OFF)))
+    else:
+        setup = Setup.ON
+    if setup is Setup.REFUSED:
+        since = offsite_state(directory).get("failing_since") or now().isoformat()
+        write_offsite(directory, failing_since=since, reason="its settings are refused")
     write_record(serving_path(directory), {"since": now().isoformat()})
-    publish_start(directory, offsite_on=sync is not None)
+    publish_volume(directory, setup, now())
 
     def wait_until(moment: datetime) -> None:
         while (left := (moment - now()).total_seconds()) > 0:
@@ -583,7 +626,7 @@ def serve(
                 return
             wait_until(retry)
 
-    found = dumps(directory)
+    newest = latest(dumps(directory), now())
     failed_last = failing_path(directory).exists()
     if failed_last:  # healthy while it tries again: up --wait does not fail on it
         failing_path(directory).unlink(missing_ok=True)
@@ -591,13 +634,14 @@ def serve(
         write_offsite(directory, failing_since=None, reason=None)
     due = (
         failed_last
-        or not found
-        or now() - found[-1].started >= timedelta(hours=interval_hours)
+        or newest is None
+        or now() - newest.started >= timedelta(hours=interval_hours)
     )
     if due or sync is not None:
         attempt(made=not due)
     while True:
         wait_until(next_slot(now(), interval_hours))
+        publish_volume(directory, setup, now())  # if it could not be written before
         attempt()
 
 
@@ -1100,11 +1144,15 @@ OFFSITE_FIELDS = (
 
 
 def record_offsite(directory: Path, **changes: Any) -> None:
+    """What a copy came to: a good one ends a failure."""
     write_offsite(directory, **changes)
-    publish(
-        directory,
-        lambda status: status | {"offsite": offsite_status(directory, status)},
-    )
+    failing = offsite_state(directory).get("failing_since")
+
+    def change(status: dict[str, Any]) -> dict[str, Any]:
+        failed_before = status["offsite"]["failing_since"] if failing else None
+        return status | {"offsite": offsite_status(directory, Setup.ON, failed_before)}
+
+    publish(directory, change)
 
 
 def write_offsite(directory: Path, **changes: Any) -> None:
@@ -1216,11 +1264,12 @@ def offsite_copy(
     except OffsiteFailed as exc:
         offsite_failed(directory, now(), str(exc), dumps(directory))
         return False
-    if checked:
+    newest = latest(checked, now())
+    if newest:
         record_offsite(
             directory,
-            last_good=checked[-1].name,
-            last_good_at=checked[-1].started.isoformat(),
+            last_good=newest.name,
+            last_good_at=newest.started.isoformat(),
             verified_at=now().isoformat(),
             failing_since=None,
             reason=None,
@@ -2579,10 +2628,7 @@ def main(argv: Sequence[str], environ: Mapping[str, str] = os.environ) -> int:
         sys.exit(stopped)
 
     signal.signal(signal.SIGTERM, stop)
-    try:
-        offsite, refused = Offsite.of(environ), None
-    except Refused as exc:  # local dumps and restores go on without the copy
-        offsite, refused = None, f"off-site settings refused: {exc}"
+    offsite, refused, setup = offsite_settings(environ)
     try:
         if command == "serve":
             interval, keep = INTERVAL_HOURS.read(environ), KEEP_DAYS.read(environ)
@@ -2603,7 +2649,7 @@ def main(argv: Sequence[str], environ: Mapping[str, str] = os.environ) -> int:
                 def sync(directory: Path, until: datetime) -> bool:
                     return offsite_sync(directory, copies_to, until=until)
 
-            serve(DIRECTORY, interval, keep, sync=sync, off=off)
+            serve(DIRECTORY, interval, keep, sync=sync, off=off, setup=setup)
         elif command == "dump":
             return dump_command(KEEP_DAYS.read(environ), offsite, refused)
         elif command == "health":
@@ -2630,6 +2676,19 @@ def main(argv: Sequence[str], environ: Mapping[str, str] = os.environ) -> int:
         print(f"Refused: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def offsite_settings(
+    environ: Mapping[str, str],
+) -> tuple[Offsite | None, str | None, Setup]:
+    """With why they are refused: local dumps and restores go on without the copy."""
+    try:
+        offsite = Offsite.of(environ)
+    except Refused as exc:
+        return None, f"off-site settings refused: {exc}", Setup.REFUSED
+    if offsite is None:
+        return None, None, Setup.OFF
+    return offsite, None, Setup.FETCH_ONLY if offsite.fetch_only else Setup.ON
 
 
 def dump_command(

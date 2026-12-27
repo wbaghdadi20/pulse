@@ -58,7 +58,7 @@ def test_the_whole_page_has_one_time_limit_whatever_each_read_may_take(
 
     assert time.monotonic() - started < 5
     assert "pulse_redis_up 1" in page
-    assert "pulse_backup_failing 0" in page
+    assert 'pulse_backup_state{copies="dumps",state="ok"} 1' in page
     assert "pulse_check_lag_seconds" not in page
     assert "metrics: Postgres was not read" in caplog.text
 

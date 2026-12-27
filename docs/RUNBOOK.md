@@ -149,6 +149,10 @@ the database loses everything since the last good dump.
    `docker compose exec api cat /backup-status/status.json` prints it, or why not. A
    `backup` or `api` from before the volume `backup-status` existed is replaced by
    `make up`.
+6. `future`: the clock was ahead when the last good dump ended. Once `date -u` on the host
+   is right, `docker compose restart backup` makes the schedule count from the right time,
+   and makes a dump now if the last rightly dated one is too old. Nothing to undo. The dump
+   with the wrong date stays, and is the one that `latest` restores: name the file you want.
 
 ## The off-site copy fails or is old
 
@@ -157,7 +161,12 @@ host are fine; losing the host would lose them too.
 
 - Failing or old: [DEBUGGING.md, _Backups unhealthy: the off-site copy_](../DEBUGGING.md#backups-unhealthy-the-off-site-copy)
   has a row for each message.
-- Off: no storage is set, or its settings are refused. [README, _The off-site copy_](../README.md#the-off-site-copy)
+- `refused`: a setting in `.env.backup` cannot work, and no copy is made until it is
+  corrected. `make logs SERVICE=backup` names it in the line `off-site settings refused`;
+  then `make up`.
+- `fetch_only`: `PULSE_BACKUP_OFFSITE_FETCH_ONLY` is for a machine that rehearses a restore.
+  On any other, remove it from `.env.backup`, then `make up`.
+- Off: no storage is set. [README, _The off-site copy_](../README.md#the-off-site-copy)
   sets it up. If a host has none on purpose, set `PULSE_OFFSITE_BACKUP_REQUIRED=false` in
   `.env`, then `make up`: the rule and `/ready/backups` stop failing for it. Undo: `true`,
   then `make up`.

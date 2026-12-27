@@ -98,12 +98,11 @@ METRICS = {
     "pulse_backup_last_success_timestamp_seconds": (
         "When the last good dump finished, in Unix seconds."
     ),
-    "pulse_backup_failing": "1 while dumps have failed since the last good one, else 0.",
+    "pulse_backup_state": (
+        "1 for the state of the dumps and of their off-site copies, 0 for the others."
+    ),
     "pulse_backup_offsite_last_success_timestamp_seconds": (
         "When the newest dump with a checked off-site copy was made, in Unix seconds."
-    ),
-    "pulse_backup_offsite_failing": (
-        "1 while off-site copies have failed since the last good one, else 0."
     ),
     "pulse_backup_offsite_required": (
         "0 when this installation has decided against an off-site copy, else 1."
@@ -238,23 +237,27 @@ def _queues() -> Figures:
 
 
 def _backups() -> Figures:
+    status = backup_status.read()
+    judged = backup_status.judge(status)
     figures: Figures = {
         series("pulse_backup_offsite_required"): settings.PULSE_OFFSITE_BACKUP_REQUIRED
     }
-    status = backup_status.read()
+    for copies, held, states in (
+        ("dumps", judged.dumps, backup_status.OF_DUMPS),
+        ("offsite", judged.offsite, list(backup_status.CopyState)),
+    ):
+        for state in states:
+            figures[series("pulse_backup_state", copies=copies, state=state)] = (
+                state is held
+            )
     if status is None:
         return figures
-    figures |= _copies("pulse_backup", status.dumps)
-    if status.offsite is not None:
-        figures |= _copies("pulse_backup_offsite", status.offsite)
-    return figures
-
-
-def _copies(name: str, copies: backup_status.Copies) -> Figures:
-    figures: Figures = {series(f"{name}_failing"): copies.failing_since is not None}
-    if copies.last_good_at is not None:
-        good_at = series(f"{name}_last_success_timestamp_seconds")
-        figures[good_at] = copies.last_good_at
+    for metric, made in (
+        ("pulse_backup_last_success_timestamp_seconds", status.dumps),
+        ("pulse_backup_offsite_last_success_timestamp_seconds", status.offsite),
+    ):
+        if made.last_good_at is not None:
+            figures[series(metric)] = made.last_good_at
     return figures
 
 

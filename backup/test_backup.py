@@ -709,12 +709,24 @@ def status_of(path: Path) -> dict[str, Any]:
     return record
 
 
+def offsite_as(setup: str) -> dict[str, Any]:
+    return {
+        "setup": setup,
+        "last_good_at": None,
+        "last_good": None,
+        "failing_since": None,
+    }
+
+
 def seconds(moment: datetime) -> int:
     return int(moment.timestamp())
 
 
 def started_service(
-    directory: Path, at: datetime, sync: Callable[[Path, datetime], bool] | None = None
+    directory: Path,
+    at: datetime,
+    sync: Callable[[Path, datetime], bool] | None = None,
+    setup: backup.Setup = backup.Setup.OFF,
 ) -> None:
     """serve() until its first dump or nap."""
 
@@ -725,7 +737,9 @@ def started_service(
         raise Stop
 
     with pytest.raises(Stop):
-        backup.serve(directory, 24, 7, lambda: at, sleep, make_dump, sync=sync)
+        backup.serve(
+            directory, 24, 7, lambda: at, sleep, make_dump, sync=sync, setup=setup
+        )
 
 
 def test_a_good_dump_is_published_with_when_it_finished(db, directory, status_file):
@@ -740,7 +754,7 @@ def test_a_good_dump_is_published_with_when_it_finished(db, directory, status_fi
     assert status == {
         "last_good": made.path.name,
         "failing_since": None,
-        "offsite": None,
+        "offsite": offsite_as("unknown"),
     }
 
 
@@ -790,7 +804,7 @@ def test_the_service_publishes_at_start_what_the_volume_holds(
         "last_good_at": seconds(now - timedelta(hours=7)),
         "last_good": newest.name,
         "failing_since": seconds(failed),
-        "offsite": None,
+        "offsite": offsite_as("off"),
     }
 
 
@@ -805,7 +819,7 @@ def test_a_first_start_publishes_that_there_is_no_dump(
         "last_good_at": None,
         "last_good": None,
         "failing_since": None,
-        "offsite": None,
+        "offsite": offsite_as("off"),
     }
 
 
@@ -821,7 +835,7 @@ def test_a_restart_keeps_when_the_dump_finished_and_that_dumps_fail(
     started_service(directory, failed + timedelta(minutes=5))
     started_service(directory, failed + timedelta(minutes=6))
 
-    assert status_of(status_file) == before
+    assert status_of(status_file) == before | {"offsite": offsite_as("off")}
     assert before["failing_since"] == seconds(failed)
 
 
@@ -838,7 +852,7 @@ def test_a_status_that_cannot_be_read_is_written_anew(
         "last_good_at": None,
         "last_good": None,
         "failing_since": seconds(at),
-        "offsite": None,
+        "offsite": offsite_as("unknown"),
     }
 
 
@@ -885,7 +899,7 @@ def test_a_lock_the_api_holds_stops_no_backup(
 
     backup.mark_failing(directory, when)
     backup.record_offsite(directory, failing_since=when.isoformat(), reason="no")
-    backup.publish_start(directory, offsite_on=True)
+    backup.publish_volume(directory, backup.Setup.ON, when)
 
     assert held_by_the_api, "none waited until api let go"
     status = status_of(status_file)
@@ -933,6 +947,7 @@ def test_the_off_site_copy_is_published_apart_from_the_dumps(directory, status_f
     status = status_of(status_file)
 
     assert status["offsite"] == {
+        "setup": "on",
         "last_good_at": seconds(good),
         "last_good": "pulse-a.dump",
         "failing_since": seconds(failed),
@@ -969,7 +984,90 @@ def test_an_off_site_copy_turned_off_is_published_as_off(
 
     started_service(directory, datetime(2026, 11, 25, tzinfo=UTC))
 
-    assert status_of(status_file)["offsite"] is None
+    assert status_of(status_file)["offsite"] == offsite_as("off")
+
+
+@pytest.mark.parametrize("good", [None, datetime(2026, 11, 24, tzinfo=UTC)])
+def test_refused_settings_are_published_as_a_failure_until_a_copy_succeeds(
+    directory, status_file, monkeypatch, good
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    refused_at = datetime(2026, 11, 25, tzinfo=UTC)
+    if good:
+        backup.record_offsite(directory, last_good="a", last_good_at=good.isoformat())
+
+    def sync(d: Path, until: datetime) -> bool:
+        raise Stop
+
+    def offsite() -> dict[str, Any]:
+        published: dict[str, Any] = status_of(status_file)["offsite"]
+        return published
+
+    for later in (0, 1):  # Docker restarts it: the first time stays
+        started_service(
+            directory, refused_at + timedelta(hours=later), setup=backup.Setup.REFUSED
+        )
+        assert offsite() == {
+            "setup": "refused",
+            "last_good_at": good and seconds(good),
+            "last_good": good and "a",
+            "failing_since": seconds(refused_at),
+        }
+
+    for later in (2, 3):  # repaired, and started twice before a copy ended
+        started_service(directory, refused_at + timedelta(hours=later), sync)
+        assert offsite()["setup"] == "on"
+        assert offsite()["failing_since"] == seconds(refused_at)
+
+    backup.record_offsite(directory, failing_since=None, reason=None)
+    assert offsite()["failing_since"] is None
+
+
+def test_a_status_lost_while_the_service_runs_never_reads_as_off(
+    directory, status_file, monkeypatch
+):
+    """The next slot says again what is set up."""
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    at = datetime(2026, 11, 25, 1, 0, tzinfo=UTC)
+    fake_dump(directory, at)
+    clock = Clock(at)
+    seen = []
+
+    def sleep(seconds: float) -> None:
+        status_file.unlink(missing_ok=True)
+        backup.mark_failing(directory, clock.now())
+        seen.append(status_of(status_file)["offsite"]["setup"])
+        clock.sleep(seconds)
+
+    def make_dump(d: Path, keep: int) -> backup.Dump:
+        seen.append(status_of(status_file)["offsite"]["setup"])
+        raise Stop
+
+    with pytest.raises(Stop):
+        backup.serve(directory, 24, 7, clock.now, sleep, make_dump)
+
+    assert seen[0] == "unknown"
+    assert seen[-1] == "off"
+
+
+def test_a_dump_a_wrong_clock_dated_after_now_is_not_the_last_good_one(
+    directory, status_file, monkeypatch
+):
+    monkeypatch.setenv("PGDATABASE", "pulse")
+    now = datetime(2026, 11, 25, 9, 0, tzinfo=UTC)
+    fake_dump(directory, now + timedelta(days=900))
+
+    started_service(directory, now)  # it makes one now: Stop is its dump's
+    assert status_of(status_file)["last_good_at"] is None
+
+    real = fake_dump(directory, now - timedelta(hours=2))
+    started_service(directory, now)
+    assert status_of(status_file)["last_good"] == real.name
+
+    ended = now + timedelta(days=900)  # the clock went ahead while it was made
+    backup.publish(directory, lambda s: s | backup.good_dump(real.name, ended))
+    started_service(directory, now)
+    assert status_of(status_file)["last_good_at"] == seconds(now - timedelta(hours=2))
 
 
 def test_a_partial_file_left_by_a_killed_dump_is_removed(db, directory):
@@ -2837,6 +2935,7 @@ def test_an_off_site_setting_that_cannot_work_stops_only_the_off_site_copy(
     assert kwargs["sync"] is None
     assert kwargs["off"][0] == "ERROR"
     assert kwargs["off"][1].startswith(f"off-site settings refused: {named}")
+    assert kwargs["setup"] == "refused"
     assert len(backup.dumps(directory)) == 1, "the local dump was made"
     captured = capsys.readouterr()
     assert f"off-site settings refused: {named}" in captured.out
@@ -3584,6 +3683,7 @@ def test_a_fetch_only_machine_never_writes_to_the_repository(
     (kwargs,) = served
     assert kwargs["sync"] is None
     assert kwargs["off"] == ("WARNING", backup.OFFSITE_FETCH_ONLY)
+    assert kwargs["setup"] == "fetch_only"
     captured = capsys.readouterr()
     assert backup.OFFSITE_FETCH_ONLY in captured.out
     assert captured.err.count("Refused: PULSE_BACKUP_OFFSITE_FETCH_ONLY") == 3

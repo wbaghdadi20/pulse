@@ -23,13 +23,21 @@ def record(**changes):
         "last_good_at": GOOD_AT,
         "last_good": "pulse-20261226T020000Z.dump",
         "failing_since": None,
-        "offsite": None,
+        "offsite": copy(),
+    } | changes
+
+
+def copy(**changes):
+    return {
+        "setup": "on",
+        "last_good_at": COPIED_AT,
+        "last_good": "a.dump",
+        "failing_since": None,
     } | changes
 
 
 def test_a_good_dump_with_its_off_site_copy(status_file):
-    copy = {"last_good_at": COPIED_AT, "last_good": "a.dump", "failing_since": None}
-    status_file.write_text(json.dumps(record(offsite=copy)))
+    status_file.write_text(json.dumps(record()))
 
     assert backup_status.read() == BackupStatus(
         dumps=Copies(last_good_at=GOOD_AT, failing_since=None),
@@ -37,23 +45,14 @@ def test_a_good_dump_with_its_off_site_copy(status_file):
     )
 
 
-def test_an_off_site_copy_that_is_off_is_none(status_file):
-    status_file.write_text(json.dumps(record(failing_since=GOOD_AT + 60)))
+def test_a_failing_dump_beside_an_off_site_copy_that_is_off(status_file):
+    off = copy(setup="off", last_good_at=None, last_good=None)
+    status_file.write_text(json.dumps(record(failing_since=GOOD_AT + 60, offsite=off)))
 
     assert backup_status.read() == BackupStatus(
-        dumps=Copies(last_good_at=GOOD_AT, failing_since=GOOD_AT + 60), offsite=None
+        dumps=Copies(last_good_at=GOOD_AT, failing_since=GOOD_AT + 60),
+        offsite=Copies(last_good_at=None, failing_since=None, setup="off"),
     )
-
-
-def test_a_status_from_a_release_without_the_off_site_part_is_read(status_file):
-    old = record()
-    del old["offsite"]
-    status_file.write_text(json.dumps(old))
-
-    status = backup_status.read()
-
-    assert status is not None
-    assert status.offsite is None
 
 
 @pytest.mark.parametrize(
@@ -68,8 +67,12 @@ def test_a_status_from_a_release_without_the_off_site_part_is_read(status_file):
         json.dumps(record(last_good_at=True)).encode(),
         json.dumps(record(failing_since=-1)).encode(),
         json.dumps(record(last_good_at=10**12)).encode(),
+        json.dumps(record(offsite=None)).encode(),
         json.dumps(record(offsite=[])).encode(),
-        json.dumps(record(offsite={"last_good_at": "x"})).encode(),
+        json.dumps(record(offsite={"setup": "off"})).encode(),
+        json.dumps(record(offsite=copy(setup="else"))).encode(),
+        json.dumps(record(offsite=copy(setup=["on"]))).encode(),
+        json.dumps(record(offsite=copy(last_good_at="x"))).encode(),
     ],
 )
 def test_a_file_that_is_not_a_status_is_none(status_file, content):

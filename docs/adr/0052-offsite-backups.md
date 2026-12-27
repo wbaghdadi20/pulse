@@ -191,7 +191,7 @@ these fields of `.offsite`:
 | `last_good` | the newest dump whose copy was uploaded and checked | |
 | `last_good_at` | that dump's start (ISO 8601) | `pulse_backup_offsite_last_success_timestamp_seconds` |
 | `verified_at` | when that check passed | |
-| `failing_since`, `reason` | the first failure since the last good copy, and why (redacted) | `pulse_backup_offsite_failing` |
+| `failing_since`, `reason` | the first failure since the last good copy, and why (redacted) | `pulse_backup_state{copies="offsite",state="failing"}` |
 | `pruned_at`, `prune_tried_at`, `prune_failing_since`, `prune_reason` | retention | |
 
 So the ticket's "raises an alert" is met in two steps: the `backup` container turns

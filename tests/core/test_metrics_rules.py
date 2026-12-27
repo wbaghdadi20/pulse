@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from core import metrics, pipeline
+from core.backup_status import CopyState
 from monitors.state import State
 from notifications.models import DeliveryStatus, Reason
 
@@ -55,7 +56,7 @@ def test_each_rule_reads_metrics_and_values_that_exist(rule):
     known = {
         "signal": set(pipeline.SIGNALS),
         "queue": set(metrics.QUEUES),
-        "state": {*DeliveryStatus.values, *State.values},
+        "state": {*DeliveryStatus.values, *State.values, *CopyState},
         "reason": set(Reason.values),
     }
 

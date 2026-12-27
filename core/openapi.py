@@ -597,6 +597,15 @@ ready_backups = extend_schema(
                 "copies": {"dumps": "ok", "offsite": "failing"},
             },
         ),
+        OpenApiExample(
+            "an off-site copy whose settings are refused, with the metrics token",
+            response_only=True,
+            status_codes=[503],
+            value={
+                "status": "degraded",
+                "copies": {"dumps": "ok", "offsite": "refused"},
+            },
+        ),
     ],
 )
 

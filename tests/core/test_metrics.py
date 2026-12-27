@@ -590,44 +590,34 @@ def backup_figures(monkeypatch, status: BackupStatus | None) -> dict[str, float]
     return {
         name.removeprefix("pulse_backup_"): value
         for name, value in figures().items()
-        if name.startswith("pulse_backup_")
+        if name.startswith("pulse_backup_") and value != 0
     }
 
 
-def test_the_backups_times_come_from_the_status_file(monkeypatch):
+def test_the_backups_times_and_states_come_from_the_status_file(monkeypatch):
+    """Every state: tests/core/test_backup_states.py."""
     hour_ago = int(time.time()) - 3600
     good = Copies(last_good_at=hour_ago, failing_since=None)
     failing = Copies(last_good_at=hour_ago, failing_since=hour_ago + 60)
 
     assert backup_figures(monkeypatch, BackupStatus(dumps=good, offsite=failing)) == {
         "last_success_timestamp_seconds": hour_ago,
-        "failing": 0,
         "offsite_last_success_timestamp_seconds": hour_ago,
-        "offsite_failing": 1,
+        'state{copies="dumps",state="ok"}': 1,
+        'state{copies="offsite",state="failing"}': 1,
         "offsite_required": 1,
     }
 
 
-def test_a_backup_never_made_and_an_off_site_copy_that_is_off_have_no_time(monkeypatch):
-    never = BackupStatus(dumps=Copies(None, failing_since=1), offsite=None)
-
-    assert backup_figures(monkeypatch, never) == {"failing": 1, "offsite_required": 1}
-
-
-def test_an_off_site_copy_decided_against_is_told_from_one_forgotten(
+def test_without_a_status_file_the_backups_are_unknown_and_the_rest_answers(
     monkeypatch, settings
 ):
     settings.PULSE_OFFSITE_BACKUP_REQUIRED = False
-    good = Copies(last_good_at=int(time.time()), failing_since=None)
 
-    read = backup_figures(monkeypatch, BackupStatus(dumps=good, offsite=None))
-
-    assert read["offsite_required"] == 0
-    assert "offsite_failing" not in read
-
-
-def test_without_a_status_file_the_backups_are_absent_and_the_rest_answers(monkeypatch):
-    assert backup_figures(monkeypatch, None) == {"offsite_required": 1}
+    assert backup_figures(monkeypatch, None) == {
+        'state{copies="dumps",state="unknown"}': 1,
+        'state{copies="offsite",state="unknown"}': 1,
+    }
     assert figures()["pulse_check_lag_seconds"] == 0
 
 
@@ -737,7 +727,7 @@ def test_without_postgres_it_still_answers(monkeypatch, anon, settings):
 
     assert response.status_code == 200
     assert b"pulse_redis_up 1" in response.content
-    assert b"pulse_backup_failing 0" in response.content
+    assert b'pulse_backup_state{copies="dumps",state="ok"} 1' in response.content
     assert b"pulse_check_lag_seconds" not in response.content
 
 

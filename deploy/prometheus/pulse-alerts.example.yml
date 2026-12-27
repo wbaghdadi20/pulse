@@ -135,7 +135,7 @@ groups:
           runbook: docs/RUNBOOK.md#mail-does-not-go-out
 
       - alert: PulseBackupFailing
-        expr: pulse_backup_failing == 1
+        expr: pulse_backup_state{copies="dumps",state="failing"} == 1
         for: 30m
         labels:
           urgency: next-working-day
@@ -144,18 +144,15 @@ groups:
           runbook: docs/RUNBOOK.md#backups-fail-or-are-old
 
       - alert: PulseBackupOld
-        # PULSE_BACKUP_INTERVAL_HOURS + 2, in seconds: here for hourly dumps.
-        expr: time() - pulse_backup_last_success_timestamp_seconds > 3 * 3600
+        expr: pulse_backup_state{copies="dumps",state=~"late|future"} == 1
         labels:
           urgency: urgent
         annotations:
-          summary: No good dump in time. A lost disk now loses more than was agreed.
+          summary: No good dump in time, or a wrong clock hides it. A lost disk now loses more than was agreed.
           runbook: docs/RUNBOOK.md#backups-fail-or-are-old
 
       - alert: PulseBackupUnknown
-        expr: >-
-          absent(pulse_backup_last_success_timestamp_seconds)
-          and on() up{job="pulse"} == 1
+        expr: pulse_backup_state{copies="dumps",state=~"missing|unknown"} == 1
         for: 1h
         labels:
           urgency: next-working-day
@@ -164,17 +161,16 @@ groups:
           runbook: docs/RUNBOOK.md#backups-fail-or-are-old
 
       - alert: PulseOffsiteCopyFailing
-        expr: pulse_backup_offsite_failing == 1
+        expr: pulse_backup_state{copies="offsite",state=~"failing|refused"} == 1
         for: 1h
         labels:
           urgency: next-working-day
         annotations:
-          summary: Off-site copies fail, and so did the tries after the first.
+          summary: Off-site copies fail, or their settings are refused.
           runbook: docs/RUNBOOK.md#the-off-site-copy-fails-or-is-old
 
       - alert: PulseOffsiteCopyOld
-        # As PulseBackupOld.
-        expr: time() - pulse_backup_offsite_last_success_timestamp_seconds > 3 * 3600
+        expr: pulse_backup_state{copies="offsite",state=~"late|future"} == 1
         labels:
           urgency: urgent
         annotations:
@@ -182,17 +178,16 @@ groups:
           runbook: docs/RUNBOOK.md#the-off-site-copy-fails-or-is-old
 
       - alert: PulseOffsiteCopyOff
-        # Quiet where the operator decided against one (PULSE_OFFSITE_BACKUP_REQUIRED),
-        # unless one is set up and was never checked.
+        # Off is quiet where the operator decided against one: PULSE_OFFSITE_BACKUP_REQUIRED.
         expr: >-
-          absent(pulse_backup_offsite_last_success_timestamp_seconds)
-          and on() (pulse_backup_offsite_required == 1
-          or on() pulse_backup_offsite_failing)
+          pulse_backup_state{copies="offsite",state=~"missing|unknown"} == 1
+          or (pulse_backup_state{copies="offsite",state=~"off|fetch_only"} == 1
+          and on() pulse_backup_offsite_required == 1)
         for: 1h
         labels:
           urgency: next-working-day
         annotations:
-          summary: The off-site copy is off, or none was ever checked.
+          summary: The off-site copy is off, none was ever checked, or api cannot tell.
           runbook: docs/RUNBOOK.md#the-off-site-copy-fails-or-is-old
 
       - alert: PulseDatabaseLarge

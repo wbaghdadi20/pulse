@@ -5,7 +5,7 @@ from typing import Any
 
 from rest_framework import serializers
 
-from .backup_status import CopyState
+from .backup_status import OF_DUMPS, CopyState
 from .pipeline import SIGNALS
 from .readiness import CHECKS
 
@@ -88,15 +88,17 @@ class BackupCopiesSerializer(serializers.Serializer[Any]):
     """Each kind of copy. Only with the metrics token."""
 
     dumps = serializers.ChoiceField(
-        choices=[state.value for state in CopyState if state is not CopyState.OFF],
+        choices=[state.value for state in OF_DUMPS],
         help_text="The dumps, on Pulse's host. `failing`: the latest failed. `late`: "
-        "the last good one is over the interval plus 2 hours old. `missing`: none yet. "
-        "`unknown`: the backup service left no status.",
+        "none good for longer than the interval plus 2 hours, failing or not. "
+        "`future`: the last good one is dated after now, so a clock was wrong. "
+        "`missing`: none yet. `unknown`: the backup service left no status.",
     )
     offsite = serializers.ChoiceField(
         choices=[state.value for state in CopyState],
-        help_text="Their copies elsewhere, likewise. `off`: none is set up, which "
-        "fails unless the server is set not to require one.",
+        help_text="Their copies elsewhere, likewise. `refused`: one is set up, and its "
+        "settings cannot work. `off`: none is set up. `fetch_only`: the server only "
+        "reads copies. The last two fail unless it is set not to require a copy.",
     )
 
 

@@ -34,13 +34,19 @@ def every_six_hours(settings) -> None:
     settings.PULSE_METRICS_TOKEN = TOKEN
 
 
-def copies(ago_h: float | None = 1, *, failing: bool = False) -> Copies:
+def copies(
+    ago_h: float | None = 1, *, failing: bool = False, setup: str = "on"
+) -> Copies:
     """The last good one `ago_h` hours ago; None: never one."""
     now = int(time.time())
     return Copies(
         last_good_at=None if ago_h is None else now - int(ago_h * HOUR_S),
         failing_since=now - 60 if failing else None,
+        setup=setup,
     )
+
+
+OFF = copies(None, setup="off")
 
 
 @pytest.fixture
@@ -65,33 +71,8 @@ def told(dumps: str, offsite: str, *, ok: bool) -> tuple[int, dict[str, Any]]:
     }
 
 
-# --- which states fail it -----------------------------------------------------------
-
-
-def test_a_dump_and_its_off_site_copy_in_time_are_ok(anon, left):
-    left(BackupStatus(dumps=copies(7.9), offsite=copies(7.9)))
-
-    assert asked(anon) == told("ok", "ok", ok=True)
-
-
-@pytest.mark.parametrize("development", [False, True])
-@pytest.mark.parametrize(
-    ("dumps", "offsite", "states"),
-    [
-        (copies(8.1), copies(), ("late", "ok")),
-        (copies(failing=True), copies(), ("failing", "ok")),
-        (copies(), copies(8.1), ("ok", "late")),
-        (copies(), copies(failing=True), ("ok", "failing")),
-        (copies(None, failing=True), copies(None), ("failing", "missing")),
-    ],
-)
-def test_a_late_or_failing_copy_fails_everywhere(
-    anon, left, settings, dumps, offsite, states, development
-):
-    settings.DEBUG = development
-    left(BackupStatus(dumps=dumps, offsite=offsite))
-
-    assert asked(anon) == told(*states, ok=False)
+# --- development --------------------------------------------------------------------
+# Every state outside it: tests/core/test_backup_states.py.
 
 
 @pytest.mark.parametrize(
@@ -99,46 +80,58 @@ def test_a_late_or_failing_copy_fails_everywhere(
     [
         (None, ("unknown", "unknown")),
         (BackupStatus(copies(None), copies(None)), ("missing", "missing")),
-        (BackupStatus(copies(), copies(None)), ("ok", "missing")),
-        (BackupStatus(copies(), None), ("ok", "off")),
+        (BackupStatus(copies(), OFF), ("ok", "off")),
+        (
+            BackupStatus(copies(), copies(None, setup="fetch_only")),
+            ("ok", "fetch_only"),
+        ),
+        (BackupStatus(copies(), copies(None, setup="unknown")), ("ok", "unknown")),
     ],
-    ids=["no status", "no dump", "no off-site copy yet", "off-site copy off"],
 )
-def test_what_is_not_there_fails_outside_development_only(
+def test_in_development_what_is_not_there_does_not_fail_it(
     anon, left, settings, status, states
 ):
     left(status)
+    settings.DEBUG = True
 
+    assert asked(anon) == told(*states, ok=True)
+
+    settings.DEBUG = False
     assert asked(anon) == told(*states, ok=False)
 
+
+@pytest.mark.parametrize(
+    ("dumps", "offsite", "states"),
+    [
+        (copies(8.1), copies(), ("late", "ok")),
+        (copies(-1), copies(), ("future", "ok")),
+        (copies(), copies(failing=True), ("ok", "failing")),
+        (copies(), copies(setup="refused"), ("ok", "refused")),
+    ],
+)
+def test_in_development_what_went_wrong_still_fails_it(
+    anon, left, settings, dumps, offsite, states
+):
     settings.DEBUG = True
-    assert asked(anon) == told(*states, ok=True)
+    left(BackupStatus(dumps=dumps, offsite=offsite))
+
+    assert asked(anon) == told(*states, ok=False)
 
 
 # --- an installation that decided against an off-site copy --------------------------
 
 
-def test_an_off_site_copy_decided_against_is_no_alarm_and_is_still_told(
-    anon, left, settings
-):
-    settings.PULSE_OFFSITE_BACKUP_REQUIRED = False
-    left(BackupStatus(dumps=copies(), offsite=None))
-
-    assert asked(anon) == told("ok", "off", ok=True)
-
-
 @pytest.mark.parametrize(
     ("status", "states"),
     [
-        (BackupStatus(copies(failing=True), None), ("failing", "off")),
-        (BackupStatus(copies(8.1), None), ("late", "off")),
-        (BackupStatus(copies(), copies(failing=True)), ("ok", "failing")),
-        (BackupStatus(copies(), copies(8.1)), ("ok", "late")),
-        (BackupStatus(copies(), copies(None)), ("ok", "missing")),
+        (BackupStatus(copies(failing=True), OFF), ("failing", "off")),
+        (BackupStatus(copies(8.1), OFF), ("late", "off")),
         (None, ("unknown", "unknown")),
     ],
 )
-def test_deciding_against_it_excuses_nothing_else(anon, left, settings, status, states):
+def test_deciding_against_it_never_excuses_the_dumps(
+    anon, left, settings, status, states
+):
     settings.PULSE_OFFSITE_BACKUP_REQUIRED = False
     left(status)
 
@@ -149,7 +142,7 @@ def test_deciding_against_it_excuses_nothing_else(anon, left, settings, status, 
 
 
 def test_a_missing_off_site_copy_never_hides_a_stopped_worker(anon, left, monkeypatch):
-    left(BackupStatus(dumps=copies(), offsite=None))
+    left(BackupStatus(dumps=copies(), offsite=OFF))
     monkeypatch.setattr(pipeline, "ping", lambda url: None)
     record = [Progress(waiting_s=None, finished_s=5)]
     monkeypatch.setattr(progress, "read", lambda: record[0])
@@ -174,7 +167,7 @@ def test_it_answers_without_postgres_or_redis(anon, django_assert_num_queries):
     "authorization", [None, "", "Bearer", "Bearer wrong", TOKEN, f"bearer {TOKEN}"]
 )
 def test_anyone_learns_the_status_alone(anon, left, authorization):
-    left(BackupStatus(dumps=copies(failing=True), offsite=None))
+    left(BackupStatus(dumps=copies(failing=True), offsite=OFF))
     headers = {} if authorization is None else {"Authorization": authorization}
 
     answer = anon.get("/ready/backups", headers=headers)

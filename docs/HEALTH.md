@@ -23,21 +23,54 @@ grep '^PULSE_METRICS_TOKEN=' .env | sed 's/^PULSE_METRICS_TOKEN=/Authorization: 
 prints, on a host whose off-site copies fail,
 `{"status":"degraded","copies":{"dumps":"ok","offsite":"failing"}}`.
 
-| State | Means | Answer |
-| --- | --- | --- |
-| `ok` | the last one is good and in time | 200 |
-| `failing` | the latest one failed | 503 |
-| `late` | the last good one is over `PULSE_BACKUP_INTERVAL_HOURS` plus 2 hours old: `backup` stopped, or its copies take too long | 503 |
-| `missing` | none was ever made | 503; 200 in development |
-| `unknown` | `backup` left no status: it has not run yet, or `api` does not have the volume `backup-status` | 503; 200 in development |
-| `off` (`offsite` only) | no off-site copy is set up, or its settings are refused | 503, until one is set up or `PULSE_OFFSITE_BACKUP_REQUIRED=false`; 200 in development |
+This is every state, with its answer outside development and the rule of
+`deploy/prometheus/pulse-alerts.example.yml` that fires. One function decides them
+(`judge` in `core/backup_status.py`), and `tests/core/test_backup_states.py` holds each line
+of the table. "In time" and "too old" are said against `PULSE_BACKUP_INTERVAL_HOURS` plus 2
+hours. "None is required" is `PULSE_OFFSITE_BACKUP_REQUIRED=false`.
+
+| Copies | What happened | Told as | Answer | Rule |
+| --- | --- | --- | --- | --- |
+| dumps | the last good one is in time, and none failed since | `ok` | 200 | none |
+| dumps | the latest failed, the last good one is in time | `failing` | 503 | `PulseBackupFailing` |
+| dumps | the last good one is too old, and none failed | `late` | 503 | `PulseBackupOld` |
+| dumps | the last good one is too old, and the latest failed | `late` | 503 | `PulseBackupOld` |
+| dumps | the last good one is dated after now | `future` | 503 | `PulseBackupOld` |
+| dumps | none was ever good, the first failed in time | `failing` | 503 | `PulseBackupFailing` |
+| dumps | none was ever good, the first failed too long ago | `late` | 503 | `PulseBackupOld` |
+| dumps | none was ever made, and none failed | `missing` | 503 | `PulseBackupUnknown` |
+| off-site | the last good one is in time, and none failed since | `ok` | 200 | none |
+| off-site | the latest failed, the last good one is in time | `failing` | 503 | `PulseOffsiteCopyFailing` |
+| off-site | the last good one is too old, and none failed | `late` | 503 | `PulseOffsiteCopyOld` |
+| off-site | the last good one is too old, and the latest failed | `late` | 503 | `PulseOffsiteCopyOld` |
+| off-site | the last good one is dated after now | `future` | 503 | `PulseOffsiteCopyOld` |
+| off-site | none was ever good, the first failed in time | `failing` | 503 | `PulseOffsiteCopyFailing` |
+| off-site | none was ever good, the first failed too long ago | `late` | 503 | `PulseOffsiteCopyOld` |
+| off-site | none was ever made, and none failed | `missing` | 503 | `PulseOffsiteCopyOff` |
+| off-site | a repository is set, its settings are refused, the last good one is in time | `refused` | 503 | `PulseOffsiteCopyFailing` |
+| off-site | a repository is set, its settings are refused, none was ever good | `refused` | 503 | `PulseOffsiteCopyFailing` |
+| off-site | a repository is set, its settings are refused, the last good one is too old | `late` | 503 | `PulseOffsiteCopyOld` |
+| off-site | no repository is set | `off` | 503; 200 when none is required | `PulseOffsiteCopyOff`; none when none is required |
+| off-site | this machine only fetches copies | `fetch_only` | 503; 200 when none is required | `PulseOffsiteCopyOff`; none when none is required |
+| off-site | `backup` could not say yet whether one is set up | `unknown` | 503 | `PulseOffsiteCopyOff` |
+| both | no status from `backup`, or one that cannot be read | `unknown` | 503 | `PulseBackupUnknown`, `PulseOffsiteCopyOff` |
+
+- **Of two that hold, the more urgent is told**: a copy that fails and is too old is `late`.
+  The log line and `/metrics` have the times.
+- **`off` means that nothing is set up.** A repository whose settings `backup` refuses is
+  `refused`: a mistake made while repairing a copy never ends its alarm.
+- **`future` means that a clock was wrong**: its age cannot be told, so it is not trusted.
+- **In development** (`DJANGO_DEBUG=true`) what is not there does not fail the answer:
+  `missing`, `off`, `fetch_only`, `unknown`. What went wrong does.
+- `unknown` for the off-site copy alone lasts until the next dump's time at most: `backup`
+  then says again what is set up.
 
 **An installation without off-site copies** decides once. While it has not, the answer is
 503: its only copies are on the disk they protect. Setting
 `PULSE_OFFSITE_BACKUP_REQUIRED=false` in `.env`, then `make up`, says that this is meant: the
 answer is 200, a failing dump is seen again, and the token's holder still reads
-`"offsite":"off"`. Undo: `true`, then `make up`. Decide soon: until then a dump that fails
-changes nothing that anyone without the token can see.
+`"offsite":"off"`. It excuses no copy that is set up. Undo: `true`, then `make up`. Decide
+soon: until then a dump that fails changes nothing that anyone without the token can see.
 
 A 200 says that copies exist, not that they restore: that is the drill of
 [RESTORE.md](RESTORE.md).
@@ -95,10 +128,9 @@ starting point, with how to check it on your installation.
 | `pulse_delivery_attempts{type,outcome}` | tries of the last 15 minutes, `ok` or `failed`, by type of destination | no rule: a customer's broken receiver fails them too. `delivering` counts only the causes no customer can produce | |
 | `pulse_delivery_failures{type,reason}` | alerts given up on, last tried in the last hour | reason `send_failed` or `cannot_decrypt` (`PulseAlertsFailedInPulse`) | code: the only two reasons that are Pulse's fault; the others are the receiver's, and its organization sees them in its delivery log |
 | `pulse_outgoing_mail{kind,result}` | mail of the last hour, by what became of it | `unavailable` and nothing `sent` (`PulseMailFailing`); any `rate_limited` (`PulseMailHeldBack`) | code: `unavailable` is the relay not answering, never a bad address. With no mail sent all day the first rule can wait for the next message: the relay is not tried until then |
-| `pulse_backup_last_success_timestamp_seconds` | when the last good dump finished | older than `PULSE_BACKUP_INTERVAL_HOURS` plus 2 hours (`PulseBackupOld`); absent (`PulseBackupUnknown`) | code: the limit the `backup` container gives an off-site copy. For the dumps themselves its health check waits two intervals (48 hours at the default), so this one tells you first; a failed dump turns both at once. Assumed: that a dump takes under 2 hours. Check: `duration_s` in the line `dump ... written` of `make logs SERVICE=backup`. The rule says 3 hours, for hourly dumps: change it with the interval |
-| `pulse_backup_failing` | 1 while dumps have failed since the last good one | 1 for 30 minutes (`PulseBackupFailing`) | code: a failed dump is tried again every 15 minutes, so three tries failed |
-| `pulse_backup_offsite_last_success_timestamp_seconds` | when the newest dump with a checked off-site copy was made. Absent when the copy is off | as the dumps (`PulseOffsiteCopyOld`); absent while one is required or set up (`PulseOffsiteCopyOff`) | as the dumps |
-| `pulse_backup_offsite_failing` | 1 while off-site copies have failed since the last good one. Absent when the copy is off | 1 for 1 hour (`PulseOffsiteCopyFailing`) | code: restic already tries for 15 minutes before it fails, then every 15 minutes |
+| `pulse_backup_state{copies,state}` | 1 for the state that `dumps` and `offsite` copies are in, 0 for the others: the states of [the table above](#the-backups-readybackups) | each rule names its states there: `failing` for 30 minutes (`PulseBackupFailing`), `late` or `future` (`PulseBackupOld`), `missing` or `unknown` for 1 hour (`PulseBackupUnknown`); off-site `failing` or `refused` for 1 hour (`PulseOffsiteCopyFailing`), `late` or `future` (`PulseOffsiteCopyOld`), and what is not there for 1 hour (`PulseOffsiteCopyOff`) | code: a failed dump is tried again every 15 minutes, so 30 minutes are three tries; restic tries for 15 minutes before it fails, then every 15 minutes. `late` is the limit the `backup` container gives an off-site copy; for the dumps its health check waits two intervals (48 hours at the default), so this tells you first. Assumed: that a dump takes under 2 hours. Check: `duration_s` in the line `dump ... written` of `make logs SERVICE=backup` |
+| `pulse_backup_last_success_timestamp_seconds` | when the last good dump finished. Absent when there is none | no rule: it says since when | |
+| `pulse_backup_offsite_last_success_timestamp_seconds` | when the newest dump with a checked off-site copy was made. Absent when there is none, or the copy is off | no rule: it says since when | |
 | `pulse_backup_offsite_required` | 0 when this installation decided against an off-site copy (`PULSE_OFFSITE_BACKUP_REQUIRED=false`), else 1 | no rule of its own: it keeps `PulseOffsiteCopyOff` quiet where the copy is off on purpose, as `/ready/backups` is | |
 | `pulse_database_bytes` | the size of Pulse's database | above half of the disk that holds the database and the dumps (`PulseDatabaseLarge`: 20 GB, for a disk of 40) | assumed: the other half is for a week of dumps and a restore beside the running database. Check: `docker system df -v` for both volumes |
 | `pulse_largest_table_bytes{table}` | the size of `checks`, `check_hours`, `deliveries` and `delivery_attempts` with their indexes | no rule: it says which table grew | |
@@ -154,8 +186,8 @@ scrape_configs:
 [`deploy/prometheus/pulse-alerts.example.yml`](../deploy/prometheus/pulse-alerts.example.yml)
 has the rules of the table. Each has an `urgency` (`urgent`, or `next-working-day`), a
 summary, and the section of the runbook that says what to do. Pulse does not read the
-file: copy it, set the three numbers that depend on your installation (`PulseBackupOld`
-and `PulseOffsiteCopyOld`: the interval; `PulseDatabaseLarge`: the disk), and check it:
+file: copy it, set the number that depends on your installation (`PulseDatabaseLarge`: the
+disk), and check it:
 
 ```bash
 docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/rules:ro" prom/prometheus:v3.9.1 check rules /rules/pulse-alerts.example.yml

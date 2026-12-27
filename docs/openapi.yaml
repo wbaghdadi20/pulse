@@ -365,6 +365,14 @@ paths:
                       dumps: ok
                       offsite: failing
                   summary: off-site copies fail, with the metrics token
+                AnOff-siteCopyWhoseSettingsAreRefused,WithTheMetricsToken:
+                  value:
+                    status: degraded
+                    copies:
+                      dumps: ok
+                      offsite: refused
+                  summary: an off-site copy whose settings are refused, with the metrics
+                    token
           description: A copy failed, is late or is missing.
   /metrics:
     get:
@@ -13216,13 +13224,16 @@ components:
           allOf:
           - $ref: '#/components/schemas/DumpsEnum'
           description: 'The dumps, on Pulse''s host. `failing`: the latest failed.
-            `late`: the last good one is over the interval plus 2 hours old. `missing`:
-            none yet. `unknown`: the backup service left no status.'
+            `late`: none good for longer than the interval plus 2 hours, failing or
+            not. `future`: the last good one is dated after now, so a clock was wrong.
+            `missing`: none yet. `unknown`: the backup service left no status.'
         offsite:
           allOf:
           - $ref: '#/components/schemas/OffsiteEnum'
-          description: 'Their copies elsewhere, likewise. `off`: none is set up, which
-            fails unless the server is set not to require one.'
+          description: 'Their copies elsewhere, likewise. `refused`: one is set up,
+            and its settings cannot work. `off`: none is set up. `fetch_only`: the
+            server only reads copies. The last two fail unless it is set not to require
+            a copy.'
       required:
       - dumps
       - offsite
@@ -14531,8 +14542,9 @@ components:
     DumpsEnum:
       enum:
       - ok
-      - failing
+      - future
       - late
+      - failing
       - missing
       - unknown
       type: string
@@ -15813,11 +15825,14 @@ components:
     OffsiteEnum:
       enum:
       - ok
-      - failing
+      - future
       - late
+      - failing
       - missing
-      - 'off'
       - unknown
+      - refused
+      - fetch_only
+      - 'off'
       type: string
     OpenIncidents:
       type: object

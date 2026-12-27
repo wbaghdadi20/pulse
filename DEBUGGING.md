@@ -769,8 +769,12 @@ Nothing is logged while nobody asks, and each API process logs its own changes. 
 | `dumps failing`, `dumps late` | `docker compose exec backup python3 backup.py health`, then `make logs SERVICE=backup` | the steps of [docs/RUNBOOK.md, _Backups fail or are old_](docs/RUNBOOK.md#backups-fail-or-are-old) |
 | `dumps missing` | `docker compose ps backup` | a new installation before its first dump: `make backup` makes one now, and it goes with the others after `PULSE_BACKUP_KEEP_DAYS` |
 | `dumps unknown` | `docker compose exec api cat /backup-status/status.json` | `backup` has not run since the volume `backup-status` exists: `make up` |
+| `dumps future`, `off-site copies future` | `date -u` on the host | a clock that was ahead: [docs/RUNBOOK.md, _Backups fail or are old_](docs/RUNBOOK.md#backups-fail-or-are-old), step 6 |
 | `off-site copies failing`, `late` or `missing` | [_Backups unhealthy: the off-site copy_](#backups-unhealthy-the-off-site-copy) | the storage, its password or its lock |
-| `off-site copies off` | `make logs SERVICE=backup`: `off-site copy off`, or the setting of `.env.backup` it refuses | none is set up. Set one up ([README, _The off-site copy_](README.md#the-off-site-copy)), or say that none is wanted: `PULSE_OFFSITE_BACKUP_REQUIRED=false` in `.env`, then `make up`; undo: `true`, then `make up` |
+| `off-site copies refused` | `make logs SERVICE=backup`: `off-site settings refused` names the setting | a setting of `.env.backup` that cannot work: correct it, then `make up` |
+| `off-site copies unknown`, `dumps ok` | `make logs SERVICE=backup`: `the status for /metrics could not be written` | the file was lost or could not be written; `backup` writes it again at the next dump's time, or now with `docker compose restart backup` |
+| `off-site copies fetch_only` | `PULSE_BACKUP_OFFSITE_FETCH_ONLY` in `.env.backup` | a machine that rehearses a restore; elsewhere remove it, then `make up` |
+| `off-site copies off` | `make logs SERVICE=backup`: `off-site copy off` | none is set up. Set one up ([README, _The off-site copy_](README.md#the-off-site-copy)), or say that none is wanted: `PULSE_OFFSITE_BACKUP_REQUIRED=false` in `.env`, then `make up`; undo: `true`, then `make up` |
 
 ## An alert did not reach a destination
 
