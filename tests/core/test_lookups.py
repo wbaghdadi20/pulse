@@ -66,6 +66,8 @@ def every_place_taken() -> Iterator[None]:
     with psycopg.connect(**connection.get_connection_params(), autocommit=True) as c:
         c.execute("SELECT pg_advisory_lock(%s, 0)", [places.PROCESS_LOCK])
         yield
+        # Closing alone frees them only once Postgres notices, too late for the next line.
+        c.execute("SELECT pg_advisory_unlock_all()")
 
 
 def create(api, number: int = 0):

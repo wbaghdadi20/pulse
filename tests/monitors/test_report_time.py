@@ -4,7 +4,7 @@ Another request is another database session here, as it is in another process.""
 import logging
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 
 import psycopg
@@ -59,6 +59,9 @@ def a_place_held() -> Iterator[psycopg.Connection]:
     ) as other:
         other.execute("SELECT pg_advisory_lock(%s, 0)", [places.PROCESS_LOCK])
         yield other
+        # Closing alone frees them only once Postgres notices, too late for the next line.
+        with suppress(psycopg.OperationalError):  # a test may have killed it
+            other.execute("SELECT pg_advisory_unlock_all()")
 
 
 def query(sql: str) -> Any:
