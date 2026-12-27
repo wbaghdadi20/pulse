@@ -940,6 +940,91 @@ def test_past_the_hourly_limit_a_delivery_waits_for_a_slot(
     assert third.next_attempt_at == START + timedelta(hours=1)
 
 
+@pytest.fixture
+def two_an_hour(monkeypatch):
+    monkeypatch.setattr(
+        deliveries, "limits_of", lambda org: Limits(deliveries_per_hour=2)
+    )
+
+
+def a_retry_whose_slot_is_past_its_window(general, oncall, receiver, clock, send):
+    """Refused once, then the hour is full until 30 minutes after its window ends."""
+    receiver.answer(GENERAL, httpx.Response(503), httpx.Response(200))
+    delivery = only(notify([general]))
+    send(delivery)
+    send(only(notify([oncall], dedup_key="report:8")))
+    due(delivery, clock)
+    send(delivery)
+    return delivery
+
+
+def test_a_retry_waits_for_its_slot_past_its_window_and_is_sent(
+    general, oncall, receiver, clock, send, published, two_an_hour
+):
+    delivery = a_retry_whose_slot_is_past_its_window(
+        general, oncall, receiver, clock, send
+    )
+
+    slot = START + timedelta(hours=1)
+    assert (delivery.status, delivery.last_error, delivery.next_attempt_at) == (
+        DeliveryStatus.PENDING,
+        "rate_limited",
+        slot,
+    )
+    assert (published[-1].args, published[-1].options["eta"]) == ((delivery.pk,), slot)
+
+    due(delivery, clock)
+    send(delivery)
+
+    assert (delivery.status, delivery.attempts) == (DeliveryStatus.SENT, 2)
+
+
+def test_a_retry_refused_at_its_slot_past_its_window_ends(
+    general, oncall, receiver, clock, send, two_an_hour
+):
+    delivery = a_retry_whose_slot_is_past_its_window(
+        general, oncall, receiver, clock, send
+    )
+    receiver.answer(GENERAL, httpx.Response(503))
+
+    due(delivery, clock)
+    send(delivery)
+
+    assert (delivery.status, delivery.reason, delivery.attempts) == (
+        DeliveryStatus.FAILED,
+        Reason.RETRY_WINDOW_ENDED,
+        2,
+    )
+
+
+@pytest.mark.parametrize("tried_before", [0, 1])
+def test_a_delivery_that_never_gets_a_slot_expires_at_its_age_limit(
+    general, oncall, receiver, clock, send, two_an_hour, settings, tried_before
+):
+    """Others take every slot first, for as long as it waits."""
+    settings.PULSE_DELIVERY_MAX_AGE_HOURS = 3
+    receiver.answer(GENERAL, httpx.Response(503))
+    delivery = only(notify([general]))
+    for _ in range(tried_before):
+        send(delivery)
+    waited_until = []
+    while delivery.status == DeliveryStatus.PENDING:
+        due(delivery, clock)
+        for n in range(2):
+            key = f"other:{clock.now.isoformat()}:{n}"
+            send(only(notify([oncall], dedup_key=key, occurred_at=clock.now)))
+        send(delivery)
+        waited_until.append(clock.now)
+
+    assert (delivery.status, delivery.reason, delivery.attempts) == (
+        DeliveryStatus.EXPIRED,
+        Reason.NOT_SENT_IN_TIME,
+        tried_before,
+    )
+    limit = START + timedelta(hours=3)
+    assert limit <= waited_until[-1] <= limit + timedelta(hours=1)
+
+
 def test_a_message_for_a_delivery_already_ended_or_in_flight_does_nothing(
     acme, general, receiver, clock, send
 ):

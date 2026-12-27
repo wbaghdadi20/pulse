@@ -1366,13 +1366,15 @@ holds back another.
   waited for, up to 60 minutes. The body of an answer is never read.
 - **Order and pace.** One incident's notifications reach a destination in order:
   its ending waits for its opening. One delivery at a time per destination, two at
-  a time per organization, 600 attempts an hour per organization.
+  a time per organization, 600 attempts an hour per organization. Past the 600 a
+  delivery waits until the hour has room, even after its retry window ended: late,
+  not given up. An attempt that fails after the window ends it.
 - **Not sent.** A delivery older than `PULSE_DELIVERY_MAX_AGE_HOURS` is `expired`; one
   whose destination was deleted or switched off is `skipped`; one whose URL now
   resolves to a private address, or whose secrets no configured key opens, fails
   with nothing sent. DEBUGGING.md, _An alert did not reach a destination_, reads
   why. `failed` means it was tried and refused, or tried until its window ended;
-  `expired` means it was never tried in time.
+  `expired` means it waited past its age limit: never tried, or not again in time.
 - **Unsent deliveries.** Every minute, the `deliveries` container sweeps each
   organization. It queues again the deliveries whose queue message was lost: one
   `pending` for 2 minutes past its time, or `sending` with a lease that ran out (its
@@ -1417,9 +1419,9 @@ The owner and admins read it; a member gets `403`, and so does every API key
   it; whether the mailbox got it is never known, and bounces and read receipts are
   not seen); while waiting, `next_attempt_at` (the next try), `retry_until` (the
   end of the retry window, once tried) and `expires_at` (when it is given up if
-  never claimed). `next_attempt_at` can be after `retry_until`: a receiver's
-  `Retry-After` past the window is waited for once. `fallback` is always `false`
-  until fallback routes exist. `monitor_id` names the monitor it is about, still
+  no attempt starts before). `next_attempt_at` can be after `retry_until`: a
+  receiver's `Retry-After` past the window is waited for once, and the hourly limit
+  until it has room. `fallback` is always `false` until fallback routes exist. `monitor_id` names the monitor it is about, still
   once a purge removed the monitor; `content_purged_at` says when that purge
   removed what it said.
 - **Sending one again.** `POST /t/<slug>/deliveries/<id>/retry/` sends a `failed` or
