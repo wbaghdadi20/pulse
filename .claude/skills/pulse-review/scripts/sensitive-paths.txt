@@ -67,6 +67,7 @@ core/throttling.py
 core/docs.py
 monitors/state.py
 monitors/status_page.py
+monitors/status_figures.py
 
 # Redis locks and per-organization tasks
 monitors/locks.py

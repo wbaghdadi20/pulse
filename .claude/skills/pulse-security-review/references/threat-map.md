@@ -20,13 +20,13 @@ nothing else fits.
 | `orgs/invite_mail.py` | 3, 4, 5 |
 | `orgs/models.py`, `orgs/releases.py`, `orgs/purge.py`, `orgs/checks.py`, `orgs/onboarding.py` and its commands, `orgs/slug_holds.py`, `orgs/slugs.py`, `hold_slug.py`, `purge_dry_run.py`, `monitors/purge.py`, `monitors/retention.py` | 1, 12 |
 | `audit/`, `orgs/operator_log.py` | 1, 5 |
-| `core/exception_handler.py`, `core/views.py`, `monitors/state.py`, `monitors/status_page.py` | 3, 10 |
+| `core/exception_handler.py`, `core/views.py`, `monitors/state.py`, `monitors/status_page.py`, `monitors/status_figures.py` | 3, 10 |
 | `core/system_checks.py`, `core/startup.py`, `core/management/commands/flush_redis.py`, `config/env.py`, `.dockerignore`, `.grype.yaml`, `docs/DEPLOY.md` | 11 |
 | `accounts/`, `make end-sessions`, `make recovery-proof` | 6, 7 |
 | `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |
 | `core/throttling.py`, `core/ratelimit.py`, the `ratelimit` cache | 7 |
 | `*/tasks.py`, `orgs/worker.py`, `monitors/locks.py`, `config/celery.py`, cache keys | 8 |
-| Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `monitors/daily.py`, `monitors/estimates.py`, `monitors/folding.py`, `monitors/intervals.py`, `monitors/reliability.py`, `monitors/report_sums.py`, `monitors/timeline.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
+| Raw SQL: `core/db.py`, `monitors/uptime.py`, `monitors/breakdown.py`, `monitors/daily.py`, `monitors/estimates.py`, `monitors/folding.py`, `monitors/intervals.py`, `monitors/reliability.py`, `monitors/report_sums.py`, `monitors/status_figures.py`, `monitors/timeline.py`, `connection.cursor`, `RawSQL`, `extra()`, `psycopg.sql` | 9 |
 | `core/middleware.py`, `core/deprecation.py` (headers added to answers: `Deprecation`, `Sunset`, `Link`; a log line per use of a deprecated operation or parameter, with the membership id or the API key's id and prefix, never the key) | 3 (a non-member's 404 stays an unknown slug's, headers included); logs (ids only, never a parameter's value) |
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
 | `core/pipeline.py` (`/ready/pipeline`: an anonymous path over every organization's schema, the metrics token's comparison, `Verdict.reason` kept out of answers; no value an organization can write may move a signal) | 1, 3, 5, 7 |
