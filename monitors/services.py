@@ -249,7 +249,7 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
             target_history.start(monitor)
             monitor = get_monitor(monitor.pk, actor)
     if monitor.is_public:
-        status_page.invalidate()
+        status_page.outdate()
     return monitor
 
 
@@ -258,7 +258,7 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
         before = _read_again_locked(monitor)
         changes = _with_window_start(changes, monitor)
         _require_to_change(actor, monitor, changes)
-        was_public = monitor.is_public
+        was_public, was_shown = monitor.is_public, _shown_on_the_page(monitor)
         for field, value in changes.items():
             setattr(monitor, field, value)
         fields = list(changes)
@@ -284,10 +284,20 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
             )
         # Its row is still locked: a deletion meanwhile cannot make this a 404.
         monitor = get_monitor(monitor.pk, actor)
-    # A monitor made private must leave the page now, not when the cache expires.
-    if was_public or monitor.is_public:
-        status_page.invalidate()
+    # A monitor made private must leave the page now, not when the cache expires. A
+    # change the page does not show must not move it: generated_at would tell of it.
+    if was_public and not monitor.is_public:
+        status_page.withdraw()
+    elif _shown_on_the_page(monitor) != was_shown:
+        status_page.outdate()
     return monitor
+
+
+def _shown_on_the_page(monitor: Monitor) -> tuple[Any, ...] | None:
+    """What a change can move on the public page; None while the monitor is private."""
+    if not monitor.is_public:
+        return None
+    return monitor.name, monitor.interval_s, monitor.maintenance_until
 
 
 def _due_by_the_new_interval(monitor: Monitor) -> None:
@@ -393,7 +403,7 @@ def delete_monitor(actor: Actor, monitor: Monitor) -> None:
             },
         )
     if monitor.is_public:
-        status_page.invalidate()
+        status_page.withdraw()
 
 
 def restore_monitor(actor: Actor, pk: int) -> None:
@@ -431,7 +441,7 @@ def restore_monitor(actor: Actor, pk: int) -> None:
             },
         )
     if monitor.is_public:
-        status_page.invalidate()
+        status_page.outdate()
 
 
 def set_contact(

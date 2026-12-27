@@ -307,14 +307,14 @@ def purge_meanwhile(org: Organization) -> None:
     assert answers and not isinstance(answers[0], Exception), answers
 
 
-def test_a_request_whose_schema_is_dropped_between_two_statements_gets_404(
+def test_a_request_whose_schema_is_dropped_before_its_first_read_there_gets_404(
     doomed, monkeypatch, caplog
 ):
     mark_restored(doomed)
     real_build = status_page.build_status_page
 
     def build_while_purged(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        assert Monitor.objects.count() == 1  # in its schema, before the drop
+        # From its first read on the drop would wait for the build's transaction.
         purge_meanwhile(doomed)
         return real_build(*args, **kwargs)
 

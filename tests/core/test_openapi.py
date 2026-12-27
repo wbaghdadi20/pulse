@@ -162,7 +162,7 @@ ERRORS = {
     "reliability_report": {"400", "401", "404", "429", "503"},
     "reliability_teams_list": {"400", "401", "404", "429", "503"},
     "reliability_monitors_list": {"400", "401", "404", "429", "503"},
-    "status_retrieve": {"404"},
+    "status_retrieve": {"404", "503"},
     "teams_list": {"401", "404", "429"},
     "teams_create": {"400", "401", "403", "404", "409", "429"},
     "teams_retrieve": {"401", "404", "429"},
@@ -644,6 +644,11 @@ def test_the_status_api_documents_its_cache_and_cors_headers(schema):
     assert sent == {"If-None-Match"}
     for status in ("200", "304"):
         assert set(operation["responses"][status]["headers"]) == expected
+    assert set(operation["responses"]["503"]["headers"]) == {
+        "Access-Control-Allow-Origin",
+        "Access-Control-Expose-Headers",
+        "Retry-After",
+    }
     assert "content" not in operation["responses"]["304"]
 
 

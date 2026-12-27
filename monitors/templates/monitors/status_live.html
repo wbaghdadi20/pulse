@@ -131,7 +131,10 @@
       `Asked ${new Date().toLocaleTimeString()} (${answer}) · ${changed} · asks every ${POLL_MS / 1000} s`;
   }
 
+  let again;
+
   async function refresh() {
+    clearTimeout(again);
     if (document.hidden) return;  // nobody is looking: ask again when they are
     try {
       const response = await fetch("{{ status_url|escapejs }}", {
@@ -142,6 +145,10 @@
       if (response.status === 304) {
         footer("304 Not Modified");
         return;
+      }
+      if (response.status === 503) {
+        const seconds = Number(response.headers.get("Retry-After"));
+        if (seconds > 0) again = setTimeout(refresh, seconds * 1000);
       }
       if (!response.ok) throw new Error(response.status);
       etag = response.headers.get("ETag");

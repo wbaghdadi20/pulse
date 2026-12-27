@@ -2,6 +2,7 @@
 
 import io
 import pickle
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -11,9 +12,10 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors import incident_rules, state, status_page
+from monitors import incident_rules, services, state, status_page
 from monitors.models import Check, Incident, Monitor
 from orgs import lookup, releases
 from tests.conftest import (
@@ -239,7 +241,7 @@ def test_deleting_a_public_monitor_takes_it_off_the_cached_page(
 
 
 @pytest.mark.parametrize("monitors", [1, 20])
-def test_building_the_page_takes_seven_queries_whatever_the_number_of_monitors(
+def test_building_the_page_takes_eight_queries_whatever_the_number_of_monitors(
     db, django_assert_num_queries, monitors
 ):
     for n in range(monitors):
@@ -250,10 +252,11 @@ def test_building_the_page_takes_seven_queries_whatever_the_number_of_monitors(
     add_check(deleted, outcome="up", latency_ms=10, age=timedelta(hours=1))
     soft_delete(deleted)
 
-    # how far the roll-up got, the checks, whether an hour waits for its estimate,
-    # coverage, the open incidents, the latest incidents, the monitors. Nine once hours
-    # are summed up: test_retention.py
-    with django_assert_num_queries(7):
+    # how far days are stored, how far the roll-up got, the checks, whether an hour
+    # waits for its estimate, coverage, the open incidents, the latest incidents, the
+    # monitors. Ten once hours are summed up: test_retention.py; once days are stored:
+    # test_status_page_figures.py
+    with django_assert_num_queries(8):
         page = status_page.build_status_page()
 
     assert len(page["monitors"]) == monitors
@@ -273,33 +276,36 @@ def test_a_second_request_is_served_from_the_cache(
     assert second == first
 
 
-class EmptyCache:
-    """Always a miss; remembers what it was asked to keep and for how long."""
+class Recorded:
+    """The cache, and what was stored in it and for how long."""
 
     def __init__(self) -> None:
-        self.kept: list[tuple[str, int]] = []
+        self.kept: dict[str, int] = {}
+        self.added: list[tuple[Any, int]] = []
 
-    def get(self, key: str) -> None:
-        return None
+    def __getattr__(self, name: str) -> Any:
+        return getattr(cache, name)
 
-    def set(self, key: str, value: object, timeout: int) -> None:
-        self.kept.append((key, timeout))
+    def set(self, key: str, value: Any, timeout: int) -> None:
+        self.kept[key] = timeout
+        cache.set(key, value, timeout)
 
-    def add(self, key: str, value: object, timeout: int) -> bool:
-        self.kept.append((key, timeout))
-        return True
+    def add(self, key: str, value: Any, timeout: int) -> bool:
+        self.added.append((value, timeout))
+        return cache.add(key, value, timeout)
 
 
-def test_the_page_is_kept_for_the_configured_seconds(
+def test_the_page_is_fresh_for_the_configured_seconds_and_kept_for_a_build_longer(
     api, monitor, settings, monkeypatch
 ):
     settings.PULSE_STATUS_CACHE_SECONDS = 7
-    cache = EmptyCache()
-    monkeypatch.setattr(status_page, "cache", cache)
+    recorded = Recorded()
+    monkeypatch.setattr(status_page, "cache", recorded)
 
     api.get("/status")
 
-    assert cache.kept == [(status_page.cache_key(), 7)]
+    page = status_page.cache_key()
+    assert recorded.kept == {page: 7 + 26, f"{page}:fresh": 7}
 
 
 def test_zero_seconds_turns_the_cache_off(
@@ -308,8 +314,10 @@ def test_zero_seconds_turns_the_cache_off(
     settings.PULSE_STATUS_CACHE_SECONDS = 0
     api.get("/status")
 
-    # SET search_path, the organization's row (docs/adr/0061), then the page's seven
-    with django_assert_num_queries(1 + 1 + 7):
+    # SET search_path, the organization's row (docs/adr/0061), its id, the build's lock,
+    # the count of withdrawals, a savepoint and the timeout of its own, the page's eight,
+    # the timeout back, the organization and the count once more, the lock given back
+    with django_assert_num_queries(1 + 1 + 2 + 1 + 2 + 8 + 2 + 2 + 1):
         api.get("/status")
 
 
@@ -440,6 +448,140 @@ def test_a_renamed_public_monitor_shows_its_new_name_on_the_next_request(
     assert names_on_page(anon) == ["renamed"]
 
 
+def opened(client: APIClient, monitor: Monitor) -> None:
+    incident_rules.open_incident_for(monitor)
+
+
+def opened_by_hand(client: APIClient, monitor: Monitor) -> None:
+    answer = client.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json")
+    assert answer.status_code == 201, answer.json()
+
+
+def resolved(client: APIClient, monitor: Monitor) -> None:
+    incident_rules.resolve_incident(Incident.objects.create(monitor=monitor))
+
+
+def patched(**changes: Any) -> Callable[[APIClient, Monitor], None]:
+    def change(client: APIClient, monitor: Monitor) -> None:
+        answer = client.patch(f"/monitors/{monitor.pk}/", changes, format="json")
+        assert answer.status_code == 200, answer.json()
+
+    return change
+
+
+def deleted_and_restored(client: APIClient, monitor: Monitor) -> None:
+    assert client.delete(f"/monitors/{monitor.pk}/").status_code == 204
+    assert client.post(f"/monitors/{monitor.pk}/restore/").status_code == 200
+
+
+def created(client: APIClient, monitor: Monitor) -> None:
+    body = {**MONITOR_PAYLOAD, "name": "another"}
+    assert client.post("/monitors/", body, format="json").status_code == 201
+
+
+def window_opened(client: APIClient, monitor: Monitor) -> None:
+    in_an_hour = (timezone.now() + timedelta(hours=1)).isoformat()
+    patched(maintenance_until=in_an_hour)(client, monitor)
+
+
+def checked_down(client: APIClient, monitor: Monitor) -> None:
+    for _ in range(3):
+        services.check_monitor(monitor)
+    assert Incident.objects.filter(monitor=monitor).exists()
+
+
+# What nobody outside may notice, whatever the monitor.
+OF_NO_VISITORS_CONCERN = {
+    "url": patched(url="https://elsewhere.example/"),
+    "contact": patched(contact_id=None),
+    "slow threshold": patched(degraded_latency_ms=900),
+    "target": patched(availability_target="99.5"),
+    "nothing": patched(name="erp-login"),
+}
+PRIVATE_EVENTS = {
+    "incident opened": opened,
+    "incident opened by hand": opened_by_hand,
+    "incident resolved": resolved,
+    "checks failing": checked_down,
+    "window opened": window_opened,
+    "renamed": patched(name="internal-2"),
+    "interval": patched(interval_s=600),
+    "deleted and restored": deleted_and_restored,
+    "created": created,
+    **OF_NO_VISITORS_CONCERN,
+}
+
+
+@pytest.mark.parametrize("event", PRIVATE_EVENTS.values(), ids=PRIVATE_EVENTS)
+@pytest.mark.parametrize("public_too", [True, False])
+def test_nothing_about_a_private_monitor_moves_the_page(
+    api, anon, fake_check, django_capture_on_commit_callbacks, event, public_too
+):
+    """Not even its generated_at: that would tell when something private happened."""
+    fake_check(ok=False)
+    if public_too:
+        create_monitor(name="shop", is_public=True)
+    private = create_monitor(name="internal")
+    before = anon.get("/status").json()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        event(api, private)
+
+    assert anon.get("/status").json() == before
+
+
+@pytest.mark.parametrize(
+    "change", OF_NO_VISITORS_CONCERN.values(), ids=OF_NO_VISITORS_CONCERN
+)
+def test_a_change_the_page_does_not_show_does_not_move_it(
+    api, anon, django_capture_on_commit_callbacks, change
+):
+    public = create_monitor(name="erp-login", is_public=True)
+    before = anon.get("/status").json()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        change(api, public)
+
+    assert anon.get("/status").json() == before
+
+
+def test_a_change_the_page_shows_is_there_on_the_next_request(
+    api, monitor, django_capture_on_commit_callbacks
+):
+    Monitor.objects.filter(pk=monitor.pk).update(
+        interval_s=3600, last_checked_at=timezone.now() - timedelta(minutes=30)
+    )
+    seen = [page_entry(api, monitor.name)["state"]]
+    for change in (patched(interval_s=60), window_opened):
+        with django_capture_on_commit_callbacks(execute=True):
+            change(api, monitor)
+        seen.append(page_entry(api, monitor.name)["state"])
+
+    assert seen == ["up", "unknown", "maintenance"]
+
+
+def test_an_incident_of_a_monitor_published_since_it_was_read_shows_at_once(
+    api, anon, django_capture_on_commit_callbacks
+):
+    as_read_before = create_monitor(name="going-live")
+    Monitor.objects.filter(pk=as_read_before.pk).update(
+        is_public=True, public_since=timezone.now()
+    )
+
+    def state() -> str:
+        found: str = anon.get("/status").json()["monitors"][0]["state"]
+        return found
+
+    before = state()
+    with django_capture_on_commit_callbacks(execute=True):
+        incident = incident_rules.open_incident_for(as_read_before)
+    assert state() == "down" != before
+
+    with django_capture_on_commit_callbacks(execute=True):
+        incident_rules.resolve_incident(incident)
+    assert state() == before
+
+
 def test_changing_a_private_monitor_leaves_the_cached_page_alone(
     api, anon, monitor, django_capture_on_commit_callbacks
 ):
@@ -538,7 +680,7 @@ def test_a_private_monitor_not_checked_changes_nothing_on_the_page(monitor):
 
 # --- the cached page across releases ------------------------------------------------
 
-PLAIN = (dict, list, str, int, float, bool, type(None), datetime)
+PLAIN = (dict, list, str, bytes, int, float, bool, type(None), datetime)
 
 
 def plain(value: Any) -> bool:
@@ -636,20 +778,19 @@ def test_each_release_has_the_key_it_kept_its_page_under():
     assert status_page.cache_key("0.3.0") == "status:page:0.3.0"
 
 
+@pytest.mark.parametrize("change", [status_page.outdate, status_page.withdraw])
 def test_a_change_drops_the_previous_releases_page_too(
-    django_capture_on_commit_callbacks, next_release
+    django_capture_on_commit_callbacks, next_release, change
 ):
     """While both serve, a monitor made private or deleted leaves both pages."""
     previous = status_page.cache_key(releases.PREVIOUS_RELEASE)
     assert previous != status_page.cache_key()
     cache.set(previous, "the previous release's page")
-    cache.set(status_page.cache_key(), "this release's page")
 
     with django_capture_on_commit_callbacks(execute=True):
-        status_page.invalidate()
+        change()
 
     assert cache.get(previous) is None
-    assert cache.get(status_page.cache_key()) is None
 
 
 # --- a deleted organization (docs/adr/0061) -------------------------------------------
@@ -665,7 +806,7 @@ def test_the_deletions_commit_replaces_the_cached_page_with_a_marker(
     with django_capture_on_commit_callbacks(execute=True):
         status_page.forget_for_deletion()
 
-    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert cache.get(status_page.GENERATION) == status_page.GONE
     assert cache.get(status_page.cache_key(releases.PREVIOUS_RELEASE)) is None
     assert anon.get("/status").status_code == 404
 
@@ -681,24 +822,25 @@ def test_on_a_miss_a_deleted_organization_reads_no_tenant_table(anon, monitor, a
         '"organizations"' in sql or sql.startswith("SET search_path")
         for sql in statements
     ), statements
-    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert cache.get(status_page.GENERATION) == status_page.GONE
 
 
-def test_a_rebuild_that_straddles_the_deletion_never_replaces_its_marker(
-    anon, monitor, monkeypatch
+def test_a_build_that_straddles_the_deletion_is_not_answered_nor_replaces_its_marker(
+    anon, monitor, acme, monkeypatch
 ):
     build = status_page.build_status_page
 
     def deleted_meanwhile(*args: Any, **kwargs: Any) -> dict[str, Any]:
         page = build(*args, **kwargs)
         # The deletion commits after this build read the organization's row.
-        cache.set(status_page.cache_key(), status_page.GONE, 300)
+        mark_deleted(acme)
+        cache.set(status_page.GENERATION, status_page.GONE, 300)
         return page
 
     monkeypatch.setattr(status_page, "build_status_page", deleted_meanwhile)
 
-    assert anon.get("/status").status_code == 200  # it passed before the commit
-    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert anon.get("/status").status_code == 404
+    assert cache.get(status_page.GENERATION) == status_page.GONE
     assert anon.get("/status").status_code == 404
 
 
@@ -711,38 +853,39 @@ def test_the_restores_commit_drops_the_marker(
     mark_restored(acme)
 
     with django_capture_on_commit_callbacks(execute=True):
-        status_page.invalidate()
+        status_page.withdraw()
 
     assert anon.get("/status").status_code == 200
 
 
-def test_a_miss_that_read_the_row_before_a_restore_hides_the_page_no_longer_than_a_page_is_kept(
-    anon, monitor, acme, monkeypatch, settings, django_capture_on_commit_callbacks
+def test_a_request_that_read_the_row_before_a_restore_does_not_hide_the_page_after_it(
+    anon, monitor, acme, monkeypatch, django_capture_on_commit_callbacks
 ):
-    """The miss read the row while deleted; the restore committed and dropped every
-    key before the miss added its marker (docs/adr/0061, known limits)."""
+    """It read the row while deleted; the restore committed before its marker."""
     mark_deleted(acme)
     serving = lookup.serving
-    added: list[tuple[str, int]] = []
 
     def restored_meanwhile(schema: str) -> Any:
         found = serving(schema)
         mark_restored(acme)
         with django_capture_on_commit_callbacks(execute=True):
-            status_page.invalidate()
+            status_page.withdraw()
         return found
 
-    class Recorded:
-        def __getattr__(self, name: str) -> Any:
-            return getattr(cache, name)
+    with monkeypatch.context() as patch:
+        patch.setattr(lookup, "serving", restored_meanwhile)
+        assert anon.get("/status").status_code == 404
 
-        def add(self, key: str, value: Any, timeout: int) -> bool:
-            added.append((value, timeout))
-            return cache.add(key, value, timeout)
+    assert anon.get("/status").status_code == 200
 
-    monkeypatch.setattr(lookup, "serving", restored_meanwhile)
-    monkeypatch.setattr(status_page, "cache", Recorded())
+
+def test_a_requests_own_marker_lasts_no_longer_than_a_page(
+    anon, monitor, acme, monkeypatch, settings
+):
+    mark_deleted(acme)
+    recorded = Recorded()
+    monkeypatch.setattr(status_page, "cache", recorded)
 
     assert anon.get("/status").status_code == 404
 
-    assert added == [(status_page.GONE, settings.PULSE_STATUS_CACHE_SECONDS)]
+    assert recorded.added == [(status_page.GONE, settings.PULSE_STATUS_CACHE_SECONDS)]

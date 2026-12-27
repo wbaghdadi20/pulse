@@ -3,7 +3,8 @@
 - Status: accepted, built in three parts. Part 1 built 2026-12-15 (what a deleted
   organization keeps, and the work that stops). Part 2 built 2026-12-15 (every
   request answers as an unknown slug). Part 3 built 2026-12-17 (deleting and
-  restoring through the API). Amended 2026-12-25: the grace period is 30 days.
+  restoring through the API). Amended 2026-12-25: the grace period is 30 days;
+  2026-12-27: the status page's marker (ADR 0072).
   The ticket's product rules (a deletion is soft and restorable by the owner for a
   grace period, then purged; memberships are kept; "active" is never cached; the
   database clock decides) were accepted by the owner with the phase 2 plan on
@@ -395,10 +396,8 @@ from either request.
   ([ADR 0065](0065-reports-by-time.md)).
 - A deleted organization holds its slug through its purge and the hold after it
   (ADR 0059, Part 4).
-- A status request that read the row just before a restore committed keeps the
-  restored page at 404 for up to `PULSE_STATUS_CACHE_SECONDS`.
 - If Redis fails at the restore's commit, the deletion's marker stays: the
-  restored status page answers 404 until it expires (300 s).
+  restored status page answers 404 until it expires (600 s).
 - A request that passed its checks before the deletion's commit finishes, and
   what it wrote is kept.
 - A 401, 405 or 429, a refused CSRF token, or a 404 the slash would redirect,
@@ -426,7 +425,16 @@ from either request.
 - A new path that answers under `/t/<slug>/` before the membership is read with a
   status other than 401, 405 or 429: it joins `BEFORE_THE_ORGANIZATION`, or
   `tests/orgs/test_deleted_organization_requests.py` fails on it once added there.
-- Status pages kept longer than 300 s: the marker must be kept as long.
+- Status pages kept longer than 326 s: the marker must be kept as long.
+
+## Amended 2026-12-27: the status page's marker ([ADR 0072](0072-status-page-builds.md))
+
+The marker is no longer stored in place of the page. It is the value of the token every page
+is compared with, for 600 s: longer than any page is kept (300 s, and 26 s more while the next
+one is built). A build that read the organization before its deletion is not stored, and its
+own visitor gets the 404 too: it asks Postgres again before it answers. A restore replaces the
+token, and a request that had read the row before the restore does not replace that one, so
+the restored page answers at once.
 
 ## Amended 2026-12-17: the purge (ADR 0059, Part 4)
 

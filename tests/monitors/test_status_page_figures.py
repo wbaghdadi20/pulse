@@ -1,14 +1,24 @@
-"""The status page's figures, added up by Postgres, against the same time read day by
-day and added up here (docs/adr/0065, part 2)."""
+"""The status page's figures, from stored days where there are, against the same time
+read day by day from hours and checks and added up here (docs/adr/0065, part 2, and
+docs/adr/0072)."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from random import Random
 from typing import Any
 
 import pytest
 from django.db import connection
 from django.db.models import Q
 
-from monitors import daily, estimates, retention, status_page, uptime
+from monitors import (
+    daily,
+    estimates,
+    retention,
+    status_figures,
+    status_page,
+    uptime,
+)
 from monitors.models import Check, CheckHour, Monitor
 from tests.conftest import create_monitor, create_team
 from tests.monitors.test_daily_figures import (
@@ -118,15 +128,33 @@ def day_by_day(monitor: Monitor) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("stage", ["raw", "hours", "days", "waiting for estimates"])
+def store_days(now: datetime = NOW) -> None:
+    while daily.roll_up_days(now):
+        pass
+
+
+def days_behind(days: int) -> Callable[[], None]:
+    """The hourly job has stored days until `days` ago, as after an upgrade."""
+    return lambda: store_days(NOW - days * DAY)
+
+
+STORED = {
+    "days": store_days,
+    "days until a month ago": days_behind(30),
+    "days until before the window": days_behind(91),
+    "days until its first": days_behind(88),
+}
+
+
+@pytest.mark.parametrize("stage", ["raw", "hours", "waiting for estimates", *STORED])
 def test_the_page_says_what_each_monitors_days_add_up_to(stage):
     an_organization_with_every_kind_of_time()
     if stage != "raw":
         retention.roll_up(NOW)
         retention.prune(NOW)
-    if stage == "days":
-        while daily.roll_up_days(NOW):
-            pass
+    if stage in STORED:
+        STORED[stage]()
+        assert daily.rolled_until() is not None
     if stage == "waiting for estimates":
         summed_up_as_v0_2_0_did()
         assert estimates.first_missing() is not None
@@ -156,6 +184,88 @@ def test_the_exact_time_is_the_days_added_up(rolled):
     days = uptime.time_per_day(public, status_page.WINDOW_DAYS, NOW)
     assert len(days) == 6
     assert in_all == {pk: uptime.in_all(of_one) for pk, of_one in days.items()}
+
+
+# --- stored days (docs/adr/0072) -----------------------------------------------------
+
+
+def shown(of: Q, now: datetime = NOW) -> dict[int, tuple[uptime.Time, float | None]]:
+    return {
+        pk: (figures.time, figures.p95_latency_ms)
+        for pk, figures in status_figures.figures(of, 90, now).items()
+    }
+
+
+def read_without_days(
+    of: Q, now: datetime = NOW
+) -> dict[int, tuple[uptime.Time, float | None]]:
+    time = uptime.time_per_day(of, 90, now)
+    totals = uptime.totals(Q(monitor__in=Monitor.objects.filter(of)), 90, now)
+    return {
+        pk: (
+            uptime.in_all(time.get(pk)),
+            totals[pk].p95_latency_ms if pk in totals else None,
+        )
+        for pk in {*time, *totals}
+    }
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_few_checks_far_apart_read_the_same_from_days(seed):
+    """At random moments and latencies, so that one lost or read twice moves the p95."""
+    r = Random(seed)
+    now = NOW - timedelta(minutes=r.randrange(24 * 60))
+    for name in ("one", "two", "three"):
+        monitor = public(name, now - 95 * DAY, interval_s=r.choice([900, 86_400]))
+        Check.objects.bulk_create(
+            Check(
+                monitor=monitor,
+                checked_at=now - timedelta(minutes=r.randrange(93 * 24 * 60)),
+                outcome=r.choice(["up", "up", "degraded", "down", "invalid"]),
+                latency_ms=round(1.1 ** r.uniform(10, 100)),
+            )
+            for _ in range(r.randrange(1, 60))
+        )
+    retention.roll_up(now)
+    retention.prune(now)
+    store_days(now)
+    assert daily.rolled_until() is not None
+
+    assert shown(Q(), now) == read_without_days(Q(), now)
+
+
+def test_the_p95_is_exact_while_the_raw_checks_are_kept_as_long(settings):
+    """As the uptime endpoint's: buckets only for a window longer than the checks."""
+    settings.PULSE_RAW_CHECK_DAYS = 120
+    monitored(2, days=85)
+    retention.roll_up(NOW)
+    store_days()
+
+    exact = {
+        pk: totals.p95_latency_ms for pk, totals in uptime.totals(Q(), 90, NOW).items()
+    }
+    assert {pk: p95 for pk, (_, p95) in shown(Q()).items()} == exact
+
+
+def test_a_stored_day_is_read_and_not_its_hours():
+    monitored(2, days=85)
+    store_days()
+    before = shown(Q())
+
+    CheckHour.objects.filter(hour__date=NOW.date() - 40 * DAY).delete()
+
+    assert shown(Q()) == before
+
+
+def test_the_page_takes_ten_queries_once_days_are_stored(django_assert_num_queries):
+    monitored(3, days=85)
+    store_days()
+
+    # how far days are stored, the stored days, for the hours before them and for those
+    # after whether one waits for its estimate and the time, the latencies, the open
+    # incidents, the latest incidents, the monitors
+    with django_assert_num_queries(10):
+        status_page.build_status_page(NOW)
 
 
 # --- what a build keeps in memory ---------------------------------------------------

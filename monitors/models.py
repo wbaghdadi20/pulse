@@ -595,6 +595,26 @@ class FoldedHour(models.Model):
         return f"{self.monitor_id} in {self.hour:%Y-%m-%d %H:%M}"
 
 
+class StatusPageWithdrawals(models.Model):
+    """How often something left the public page for good: a public monitor made private,
+    renamed or deleted, written by the trigger of migration 0046, or the organization
+    deleted. One row, none before the first; it only goes up (docs/adr/0072)."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    total = models.BigIntegerField()
+
+    class Meta:
+        db_table = "status_page_withdrawals"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(id=1), name="ck_status_page_withdrawals_one_row"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.total} withdrawals"
+
+
 class MonitorTargetVersion(models.Model):
     """A monitor's availability target from the UTC day `effective_from` until the day
     of its next version; null: none from that day. A monitor without a version never

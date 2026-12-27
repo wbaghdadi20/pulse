@@ -526,10 +526,28 @@ something other than the purge: restore it from a dump
 
 **A restored organization's status page still answers 404**, while its other
 URLs answer again. The page's cache still holds the deletion's marker: Redis
-failed when the restore committed (up to 300 s), or a status request read the
-organization just before the restore committed (up to
-`PULSE_STATUS_CACHE_SECONDS`, 15 s by default). It clears itself within those
-times; nothing else is wrong.
+failed when the restore committed. It clears itself within 600 s; nothing else is
+wrong.
+
+**A status page answers 503, "This page is being made. Try again in a moment."** One
+request is building it and there is no page to show meanwhile: normal for the seconds
+after a first visit, a public monitor made private, renamed or deleted, or a loss of Redis. If it stays, no
+build ends. On the host, in the checkout Pulse runs from:
+
+```bash
+docker compose logs --since 10m api | grep -E "status_build_refused|status_build_stopped"
+```
+
+`status_build_refused`: builds take more than half a second and find no place, since the
+other processes are taken by a "check now", a long report or another page. Raise
+`WEB_CONCURRENCY`. `status_build_stopped`: the page takes more than 20 s to build, which
+means well over 5,000 public monitors, or days not stored yet. The next visitor's build starts
+a minute later ([ADR 0072](docs/adr/0072-status-page-builds.md)).
+
+**A large status page shows an incident late.** A page whose build took one of the API's
+places is not built again for three times as long as that build, 60 s at most, so that other
+organizations' "check now" and long reports find the place. `generated_at` in its JSON says
+from when it is.
 
 ## A deleted monitor is not purged
 

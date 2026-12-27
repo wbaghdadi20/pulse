@@ -46,14 +46,11 @@ from .serializers import (
     UptimeQuerySerializer,
 )
 
-# How often the live page asks. Most answers are a 304, so asking often is cheap.
-LIVE_POLL_SECONDS = 5
-
 # Any website's page may read the status API and its ETag: the data is public, and
 # no credentials are allowed (docs/adr/0027-cors-for-the-status-api.md).
 CORS_ANSWER = {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Expose-Headers": "ETag",
+    "Access-Control-Expose-Headers": "ETag, Retry-After",
 }
 # What a script may send after the preflight: If-None-Match, for the 304s.
 CORS_PREFLIGHT = {
@@ -304,19 +301,31 @@ class StatusPageView(PublicAPIView):
     """/status : public. 304 with no body when the caller's copy still holds. A page
     on any website may read it (CORS)."""
 
+    kept: status_page.Kept | None = None
+
+    def dispatch(
+        self, request: HttpRequest, *args: Any, **kwargs: Any
+    ) -> HttpResponseBase:
+        response = super().dispatch(request, *args, **kwargs)
+        # DRF's view and request hold each other until the garbage collector comes by:
+        # a dozen pages of several megabytes, in every process.
+        self.kept = None
+        del self.response
+        return response
+
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
         # Before the method is looked up: a deleted organization's 405 would say it
         # exists.
-        self.cached = status_page.served_page()
+        self.kept = status_page.served_page()
 
     @openapi.status_retrieve
     def get(self, request: Request) -> HttpResponseBase:
-        page, etag = status_page.get_status_page(self.cached)
+        page, etag = status_page.get_status_page(self.kept)
         # Django's reading of If-None-Match: a list of tags, weak ones, and "*".
-        response = get_conditional_response(request._request, etag=etag) or Response(
-            page
-        )
+        response = get_conditional_response(
+            request._request, etag=etag
+        ) or HttpResponse(page, content_type="application/json")
         response["ETag"] = etag
         # A copy may be kept, but has to be checked with Pulse before each use.
         response["Cache-Control"] = "no-cache"
@@ -362,7 +371,7 @@ def status_live(request: HttpRequest) -> HttpResponse:
     response = render(
         request,
         "monitors/status_live.html",
-        {"nonce": nonce, "poll_seconds": LIVE_POLL_SECONDS},
+        {"nonce": nonce, "poll_seconds": status_page.LIVE_POLL_SECONDS},
     )
     # Only this page's own script and style run, and it may only call Pulse.
     response["Content-Security-Policy"] = (

@@ -252,7 +252,18 @@ how much of 90 days Pulse's checks stand for) and its latest incidents, and, whi
 `unknown` or `stale`, `not_checked_since`: when Pulse last had a result for it. That
 tells the public when Pulse itself stopped checking a public monitor, on purpose
 (the truthful status, [ADR 0047](docs/adr/0047-truthful-status.md)); nothing about
-a private monitor, its state included, is read for the page.
+a private monitor, its state included, is read for the page. Nor does anything that
+happens to a private monitor make the page again: `generated_at` would tell when. Of a
+public monitor, its incidents do, its creation, deletion and restoration, and a change of
+its name, visibility, interval or maintenance window (any change of the window, its end
+included); a change of its URL, contact or thresholds does not.
+
+A monitor made private or deleted, or an organization deleted, leaves the page with that
+commit, also when the page was being built at that moment. The commit adds one to a count
+in Postgres that only goes up. A page just built, or one out of date, is answered only
+while the count is the one it was built under, so making the monitor public again does not
+bring the old page back ([ADR 0072](docs/adr/0072-status-page-builds.md),
+`tests/monitors/test_status_page_builds.py`).
 
 **Since organizations (the Tenancy task).** The same attack across organizations finds
 nothing to read: each organization's monitors are in its own Postgres schema, and
@@ -786,6 +797,9 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   holds only on Docker Engine 28.3.3 or later, and nothing but the proxy may join
   Pulse's networks (docs/DEPLOY.md, _TLS in front of Pulse_).
 - `/health`, `/ready`, `/ready/pipeline` and `/t/<slug>/status` are not limited.
+  A status page no longer fresh is built by one request at a time for each organization, half
+  a second in any process, then in a place that leaves one process free, 20 s at most; nobody
+  waits for it ([ADR 0072](docs/adr/0072-status-page-builds.md)).
 - `/password-reset` (only while mail is on) counts the address against
   `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` in a scope of its own, then the email, 3 an
   hour, known or not (an HMAC of the email names the counter, as for wrong
@@ -1123,13 +1137,13 @@ one of them the same way, because it holds only public data
 Origin: https://evil.example                    ->  /t/acme/status
 HTTP/1.1 200 OK
 Access-Control-Allow-Origin: *
-Access-Control-Expose-Headers: ETag
+Access-Control-Expose-Headers: ETag, Retry-After
 
 Origin: https://evil.example, If-None-Match     ->  /t/acme/status
 HTTP/1.1 304 Not Modified
 ETag: W/"99dcbeb4dcab3f1004565e8fe0c159c4"
 Access-Control-Allow-Origin: *
-Access-Control-Expose-Headers: ETag
+Access-Control-Expose-Headers: ETag, Retry-After
 
 Origin: https://evil.example                    ->  OPTIONS /t/acme/status
 HTTP/1.1 204 No Content
@@ -1137,7 +1151,7 @@ Access-Control-Allow-Methods: GET, HEAD, OPTIONS
 Access-Control-Allow-Headers: If-None-Match
 Access-Control-Max-Age: 600
 Access-Control-Allow-Origin: *
-Access-Control-Expose-Headers: ETag
+Access-Control-Expose-Headers: ETag, Retry-After
 
 Origin: https://evil.example (with acme's token) -> /t/acme/monitors/
 HTTP/1.1 200 OK
@@ -1913,6 +1927,7 @@ A restore must not hand an organization's data or access to someone else
 | Used, revoked and expired invites are kept | each keeps the invitee's email until the organization is deleted; the record of who invited whom is now the audit log, and deleting old invite rows is ticket 61's |
 | After a full restore, an invite revoked since the dump works again | until it expires, at most 7 days after it was made; the runbook's A7 tells owners to check their pending invites ([ADR 0029](docs/adr/0029-backups.md), amended 2026-12-03) |
 | Nothing caps the invites of an organization | an owner or admin can make as many as the request limit of their address allows; no email is sent, so it costs only rows |
+| The ids on the public status page are sequential | they hint at how much an organization has beside what the page shows, never which monitor or why. They are fields of the public API, so another kind of id follows its deprecation ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)) |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | A slug changes hands once its purged organization's hold is over (`PULSE_SLUG_REUSE_DAYS`), and the API is addressed by slug | a person in an old `acme` and in a new one, with a script that kept only the slug, acts on the new one: not unauthorized (access is the caller's membership), but the wrong target. `GET /t/<slug>/` answers `organization_id`, and the README tells script authors to keep it and compare it before acting. Addresses by public id are later ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)) |
 | `PULSE_SIGNUP=open` lets anyone sign up, and every signup creates a schema that stays | closed is the default and the value in both `.env` templates; an operator who opens it gets public registration with no email verification, bounded only by 5 signups a minute per address; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Email verification and limits on new organizations come before public registration ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md), "When to revisit") |
@@ -1925,6 +1940,7 @@ A restore must not hand an organization's data or access to someone else
 | Deleting an organization is not erasing it until its purge | everything in its schema stays in the database until `purge_after` (30 days after the deletion by default, `PULSE_GRACE_DAYS`), and in backups until they expire after the purge (`PULSE_BACKUP_KEEP_DAYS`, the off-site retention); its slug stays taken through the hold after the purge (`PULSE_SLUG_REUSE_DAYS`), so sign-up's 409 tells that it existed; after the release, addresses built on the slug show its next holder. An operator's hold (`make hold-slug`) keeps a slug for ever, and `make slug-holds` lists it with its organization's public id: the operator log and that list say the name once existed, and `organization.purged` keeps the slug in the operator log after its release (ADR 0059, Parts 3 and 4) |
 | Deleting a monitor is not erasing it at once | its URL, checks and incidents stay in the schema until the purge after `purge_after` (30 days after the deletion by default; later while the purge waits for its daily figures or a delivery in flight), and in backups until they are removed; its audit entries keep its name, its URL's origin and its assertions until audit retention (ticket 60; ADR 0059). Until `purge_after`, `GET /monitors/deleted/` returns its URL to every member and every key that may read monitors. A token in a URL is rotated, not deleted with the monitor ([ADR 0048](docs/adr/0048-soft-deleted-monitors.md)) |
 | Under the previous release, a deleted public monitor is on the status page | during a roll or after a rollback: that release does not know `deleted_at`, so it lists the monitor as live, on the status page too. It never claims it, but a member can still check it now, open an incident by hand or change its interval, which checks it again. Such an incident opens and its `opened` alert goes out; this release never evaluates a deleted monitor, so once it runs again that incident stays open with no closing alert (ADR 0048) |
+| Redis failing at the moment a monitor is made private or deleted, or the organization deleted | the cached status page is not told: if Redis answers again at once, a page made before still shows the monitors' names and states for up to `PULSE_STATUS_CACHE_SECONDS` (15 s), then never. Accepted: asking Postgres for every visit costs a query each (ADR 0072) |
 | A contact set while that person's membership ends | the contact check and the end of the membership take no common lock yet, so a monitor can keep a contact who has just left; removal from the organization ("Remove, leave, rejoin, deactivate") brings the lock and clears a leaver's contacts |
 | A token in a monitor URL's query string is accepted | whoever reads the monitor reads it: every member of the organization. The `url` description warns against it; credentials in write-only fields come with authenticated checks ([ADR 0036](docs/adr/0036-visibility-inside-an-organization.md)) |
 | Redirects are not followed | a monitor of a URL that redirects records the 3xx. Following them safely means judging every hop; see [ADR 0015](docs/adr/0015-ssrf-guard.md) |

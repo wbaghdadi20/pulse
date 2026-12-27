@@ -693,6 +693,7 @@ def test_public_holds_the_shared_tables_and_the_template_the_tenant_ones():
         "monitor_team_periods",
         "monitor_interval_periods",
         "folded_hours",
+        "status_page_withdrawals",
         "monitor_target_versions",
         "incidents",
         "incident_summaries",

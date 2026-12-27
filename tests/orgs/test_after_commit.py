@@ -11,9 +11,10 @@ import pytest
 import redis
 from django.core.cache import cache
 from django.core.cache.backends.locmem import LocMemCache
+from django.utils import timezone
 
 from monitors import alerting, status_page, tasks
-from monitors.models import Incident
+from monitors.models import Incident, Monitor
 from notifications.models import Delivery
 from notifications.tasks import send_delivery
 from orgs import tenancy
@@ -103,7 +104,7 @@ def test_a_change_in_globex_drops_globexs_page_and_not_acmes(
     with globex:
         cache.set(status_page.cache_key(), "globex's page")
     with django_capture_on_commit_callbacks() as callbacks, globex:
-        status_page.invalidate()
+        status_page.withdraw()
 
     for callback in callbacks:
         callback()
@@ -194,12 +195,15 @@ def test_an_incident_opened_answers_and_alerts_while_the_status_page_cache_is_do
     monkeypatch,
     django_capture_on_commit_callbacks,
 ):
+    Monitor.objects.filter(pk=monitor.pk).update(
+        is_public=True, public_since=timezone.now()
+    )
     create_destination()
 
-    def cache_down(self, keys, version=None):
+    def cache_down(self, *args, **kwargs):
         raise redis.exceptions.ConnectionError("Error 111 connecting to redis:6379")
 
-    monkeypatch.setattr(LocMemCache, "delete_many", cache_down)
+    monkeypatch.setattr(LocMemCache, "set", cache_down)
 
     with django_capture_on_commit_callbacks(execute=True):
         response = api.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json")

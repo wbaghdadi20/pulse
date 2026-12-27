@@ -188,7 +188,8 @@ Known limits:
 - The places are shared with slow lookups of a new monitor's or destination's host
   ([ADR 0015](0015-ssrf-guard.md), amended the same day), which keep one for 1.5 s at most: a "check now" at that moment
   gets the 429. And with reliability reports that take over half a second, for 20 s at most
-  ([ADR 0065](0065-reports-by-time.md), part 6). Destination tests, alerts and mail are sent by `deliveries`, never by the API.
+  ([ADR 0065](0065-reports-by-time.md), part 6), and with a large status page's builds, which rest between two and leave
+  one place alone where there are several ([ADR 0072](0072-status-page-builds.md)). Destination tests, alerts and mail are sent by `deliveries`, never by the API.
 
 When to revisit:
 

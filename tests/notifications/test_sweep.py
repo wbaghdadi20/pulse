@@ -393,8 +393,8 @@ def test_an_incident_opened_while_the_broker_is_down_answers_and_the_sweep_sends
 ):
     clock.to(timezone.now())
     webhook("general", GENERAL)
-    monitor = create_monitor()
-    cache.set(status_page.cache_key(), "the page before the incident")
+    monitor = create_monitor(is_public=True)
+    cache.set(status_page.CHANGE, "before the incident")
     broker(False)
 
     with django_capture_on_commit_callbacks(execute=True):
@@ -405,7 +405,7 @@ def test_an_incident_opened_while_the_broker_is_down_answers_and_the_sweep_sends
     delivery = Delivery.objects.get()
     assert delivery.status == DeliveryStatus.PENDING
     assert published == []
-    assert cache.get(status_page.cache_key()) is None
+    assert cache.get(status_page.CHANGE) != "before the incident"
     assert [
         r.getMessage()
         for r in caplog.records

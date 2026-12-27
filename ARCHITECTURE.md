@@ -518,7 +518,8 @@ flowchart TB
         lookups["<b>core/lookups.py, core/places.py</b><br/>a URL's host judged during a request:<br/>a deadline, a place past half a second,<br/>an organization's time each minute"]
         ssrf["<b>core/ssrf.py</b><br/>safe_address: resolve the host, judge<br/>every address against the caller's<br/>allow list, return the one to call"]
         outbound["<b>core/outbound.py</b><br/>[httpx]<br/>client: no keep-alive, redirects, proxies<br/>or cookies; judged_request: judge, then<br/>connect to that address (Host, SNI);<br/>read_within: the body under a deadline,<br/>up to 1 MiB decompressed"]
-        statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most nine<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; cache it,<br/>invalidate it"]
+        statuspage["<b>monitors/status_page.py</b><br/>Build the public page in at most ten<br/>queries from public monitors, each up,<br/>degraded, maintenance, down or unknown,<br/>with its coverage; one build at a time;<br/>cache it, mark it out of date, withdraw it"]
+        statusfigures["<b>monitors/status_figures.py</b><br/>The page's 90 days: stored days,<br/>then hours, then checks"]
         thresholds["<b>monitors/thresholds.py</b><br/>degraded_latency: the slow-response<br/>threshold, the monitor's or else its team's"]
         uptime["<b>monitors/uptime.py</b><br/>Uptime, coverage and the maintenance share<br/>from the time each check stands for<br/>(one statement); the counts and p95;<br/>Window: where the last 7, 30 or 90 days are read from"]
         rollup["<b>monitors/rollup.py, retention.py, daily.py</b><br/>The hourly job, one transaction per organization:<br/>hours, then complete days, summed up;<br/>then checks, hours and days deleted.<br/>timeline.py: the time each check stands for;<br/>estimates.py: v0.2.0's hours nothing can measure.<br/>Then folding.py: the interval changes inside a past<br/>hour become one row, in small transactions.<br/>daily.figures: a day's figures per monitor<br/>and team (one statement, the report's too)"]
@@ -715,9 +716,11 @@ flowchart TB
     breakdown -- "Window, the uptime figures" --> uptime
     breakdown --> models
     breakdown --> db
-    services -. "invalidate after commit" .-> statuspage
-    incidentrules -. "invalidate after commit" .-> statuspage
-    statuspage --> uptime
+    services -. "outdate or withdraw after commit" .-> statuspage
+    incidentrules -. "outdate after commit" .-> statuspage
+    statuspage --> statusfigures
+    statuspage -- "how long a build may take" --> report_time
+    statusfigures --> uptime
     statuspage --> models
     statuspage --> cache
     locks --> clients
@@ -1259,6 +1262,7 @@ erDiagram
 | `monitor_team_periods` | `uq_monitor_team_open` unique `(monitor_id)` where `until IS NULL`; `ck_monitor_team_period` check `until` null or `>= since`; `team_periods_monitor_since_idx` on `(monitor_id, since)`; triggers `monitor_team_created` and `monitor_team_changed` on `monitors` | one current team per monitor, whoever writes `monitors.team_id` (the previous release and a psql prompt included); "which team was it in at this moment" (ADR 0055) |
 | `monitor_interval_periods` | `ex_monitor_interval_overlap` exclusion (GiST) on the monitor and `tstzrange(since, until)`; `ck_monitor_interval_period` check `until` null or `>= since`; `interval_periods_since_idx` on `(monitor_id, since)`; triggers `monitor_interval_created`, `monitor_interval_changed` and `monitor_interval_removed` on `monitors` | a monitor's periods never overlap and at most one is open, whoever writes `monitors.interval_s` or `deleted_at` or removes the row (the previous release and a psql prompt included) (ADR 0065) |
 | `folded_hours` | `uq_folded_hour` unique `(monitor_id, hour)`; `ck_folded_hour_time` check on `monitored_ms` | the interval periods that began and ended inside one past hour add up in one row; also the index behind a monitor's folded hours (ADR 0065) |
+| `status_page_withdrawals` | `ck_status_page_withdrawals_one_row` check on `id = 1`; triggers `monitor_withdrawn` and `public_monitor_removed` on `monitors` | how often something left the public page for good, whoever writes `monitors.is_public`, `name` or `deleted_at` or removes the row (the previous release and a psql prompt included); it only goes up, and a page built under another count is never answered once it is out of date (ADR 0072) |
 | `monitor_target_versions`, `team_target_versions` | `uq_monitor_target_version` unique `(monitor_id, effective_from)`, `uq_team_target_version` unique `(team_id, effective_from)`; `ck_monitor_target_version_range`, `ck_team_target_version_range` check null or 90 to 99.999 | a monitor or a team has one target a day, however many changes race; also the index behind "the target of this day" (ADR 0065) |
 | `incident_summaries` | `ck_incident_summary_kind` check `availability` or `latency`; `ck_incident_summary_ending` check `recovered` or `monitor_deleted`; `summaries_resolved_at_idx` on `(resolved_at)`, `summaries_monitor_id_idx` on `(monitor_id)` | a purged monitor's incidents counted by the report as before; the report's period and the horizon's deletion (ADR 0059) |
 | `incidents` | `uq_one_open_incident_per_kind` unique `(monitor_id, kind)` where `resolved_at IS NULL` | at most one open incident per monitor and kind |
@@ -1905,35 +1909,46 @@ sequenceDiagram
     participant S as services
 
     Visitor->>V: GET /t/acme/status, in org_17
-    V->>P: get_status_page()
-    P->>C: GET org_17::1:status:page:<release>
-    alt hit
-        C-->>P: the page
-    else miss
-        P->>DB: checks and p95 per public monitor over 90 days
-        P->>DB: the time their checks stand for: uptime, coverage, maintenance
-        P->>DB: their open incidents
-        P->>DB: their latest 3 incidents each
-        P->>DB: public monitors, with last_checked_at and interval_s
-        Note over P: each one's state from state.state_of(monitor, its open kinds, now)
-        P->>C: SET org_17::1:status:page:<release>, expires in 15 s
+    V->>P: served_page(), then get_status_page()
+    P->>C: MGET org_17::1: status:generation, status:change,<br/>status:page:<release> and its fresh marker, status:rest
+    alt fresh: the page's two tokens are these, and its marker is there
+        C-->>P: the page, no query
+    else out of date, or none
+        P->>DB: is the organization active? else 404
+        Note over P: a page resting after a build in a place:<br/>as "another request builds" below
+        P->>DB: pg_try_advisory_lock(status, organization)
+        alt it is free: this request builds
+            P->>C: read the keys again: another build may have ended
+            P->>C: the two tokens, before anything is read
+            P->>DB: the count of withdrawals
+            P->>DB: in one transaction, 0.5 s, or 20 s in a place:<br/>stored days, hours and checks, incidents, public monitors
+            Note over P: each one's state from state.state_of(monitor, its open kinds, now)
+            P->>DB: is the count the same? else 503
+            P->>C: SET the page with its two tokens and the count,<br/>and status:rest after a build in a place
+            P->>DB: pg_advisory_unlock
+        else another request builds
+            P->>DB: is the count the one the page kept was built under?
+            Note over P: yes: that page, at once. No, or no page: 503, Retry-After: 1
+        end
     end
     P-->>V: page
     V-->>Visitor: 200, or 304 for a matching If-None-Match,<br/>with Access-Control-Allow-Origin: *
 
-    Note over S,C: meanwhile, an incident opens or resolves,<br/>or a public monitor is created, changed, made private or deleted
-    S->>DB: BEGIN, write, COMMIT
-    S->>C: after commit, DEL org_17::1:status:page:<release>,<br/>and the previous release's key
-    Note over Visitor,C: the next request is a miss and shows the change
+    Note over S,C: meanwhile, a public monitor is made private or deleted
+    S->>DB: BEGIN, write (a trigger adds one to the count of withdrawals), COMMIT
+    S->>C: after commit, a new status:generation:<br/>no page from before it is served again
+    Note over S,C: or a public monitor's incident opens or resolves, or one is created,<br/>published or restored, or its name, interval or window changes (a name adds to the count too)
+    S->>C: after commit, a new status:change:<br/>the page is out of date
 ```
 
 The page is the one place the monitors of every member of an organization are
 read together, and only those with `is_public` set. The cache key starts with the
-schema, so each organization has its own page and its own invalidation.
+schema, so each organization has its own page, tokens and lock
+([ADR 0072](docs/adr/0072-status-page-builds.md)).
 
 Every answer of the status API carries the same CORS headers, whatever the
 `Origin` (`StatusPageView.finalize_response`): `Access-Control-Allow-Origin: *`
-and `Access-Control-Expose-Headers: ETag`, never credentials. They read nothing,
+and `Access-Control-Expose-Headers: ETag, Retry-After`, never credentials. They read nothing,
 so a cached page still costs no query, and since they never vary there is no
 `Vary: Origin`. `OPTIONS` is the browser's preflight, a 204. No other view sends
 CORS headers ([ADR 0027](docs/adr/0027-cors-for-the-status-api.md)).
@@ -1972,7 +1987,7 @@ sequenceDiagram
     else lead of team 3
         P-->>S: allowed
         S->>P: require(actor, PUBLISH_MONITOR, team 3), roles already read
-        S->>DB: UPDATE with public_since now, commit, then drop the cached status page
+        S->>DB: UPDATE with public_since now, commit, then the status page is out of date
         V-->>Erin: 200 with the monitor
     end
 ```
@@ -2185,7 +2200,7 @@ sequenceDiagram
     S->>S: require_again: 403 if Alice is no longer the owner
     S->>DB: UPDATE organizations SET deleted_at, purge_after (database clock + PULSE_GRACE_DAYS), deleted_by_id, delete_reason
     S->>DB: INSERT audit_events (in org_<id>), INSERT operator_events (public)
-    S-->>R: after commit: status page marker, previous release's page dropped
+    S-->>R: after commit: the marker as status page generation, both pages dropped
     V-->>Alice: 202 organization_id, slug, name, deleted_at, purge_after
     Alice->>V: POST /me/organizations/acme/restore
     V->>S: restore_organization(user, "acme", factor, recent_password)
@@ -2195,7 +2210,7 @@ sequenceDiagram
     S->>DB: UPDATE organizations SET the four columns to null
     S->>DB: UPDATE deliveries pending, or sending past their lease: skipped, organization_was_deleted (in org_<id>, by id)
     S->>DB: INSERT audit_events, INSERT operator_events
-    S-->>R: after commit: both status page keys dropped
+    S-->>R: after commit: a new status page generation, both pages dropped
     V-->>Alice: 200 her membership: organization_id, slug, name, role
 ```
 
@@ -2343,7 +2358,7 @@ sequenceDiagram
     W->>DB: SELECT the window's checks: up, ..., up, degraded, degraded, degraded
     Note over W: availability: none is down, nothing opens. Latency: no down check to leave out, three slow in a row: an outage opens
     W->>DB: one transaction: INSERT incident, kind latency, ends after 2 passes, INSERT alert opened
-    W->>R1: after commit, drop the cached status page
+    W->>R1: after commit, a new status:change: the status page is out of date
     W->>R0: after commit, send_delivery(delivery id) per destination
 ```
 
@@ -2808,7 +2823,7 @@ table after them lists every record.
 | [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery; amended: repeats told apart by `organization_id`, for now |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis; amended: "check now" stays outside the lock, and records nothing |
-| [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes; amended: a window that ends by itself shows `maintenance` up to one TTL longer |
+| [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and out of date when an incident changes; amended: one build at a time (0072); a window that ends by itself shows `maintenance` up to one TTL longer |
 | [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037); amended: a body is read up to 1 MiB, decompressed; amended: one "check now" at a time in an organization, and one API process always left free |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
@@ -2863,6 +2878,7 @@ table after them lists every record.
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Accepted, built in three parts (the delivery log and a monitor's alerts; ping and health; manual retry): the delivery log is the dead-letter record, read from `deliveries` and `delivery_attempts` with no copy; owners and admins read it (the destinations' action), every member reads a monitor's alerts with destination names only; newest-first keyset pages (`BeforeIdPagination`); `confirmed_by` (`receiver` or `relay`) declared by each strategy; `routed` true, false (not routed) or null (before destinations); `fallback` false until fallback routes; two indexes built concurrently; a failed or expired delivery sent again by an owner or admin (`POST .../retry/`, 60 a clock hour per organization) as a new cycle on the same row, under the destination `FOR SHARE` and its order's rows, an incident's ending re-armed or made after its opening; 404 for a deleted destination, then 409 `in_progress`, `already_sent`, `not_retryable`, `content_purged`, `destination_inactive`, `superseded`; `cycles` read from `delivery.retried` audit entries, a stripped delivery's without error or person |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Accepted, built in steps: the README is a front page of at most 15 KB with a map of the docs by reader; every other section has one home by its reader (`docs/guide/`, `docs/API.md`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/BACKUPS.md`, `docs/HEALTH.md`, `docs/DEPLOY.md`, `docs/DEVELOPMENT.md`, `docs/RELEASES.md`), moved unchanged once its facts are right; the README keeps a _Moved sections_ table for good, for the names released code prints |
 | [0065](docs/adr/0065-reports-by-time.md) | Accepted, built in six parts. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones. Part 2: the time each check stands for (until the next one, at most its interval and a grace), in milliseconds per hour on `check_hours`, written by the roll-up; v0.2.0's hours measured again from their raw checks after a rollback, the others estimated from their counts and marked (`time_estimated`), 31 days a run. Uptime, coverage, the status page and the report are shares of that time (0055 and 0047 counted checks and hours). The interval changes inside one past hour are folded into one row (`folded_hours`), so a read costs what its hours cost, whatever the number of changes; Postgres's JIT is off. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report gives each stretch of days with one target its own verdict (`targets`), none on estimated time. Part 4: each stored day keeps the coverage line it was stored with (`check_days.coverage_line`), and a period requires their mean, each day weighing its eligible time. Part 5: the report is three routes, the organization, its teams and its monitors, the last two in pages of 40 at most, every sum made by Postgres, so its memory and its answer are bounded whatever the organization has. Part 6: a report has half a second in any process, and an organization a second in each five; then it needs one of the places "check now" uses, one for each organization, for 20 s at most |
+| [0072](docs/adr/0072-status-page-builds.md) | Accepted, built: finished days of the status page come from `check_days`; one request at a time builds an organization's page, under a Postgres session lock, in half a second or in a place; the others get the page before at once, or a 503 with `Retry-After: 1`; a page is stamped with two random tokens and with a count of withdrawals that triggers keep in Postgres and that only goes up, so one built before a monitor was made private or deleted, or the organization deleted, does not come back, also when they do |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull
@@ -2883,11 +2899,12 @@ request.
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the nearest rank of the checks themselves, which shorter windows give, and the window starts at the top of an hour | accepted: ADR 0024 |
 | The previous release does not know deleted organizations | while a release rolls, and after a rollback to a release before ADR 0061, its processes serve, check and alert for a deleted organization | accepted: README, _Releases_ |
 | A 401, 405, 429, refused CSRF token or 404 the slash would redirect, under a cached slug, reads its organization's row | one indexed read of `organizations` (by schema) on those failures (two for a wrong API key), to answer the unknown slug's 404 (a member's, a key's and a cached status request read nothing more) | accepted: ADR 0061, Part 2 |
-| Redis failing at a deletion's commit | the status page's marker is not set: a page cached before the deletion is served until it expires (`PULSE_STATUS_CACHE_SECONDS`); every other path answers 404 | accepted: ADR 0061, Part 2 |
+| Redis failing when a monitor is made private or deleted, or an organization deleted, and back at once | the status page's token is not replaced: a page made before is served until it is no longer fresh (`PULSE_STATUS_CACHE_SECONDS`), then never; every other path answers 404 | accepted: ADR 0072 |
+| Redis failing at a restore's commit | the restored organization's status page answers 404 until the deletion's marker ends, up to 600 s | accepted: ADR 0061, amended 2026-12-27 |
+| A status page's build follows its public monitors | 5 to 6 s for 5,000, measured. One at a time for an organization, 20 s at most: past that the page answers 503. A build in a place is followed by a rest three times as long, so an incident shows late on a large page | accepted: ADR 0072 |
 | Only an organization's owner restores it | an owner who can no longer log in leaves it unrestorable, and the purge removes it after `purge_after` | accepted, open product question: ADR 0061, Part 3 |
 | A restore leaves a delivery attempt in flight | a delivery whose lease still holds at the restore (deletion and restore within one attempt's time limit) finishes, and a retry it schedules may be sent after the restore | accepted: ADR 0061, Part 3 |
 | A restored organization's incidents count failures from before | failures checked before the deletion still count toward an incident after the restore; an incident open at the deletion stays open until checks resolve it | accepted: ADR 0061, Part 3 |
-| A status request racing a restore | one that read the row just before the restore committed keeps the restored page at 404 for up to `PULSE_STATUS_CACHE_SECONDS`; Redis failing at the restore's commit keeps it at 404 for up to 300 s | accepted: ADR 0061, Part 3 |
 | Incidents ended by the previous release have no `closed_reason` | during a roll or after a rollback; every answer reads them `recovered`, the only way that release ends one | the next release's contract step: backfill again, then a constraint (ADR 0048) |
 | Under the previous release, deleted monitors are listed as live | during a roll or after a rollback: listed, a public one on the status page, a DELETE erases it, no restore; none is claimed (`NEVER_DUE`), but a check now, an incident opened by hand or an interval change still checks one, and an incident opened that way never gets a closing alert; a previous-release worker can send an `opened` the deletion just skipped | accepted: ADR 0048 |
 | A check in flight at a deletion can be saved after it | one more check row in the history; no incident opens or ends | accepted: ADR 0048 |

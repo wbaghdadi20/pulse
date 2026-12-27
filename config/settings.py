@@ -517,7 +517,8 @@ CACHES = {
         "LOCATION": PULSE_REDIS_URL,
     },
 }
-# How long /status is served from the cache. 0 turns the cache off.
+# How long /status is served before it is built again. 0: built again for every visit
+# (docs/adr/0072).
 PULSE_STATUS_CACHE_SECONDS = env_int("PULSE_STATUS_CACHE_SECONDS", default=15)
 
 CELERY_BEAT_SCHEDULE = {

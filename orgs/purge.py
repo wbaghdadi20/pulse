@@ -303,7 +303,7 @@ def purge_organization(pk: int) -> Outcome:
             },
         )
         with in_schema(org.schema_name):
-            status_page.invalidate()
+            status_page.withdraw()
     return Purged(counts)
 
 

@@ -2074,6 +2074,8 @@ whoever writes it, [ADR 0055](docs/adr/0055-reliability-reporting.md)),
 `monitor_interval_periods` (when each monitor was monitored, and at which interval,
 written the same way, [ADR 0065](docs/adr/0065-reports-by-time.md)), `folded_hours`
 (one row for all the changes of a monitor's interval inside one past hour),
+`status_page_withdrawals` (one row: how often something left the public status page for
+good, [ADR 0072](docs/adr/0072-status-page-builds.md)),
 `monitor_target_versions` and `team_target_versions` (from which UTC day each
 availability target applies, written with every change of one),
 `purged_monitors` and `incident_summaries` (what the purge keeps of a monitor and
@@ -2835,20 +2837,18 @@ much was observed, not how many requests Pulse made.
 curl -s localhost:8100/t/my-team/status | python -m json.tool
 ```
 
-The page takes at most nine queries whatever the number of monitors, and they
-add up 90 days of checks. So it is cached in Redis under `status:page:<release>`
-(`<release>` is `info.version` of `docs/openapi.yaml`, shown on `/docs`; releases
-up to 0.2.0 used `status:page`), one per organization (the key starts with
-its schema), for
-`PULSE_STATUS_CACHE_SECONDS` (default 15): a request returns the cached page if
-there is one, otherwise builds it, stores it and returns it. When an incident
-opens or resolves the key is deleted, with the previous release's while both
-serve during a roll, so the next visitor sees the change at
-once instead of up to 15 s later; so does a change to a public monitor, a
-maintenance window opened or ended included. A window that ends by itself, at
-its `maintenance_until`, drops nothing: the page can show `maintenance` up to
-15 s after it. Options and trade-offs:
-[ADR 0009](docs/adr/0009-status-page-cache.md).
+The page takes at most ten queries whatever the number of monitors, and they
+add up 90 days: finished days as stored, then hours, then checks. So it is kept in Redis
+under `status:page:<release>` (`<release>` is `info.version` of `docs/openapi.yaml`, shown
+on `/docs`; releases up to 0.2.0 used `status:page`), one per organization (the key starts
+with its schema). It is current for `PULSE_STATUS_CACHE_SECONDS` (default 15), or until a
+public monitor's incident opens or resolves, one is created, deleted or restored, or its
+name, visibility, interval or maintenance window changes. Then the next request makes it again (_While the page is made
+again_, below). Nothing about a private monitor moves the page, not even its
+`generated_at`. A window that ends by itself, at its `maintenance_until`, changes nothing
+at that moment: the page can show `maintenance` up to 15 s after it. Options and
+trade-offs: [ADR 0009](docs/adr/0009-status-page-cache.md) and
+[ADR 0072](docs/adr/0072-status-page-builds.md).
 
 ```bash
 docker compose exec redis redis-cli -n 1 ttl org_17::1:status:page:0.3.0   # the schema (my-team's is org_17 here), then Django's ":1:", then the release (0.3.0 here)
@@ -2881,6 +2881,17 @@ them and keeps its value in `$ETAG`. The second sends that value back in
 `If-None-Match`, throws the body away (`-o /dev/null`) and prints only the
 status code: `304`. Without the header the same request prints `200`.
 
+**While the page is made again.** A page is current for 15 s
+(`PULSE_STATUS_CACHE_SECONDS`), or until an incident opens or resolves or a public monitor
+changes. Then one visitor's request makes it again, and everybody who asks meanwhile gets
+the page before it, at once: `generated_at` says from when it is. A monitor made private or
+deleted, or an old name, is never on such a page. So after one of those three, and when there
+is no page yet, the answer meanwhile is a `503` with `Retry-After: 1`, and the live page asks again after that second.
+A page that takes over half a second to make is not made again for three times as long, so
+that other organizations' long requests get their turn. An incident then shows later on it:
+up to about 5 s with 1,000 public monitors, 20 to 25 s with 5,000, 80 s at most
+([ADR 0072](docs/adr/0072-status-page-builds.md)).
+
 Polling and not Server-Sent Events, because with sync gunicorn workers every open
 tab would hold a worker: [ADR 0025](docs/adr/0025-live-status-page.md).
 
@@ -2899,7 +2910,7 @@ const page = await answer.json();  // the same JSON as with curl
 ```
 
 Every answer of `/t/<slug>/status`, 304s included, carries
-`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`. The
+`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag, Retry-After`. The
 browser's own cache already sends `If-None-Match` for a plain `fetch` like this
 one, and hands the script the kept body when Pulse answers 304. A script that
 sends `If-None-Match` itself, as the live page does, can read the `ETag` to do so;
@@ -2939,8 +2950,8 @@ cache, 2.7 ms and 4.2 ms with it.
 
 Without the cache every request runs the 0.4 s aggregate and two workers serve
 50 clients, so most of the nine seconds is waiting in line. With it, almost every
-request is one Redis read. The cached p99 is the stampede: the first 50 requests
-all missed and all built the page.
+request is one Redis read. The cached p99 is the first 50 requests, which all missed and
+all built the page; since ADR 0072 one of them builds it.
 
 ## Health and readiness
 

@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038) and 2026-12-14 (the release in the key, ADR 0048)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 twice (only what the page shows drops it; who builds, ADR 0072)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -114,3 +114,42 @@ previous release's (`status:page` up to 0.2.0, which had no release in the key),
 so a monitor made private or deleted leaves both pages at once. A change made
 through the previous release drops only its own page: this release's shows it
 within `PULSE_STATUS_CACHE_SECONDS`, as a window that ends by itself does.
+
+## Amended 2026-12-27: only what the page shows drops it
+
+The page's `generated_at` moves with every build. Any incident dropped the page, and so did
+any change to a public monitor, so outsiders could tell when something they are not shown had
+happened.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Drop it at every incident and change, as before | no rule to keep | outsiders see that something happened; a build each time |
+| Take `generated_at` off the page | nothing to read there | a field of the public API goes; the build each time stays |
+| Judge by the monitor the caller read before | no lock | one published at that moment can stay `down` after its incident ended, for up to one TTL |
+| **Judge by the monitor's row, locked** (chosen) | a private monitor moves nothing, and one published a moment before counts | below |
+
+An incident drops the page only when its monitor is public. A change to a public monitor drops
+it only when it touches the name, the visibility, the interval (it decides `unknown`) or the
+maintenance window; any change of the window counts, also one the page does not show, such as
+its end. Creating, deleting and restoring a public monitor drop it as before.
+
+What it costs: ending an incident takes one more query, which locks the monitor's row to the
+end of that short transaction, as opening one already did. It waits for a change of the same
+monitor under way, and the scheduler leaves the monitor to its next tick meanwhile. The lock
+order is the deletion's, the monitor then the incident. And a new field on the page has to be
+named in `_shown_on_the_page` (`monitors/services.py`), or its changes show up to one TTL late.
+
+**When to revisit.** The page shows another field of a monitor, or incidents are seen to end
+late because they wait for the monitor's row.
+
+## Amended 2026-12-27: one build at a time ([ADR 0072](0072-status-page-builds.md))
+
+The page is still cached under a key of its own for `PULSE_STATUS_CACHE_SECONDS`. What this
+ADR says of a miss no longer holds:
+
+- **The stampede is gone.** One request builds; the others get the page before, or a 503.
+- **A change deletes nothing.** It replaces a token the page was stamped with. A page built
+  from the old rows is stored as out of date, or not at all when what it shows was withdrawn.
+- **Without Redis the page is built from Postgres**, one build at a time, and not a 500.
+- **`0` keeps no page as current**: every request that gets the lock builds, and those beside
+  it still get the page before.

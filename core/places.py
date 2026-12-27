@@ -24,10 +24,12 @@ RETRY_AFTER_S = 5
 
 @dataclass(frozen=True)
 class Waits:
-    """A kind of request that keeps a process: its 429's `limit`, and the log line of one."""
+    """A kind of request that keeps a process: its 429's `limit`, the log line of one,
+    and whether, where there are several places, it leaves one to the other kinds."""
 
     limit: str
     refused: str
+    leaves_one: bool = False
 
 
 @contextmanager
@@ -35,6 +37,8 @@ def process_place(waits: Waits) -> Iterator[None]:
     """One of the API's processes, one always left for everything else. With none
     free, TooManyAttemptsError."""
     places = range(max(1, settings.WEB_CONCURRENCY - 1))
+    if waits.leaves_one:
+        places = places[1:] or places
     with one_of("process", PROCESS_LOCK, places, waits):
         yield
 
@@ -53,6 +57,17 @@ def one_of(place: str, lock: int, keys: Iterable[int], waits: Waits) -> Iterator
         yield
     finally:
         _asked("SELECT pg_advisory_unlock(%s, %s)", lock, key)
+
+
+@contextmanager
+def held_if_free(lock: int, key: int) -> Iterator[bool]:
+    """Whether the block holds the lock: False while another session does."""
+    held = _asked("SELECT pg_try_advisory_lock(%s, %s)", lock, key)
+    try:
+        yield held
+    finally:
+        if held:
+            _asked("SELECT pg_advisory_unlock(%s, %s)", lock, key)
 
 
 def _asked(sql: str, lock: int, key: int) -> bool:

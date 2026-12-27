@@ -43,7 +43,7 @@ applied migration, and never add to that list to make a new migration pass.
    the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
    `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
    one row follows this order, or its ADR says why it cannot deadlock. Deleting a monitor locks the monitor, then
-   its open interval period (the trigger), its open incidents, then the pending deliveries of its opening notifications (`notifications.deliveries.skip_pending`, `FOR NO KEY UPDATE`), each in
+   its open interval period and, when public, the one row of `status_page_withdrawals` (the triggers; making private and renaming too), its open incidents, then the pending deliveries of its opening notifications (`notifications.deliveries.skip_pending`, `FOR NO KEY UPDATE`), each in
    id order, with no organization or team lock; deleting a
    team locks its deleted monitors after the team row; restoring one locks only its row (ADR 0048); purging one locks it (`SKIP LOCKED`), then its
    notifications' deliveries `FOR NO KEY UPDATE` in id order, then their attempts (ADR 0059). Deliveries
@@ -58,12 +58,13 @@ applied migration, and never add to that list to make a new migration pass.
    `FOR UPDATE SKIP LOCKED`, then tries `pg_try_advisory_xact_lock(ORGANIZATION_LOCK, id)` (left to the next run if
    `migrate_all` holds it), then `DROP SCHEMA` waits for every lock on its tables; then invites, memberships, the row
    (ADR 0059 Part 4). A "check now" holds two session locks and no row while it calls its target
-   (`core/places.py`, ADR 0010); a slow lookup holds one (`core/lookups.py`, ADR 0015). Dropping an unclaimed organization: its row, then the same try (`orgs.purge.drop_schema`;
+   (`core/places.py`, ADR 0010); a slow lookup holds one (`core/lookups.py`, ADR 0015); a status
+   page's build tries the organization's (`STATUS_LOCK`), then, when long, a place (ADR 0072). Dropping an unclaimed organization: its row, then the same try (`orgs.purge.drop_schema`;
    refused with `OrganizationsBusy`), then `DROP SCHEMA` (ADR 0049). `make restore-tenant-undo` (backup.py, no
    Django): the clone lock, then the same try in SQL (refused), then `DROP SCHEMA`. `migrate_all` holds
    `pg_advisory_lock(ORGANIZATION_LOCK, id)` on its lock connection per organization. Holding a slug
    (`orgs.slug_holds.hold`) locks only its organization's row (ADR 0059). A target version (ADR 0065, part 3) is
-   written only under its monitor's or team's row lock.
+   written only under its monitor's or team's row lock. Opening or resolving an incident locks its monitor first.
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
    organization row). The monitor claim uses `skip_locked=True`, so workers never wait on each other; a purge skips a locked monitor,
