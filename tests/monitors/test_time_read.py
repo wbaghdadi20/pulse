@@ -12,7 +12,15 @@ from hypothesis import given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
-from monitors import daily, estimates, folding, reliability, retention, uptime
+from monitors import (
+    daily,
+    estimates,
+    folding,
+    reliability,
+    retention,
+    status_figures,
+    uptime,
+)
 from monitors.models import CheckDay, Monitor, MonitorTeamPeriod
 from monitors.report_sums import Sums
 from monitors.uptime import NO_TIME, Time
@@ -127,9 +135,10 @@ def test_any_history_reads_the_same_from_checks_hours_and_days(seed, kept_days):
 
     def check() -> None:
         assert uptime.time_per_day(of, window, at).get(monitor.pk, {}) == in_window
-        assert uptime.time_in_all(of, window, at).get(monitor.pk, NO_TIME) == sum(
-            in_window.values(), NO_TIME
-        )
+        in_all = sum(in_window.values(), NO_TIME)
+        assert uptime.time_in_all(of, window, at).get(monitor.pk, NO_TIME) == in_all
+        shown = status_figures.figures(of, window, at)
+        assert shown.get(monitor.pk, status_figures.NOTHING).time == in_all
         assert {
             (day.day, day.team_id or 0): day.time
             for day in daily.figures(first, last, at)

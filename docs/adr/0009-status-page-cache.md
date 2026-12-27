@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 (only what the page shows drops it)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 (only what the page shows drops it; finished days from `check_days`)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -141,3 +141,52 @@ named in `_shown_on_the_page` (`monitors/services.py`), or its changes show up t
 
 **When to revisit.** The page shows another field of a monitor, or incidents are seen to end
 late because they wait for the monitor's row.
+
+## Amended 2026-12-27: finished days come from `check_days`
+
+The page's uptime, maintenance and coverage are shares of time
+([ADR 0065](0065-reports-by-time.md), part 2). They were added up from every hour of 90 days
+of every public monitor: 2.2 million rows for 1,000. Pulse writes those rows hour after hour,
+so on disk one monitor's rows are far apart, and reading them monitor by monitor touches
+nearly one page for each row. In memory that is slow; when the table is larger than
+Postgres's memory it is a read from disk each time. v0.2.0 counted checks, in one pass over
+the table.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| All hours of 90 days, as before | one source | 23 to 25 s for 1,000 public monitors with 1 GB for Postgres |
+| Read the hours in the order they lie on disk | works without stored days (43 s became 20 s) | still every row; Postgres sorts 2.2 million of them; a second shape of a statement every other reader shares |
+| **Finished days from `check_days`, hours and checks for the rest** (chosen) | 0.8 s; the days are stored for the reports already | a second way to read the same time, held equal to the first by tests on random histories |
+| A row for each monitor, kept up to date by the hourly job | the fastest read | a table and a job for one page; the last hour still comes from checks |
+
+A build (`monitors/status_figures.py`) asks once how far days are stored and takes those days
+from `check_days`. The hours before the first whole day of the window and after the last
+stored one come from `check_hours`, and what is not summed up yet from `checks`. How far hours
+are summed up is read inside each statement that uses it, so the hourly job may store days,
+sum up hours and delete checks during a build, and no figure moves.
+
+- **A day not stored yet** is read from its hours, as before: yesterday until the first hourly
+  run after midnight, and every day after an upgrade from v0.2.0 until the hourly job has
+  stored it. With no day stored the build is as slow as before.
+- **A day nobody was monitored on** has no row, and no time either way.
+- **A check saved after its day was stored** is not in the day (ADR 0055), so not on the page.
+  Nor was it before: its hour was summed up already.
+- With `PULSE_RAW_CHECK_DAYS` at 90 or more the p95 is exact, read from every check, and that
+  part of the build is as long as it was.
+
+Measured with 91 days of hourly rows, checks every 30 s, rows on disk in the order the hourly
+job writes them, and every finished day stored. Two rounds in turn on a development machine; each
+figure is a round's median, of three builds with 1 GB and two with 4 GB, but one build a round
+where marked *:
+
+| Public monitors, memory of Postgres | v0.2.0, checks counted | Hours of 90 days | Finished days stored |
+| --- | --- | --- | --- |
+| 200, 1 GB | 0.47 to 0.48 s | 0.85 to 1.0 s | 0.17 to 0.19 s |
+| 1,000, 1 GB | 3.1 s | 23 to 25 s * | 0.75 to 0.81 s |
+| 1,000, 4 GB | 1.5 s | 4.2 to 4.5 s | 0.74 to 0.76 s |
+
+The first build after a start, with nothing of it in memory, took 2.4 to 3.0 s for 1,000 with 1 GB.
+Before any day is stored: 5 s for 200, 43 s for 1,000 with 1 GB, 15 s with 4 GB.
+
+**When to revisit.** A build takes over a second with days stored: the p95's buckets are then
+the largest part, and could be kept as sums of a month.
