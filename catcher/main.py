@@ -26,7 +26,7 @@ timestamp more than CATCHER_REPLAY_WINDOW_S (300) from its clock, so a change in
 transit, a sender without the secret or a request replayed later is rejected before
 anything is stored.
 
-CATCHER_BODY_SIGNATURES=1 also takes the signature of releases up to 0.3, the bare
+CATCHER_BODY_SIGNATURES=1 also takes the signature of releases before 0.3, the bare
 hex digest of the body: the release drill runs the previous release against this
 catcher (.github/compat_drill.sh).
 """

@@ -1830,7 +1830,7 @@ sequenceDiagram
 ```
 
 Delivery is at least once: every attempt of one delivery carries the same
-`webhook-id`, and receivers drop repeats by it (README, _Receiving alerts_). A webhook's
+`webhook-id`, and receivers drop repeats by the body's `delivery_id`, which is equal and signed (README, _Receiving alerts_). A webhook's
 attempt is signed over its own time and its body, so a retry an hour later passes the
 receiver's window and a captured request does not (ADR 0054, "Signed time and version"). The
 claim, the lease, the retries and the order per destination are ADR 0054's and

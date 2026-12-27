@@ -13,7 +13,14 @@ from accounts.permissions import sensitive
 from core.pagination import DefaultPagination
 from teams import services as team_services
 
-from . import departures, invites, members, openapi, organization_warnings, services
+from . import (
+    departures,
+    invites,
+    members,
+    openapi,
+    organization_warnings,
+    services,
+)
 from .permissions import (
     Allows,
     RoleAllows,

@@ -242,7 +242,7 @@ def test_any_v1_value_of_the_list_may_match():
 @pytest.mark.parametrize(
     "given",
     [
-        digest(HOOK_SECRET, BODY),  # the body alone, as releases up to 0.3 signed
+        digest(HOOK_SECRET, BODY),  # the body alone, as releases before 0.3 signed
         signature(BODY, HOOK_SECRET).removeprefix("v1="),
         signature(BODY, HOOK_SECRET).replace("v1=", "v2="),
         "v1=",

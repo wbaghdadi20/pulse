@@ -212,3 +212,21 @@ def test_a_deleted_monitors_opening_is_not_said(committed, published, caplog):
         deliveries.skip_pending(Delivery.objects.all(), Reason.MONITOR_DELETED)
 
     assert said(caplog) == []
+
+
+def test_switched_off_between_the_claim_and_the_request_it_is_said_once(
+    committed, actor, published, caplog, receiver
+):
+    destination = create_destination()
+    notification = opening(destination)
+    claimed = deliveries.claim(committed, Delivery.objects.get().pk)
+    assert isinstance(claimed, deliveries.Claimed)
+
+    on_another_connection(committed, lambda: switch_off(actor, destination))
+    assert said(caplog) == []
+    assert deliveries.attempt(claimed) is None
+
+    assert receiver.requests == []
+    (line,) = said(caplog)
+    assert field(line, "notification") == notification.pk
+    assert field(line, "reason") == "destination_inactive"
