@@ -719,19 +719,19 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     checked_at = database_clock()
     with standstill.watched() as stood_still:
         observation, found = _probe_and_judge(monitor, threshold)
-    if verdict.may_be_our_pause(
-        found, observation, stood_still.longest_s
-    ) and _another_probe_fits(monitor, observation):
+    if verdict.may_be_our_pause(found, observation, stood_still.longest_s):
+        fits = _another_probe_fits(monitor, observation)
         log.warning(
-            "monitor %d: the worker stood still for %d ms during its check (%s), "
-            "checking again",
+            "monitor %d: the worker stood still for %d ms during its check (%s), %s",
             monitor.pk,
             stood_still.longest_s * 1000,
             found.error_type or found.outcome,
+            "checking again" if fits else "no time to check again",
         )
-        # This one counts, whatever it says: a real failure fails twice.
-        checked_at = database_clock()
-        observation, found = _probe_and_judge(monitor, threshold)
+        if fits:
+            # This one counts, whatever it says: a real failure fails twice.
+            checked_at = database_clock()
+            observation, found = _probe_and_judge(monitor, threshold)
     # Before the check is saved: in a window, the open outage decides its mark.
     standing = incident_rules.reread_window(monitor)
     if standing is None:

@@ -106,9 +106,8 @@ def check(**fields: Any) -> Check:
 # --- a pause and a healthy target -------------------------------------------------
 
 
-@pytest.mark.parametrize("answer", [healthy, hanging_up], ids=["answers", "gives up"])
-def test_a_pause_longer_than_the_timeout_is_not_the_targets_failure(target, answer):
-    asked = target(paused(answer), healthy)
+def test_a_pause_longer_than_the_timeout_is_not_the_targets_failure(target):
+    asked = target(paused(healthy), healthy)
 
     saved = check()
 
@@ -150,8 +149,19 @@ def test_the_operator_reads_that_the_worker_stood_still(target, caplog):
 
     (line,) = [r.getMessage() for r in caplog.records]
     assert line.startswith(f"monitor {saved.monitor_id}: the worker stood still for 1")
-    assert "timeout" in line
+    assert line.endswith("during its check (timeout), checking again")
     assert "secret" not in line
+
+
+def test_the_operator_reads_that_there_was_no_time_to_check_again(target, caplog):
+    asked = target(paused(healthy, 0.5), healthy)
+
+    with caplog.at_level(logging.WARNING, logger="monitors.services"):
+        saved = check(timeout_s=30, degraded_latency_ms=300)
+
+    (line,) = [r.getMessage() for r in caplog.records]
+    assert line.endswith("during its check (degraded), no time to check again")
+    assert (saved.outcome, asked.requests) == ("degraded", 1)
 
 
 # --- a real failure beside a pause ------------------------------------------------
@@ -202,10 +212,24 @@ def test_a_pause_shorter_than_the_targets_own_time_asks_nothing_again(target):
     assert asked.requests == 1
 
 
+def test_a_broken_target_is_down_though_its_answer_was_read_too_late(target):
+    """Too late, any answer is a timeout first: the second probe says what it is."""
+    target(paused(broken), broken)
+
+    saved = check()
+
+    assert (saved.outcome, saved.error_type) == ("down", "wrong_status")
+
+
 @pytest.mark.parametrize(
-    ("answer", "error"), [(broken, "wrong_status"), (refusing, "connection_refused")]
+    ("answer", "error"),
+    [
+        (broken, "wrong_status"),
+        (refusing, "connection_refused"),
+        (hanging_up, "error"),
+    ],
 )
-def test_an_answer_stands_whenever_it_was_read(target, answer, error):
+def test_a_failure_that_is_not_about_time_stands(target, answer, error):
     asked = target(paused(answer, 0.5))
 
     assert check().error_type == error
