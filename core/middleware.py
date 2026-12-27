@@ -14,7 +14,7 @@ from django.http import HttpRequest, HttpResponse
 
 from . import deprecation
 from .deprecation import ATTRIBUTE, Deprecation
-from .logs import api_key, organization, request_id
+from .logs import api_key, organization, request_id, shortened
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ class RequestIDMiddleware:
             "request finished",
             extra={
                 "method": request.method,
-                "path": request.path,
+                "path": shortened(request.path),
                 "status": response.status_code,
                 "duration_ms": round((time.perf_counter() - started) * 1000),
             },

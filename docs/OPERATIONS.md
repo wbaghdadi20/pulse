@@ -836,7 +836,7 @@ start-up banner in development.
 | `request_id`                                | every line written while a request is served, and by a task that request queued |
 | `organization_id`, `organization`           | every line written for an organization: while a `/t/<slug>/` request is served, while a task runs in its schema, during its pass of the tick or the roll-up, and by work run after a commit there. Its public id, then its slug as in the URL. Absent in public. Search one organization's lines by `organization_id`: a slug can belong to another organization later |
 | `task_id`, `task`                           | every line written inside a Celery task                   |
-| `method`, `path`, `status`, `duration_ms`   | `request finished`, one per request                       |
+| `method`, `path`, `status`, `duration_ms`   | `request finished`, one per request. A `path` over 128 bytes is cut, and ends with its length: `... (1300 characters)` |
 | `exc_info`                                  | a line that logs an exception: the traceback, as one string |
 | `api_key_id`, `api_key_prefix`              | every line written while a request made with an API key is served: the key's id and its 8 shown characters. `api_key_created` and `api_key_revoked` carry `api_key_id` too, for the key they changed |
 
@@ -875,7 +875,7 @@ the default of its `local` driver, which `compose.yaml` names for every service.
 its container is recreated, as an upgrade does.
 
 How many days that is depends on what is written. From the measured bytes a line, counting
-80 MB kept:
+80 MB kept (78 MB is the least measured):
 
 | Container | At 100 monitors every 30 s | At 1,000 every 60 s |
 | --- | --- | --- |
@@ -887,6 +887,20 @@ How many days that is depends on what is written. From the measured bytes a line
 What must outlast that is in Postgres, not in the log: audit entries, operator events,
 sign-ins and every check (_What is recorded_, _Data retention_). The text of an error is in
 the log only.
+
+**`api`'s log is not evidence.** Anyone who can reach Pulse adds lines to it without logging in,
+and the oldest go first. A refused request (a 4xx) writes less than 1 KB, whatever it sends,
+and one that fails with a 500 writes its traceback, 4 to 5 KB. Nothing limits how many arrive: one client on the same machine, at 3,200 requests a second,
+needs about 34 seconds to push out everything before it. So:
+
+- What a person or an API key **changed** is safe: audit entries are in Postgres.
+- What an API key only **read** is in this log and nowhere else
+  ([SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open)). An installation that
+  must be able to answer that sends its logs to a store, as below, where a flood adds lines
+  and deletes none.
+
+While `api` is down, the shipped proxy writes one line per request too, with the whole URL and
+the request's headers (`Authorization` hidden), to its own log; while `api` answers, none.
 
 To keep logs longer, send them to a store, or let an agent of yours read Docker's files
 (those of `local` are for Docker alone; use `json-file`). On the host:

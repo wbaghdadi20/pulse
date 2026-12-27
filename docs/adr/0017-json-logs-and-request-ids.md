@@ -169,8 +169,8 @@ full in three months, and a full disk stops every check. A log is deleted only w
 | **`${PULSE_LOG_DRIVER:-local}`, no options** (chosen) | a limit on every host by default, and one line in `.env` for any other driver | the default overrules the host's own driver: a host that ships its logs must name it, once |
 
 - 100 MB a container is Docker's own default for `local` (5 files of 20 MB), which Docker recommends over `json-file`
-  to avoid filling disks. Measured with 150 MB of Pulse's lines: the newest 92 MB stayed readable; 80 MB is the least,
-  just after the oldest file is deleted.
+  to avoid filling disks. Measured with 150 MB of Pulse's lines: the newest 92 MB stayed readable; with 136 MB, 78 MB.
+  The least is just after the oldest file is deleted: the days below count 80 MB.
 - Options belong to the host: Docker adds those of its `daemon.json` to a container that names the same driver (tried
   with `json-file`), and none otherwise.
 - `docker compose logs`, with `--since` and `-f`, reads `local` as before, so every command of the runbooks stands. With
@@ -185,6 +185,39 @@ separate `shop` project and the load test's own stacks, for development only, ke
 
 When to revisit: an incident whose lines were already gone; or a log store is chosen, whose driver then becomes this
 installation's.
+
+### What an anonymous request can write
+
+A log with an end can be emptied by filling it, and `api` writes for anyone. A refused request had
+its caller's text written whole, more than once: up to 14.7 KB measured on gunicorn, 81 KB in a test.
+
+`core.logs` now keeps 128 bytes, as JSON writes them, of a text its caller chose, and the text's length: in
+`request finished`, in Django's lines about a refused request (without their traceback: it is Django's code) and in
+gunicorn's about a malformed one. 128 holds the longest route with the longest slug and ids, and Django's words before
+it, so no real request is cut (`tests/core/test_anonymous_lines.py`). The request id was bounded already, at 64.
+
+| | Before | Now |
+| --- | --- | --- |
+| Most a refused request was seen to write on gunicorn | 14,733 bytes | 732 bytes; under 1 KB with the longest slug (tested) |
+| Time for one local client to write 80 MB | 2 s (calculated, at 3,100 requests a second) | 34 s (3,200 a second measured, on a busy laptop) |
+
+So the bound buys a factor of 20, and the log is still no evidence: an hour's lines, at any traffic, are gone in the
+same 34 seconds. What must hold is elsewhere, or named as open:
+
+| Option for "what did a leaked key read?" | Gives | Costs |
+| --- | --- | --- |
+| **Say so, and send logs to a store where it matters** (chosen now) | nothing to build: `PULSE_LOG_DRIVER` does it | an installation without a store cannot answer after a flood |
+| A larger limit for `api` | ten times the size, ten times the time: 6 minutes at 1 GB | disk, and the same hole |
+| A second log, for authenticated requests only | an anonymous caller cannot write to it | a second stream to collect; the key itself, at its 120 requests a minute, still fills 80 MB in 1.4 days |
+| **A table: requests per key, route and hour** (recommended next) | an answer from Postgres; its size is bounded by keys, routes and hours, never by requests | a migration, a write path and a retention rule: a change of its own |
+| Fewer lines for refused requests over some rate | the flood itself writes little | a threshold to defend, and the attack is no longer visible line by line |
+
+Known limits: a request that fails with a 500 is not a refused one: it writes its traceback whole, 4 to 5 KB measured,
+because that is what finds the error. A caller who can cause one gains nothing over the figures above: Pulse answers it
+more slowly, and 80 MB took longer. Caddy writes a line per request only while `api` is down (0.5 KB for a short
+request, with the whole URL and headers), in the proxy's own log.
+
+When to revisit: a customer asks what a key read; or `api`'s log is found emptied.
 
 ### A healthy check writes nothing
 
