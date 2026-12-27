@@ -15,7 +15,15 @@ from hypothesis import given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
-from monitors import incident_rules, preview, routes, routing, services
+from core import ratelimit
+from monitors import (
+    incident_rules,
+    preview,
+    report_time,
+    routes,
+    routing,
+    services,
+)
 from monitors.models import (
     AlertMode,
     Incident,
@@ -43,6 +51,13 @@ from tests.conftest import (
     create_monitor,
     create_route,
     create_team,
+)
+from tests.monitors.test_report_time import (
+    HELD,
+    a_place_held,
+    clock,  # noqa: F401
+    query,
+    spend_the_free_time,
 )
 from tests.notifications.test_destinations import client_of, person
 
@@ -548,6 +563,70 @@ def test_a_monitor_just_made_is_routed_at_its_default_severity(api):
     assert api.post("/monitors/", body, format="json").json()["routed"] is True
 
 
+# --- how long ?routed= may keep an API process (docs/adr/0065, part 6) --------------------
+
+
+@pytest.fixture
+def one_place(settings, clock) -> None:  # noqa: F811
+    settings.WEB_CONCURRENCY = 2
+
+
+def test_a_short_filter_is_answered_while_every_place_is_held(
+    api, two_of_four, one_place
+):
+    with a_place_held():
+        assert listed(api, "?routed=false") == ["erp-info", "slow"]
+
+
+@pytest.mark.parametrize("page", ["", "&after=0"], ids=["offset", "keyset"])
+def test_past_the_organizations_free_time_the_filter_waits_for_a_place(
+    api, acme, two_of_four, one_place, page
+):
+    spend_the_free_time(acme)
+
+    with a_place_held():
+        refused = api.get(f"/monitors/?routed=false{page}")
+        unfiltered = listed(api)
+
+    assert refused.status_code == 429
+    assert refused["Retry-After"] == "5"
+    assert refused.json()["limit"] == "long_reports_at_once"
+    assert len(unfiltered) == 4, "only the filter matches every monitor"
+    assert listed(api, f"?routed=false{page}") == ["erp-info", "slow"]
+    assert query(HELD) == 0
+
+
+def test_the_filter_spends_the_time_of_the_reports(api, acme, two_of_four, one_place):
+    def some_spent() -> bool:
+        return not ratelimit.peek(
+            f"reports:{acme.schema_name}", 1, window_s=report_time.FREE_WINDOW_S
+        ).allowed
+
+    listed(api)
+    assert not some_spent()
+    listed(api, "?routed=false")
+    assert some_spent()
+
+
+def test_a_filter_past_the_deadline_is_a_503(api, two_of_four, one_place, monkeypatch):
+    monkeypatch.setattr(report_time, "FREE_S", 0.02)
+    monkeypatch.setattr(report_time, "DEADLINE_S", 0.1)
+    first = preview.unrouted
+
+    def slowly(monitors: Any) -> set[int]:
+        query("SELECT 1 FROM pg_sleep(5)")
+        return first(monitors)
+
+    monkeypatch.setattr(preview, "unrouted", slowly)
+
+    answer = api.get("/monitors/?routed=false")
+
+    assert answer.status_code == 503
+    assert answer["Retry-After"] == "60"
+    assert "one team" in answer.json()["detail"]
+    assert query(HELD) == 0
+
+
 # --- against real openings ----------------------------------------------------------------------
 
 
@@ -717,13 +796,14 @@ def test_a_page_costs_two_queries_more_however_many_monitors_or_routes(
 
 
 @pytest.mark.parametrize(("monitors", "routes"), [(1, 1), (50, 5)])
-def test_filtering_costs_three_queries_more(
+def test_filtering_costs_the_same_however_many_monitors(
     api, django_assert_num_queries, monitors, routes
 ):
-    """What is matched of every monitor, their tags, the routes."""
+    """What is matched of every monitor, their tags, the routes; and four that hold it
+    to its time (monitors/report_time.py)."""
     with_routes(monitors, routes)
 
-    with django_assert_num_queries(9):
+    with django_assert_num_queries(13):
         answer = api.get("/monitors/?routed=false&limit=100").json()
 
     assert answer["count"] == len(answer["results"]) == monitors

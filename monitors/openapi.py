@@ -15,7 +15,7 @@ from core.pagination import ReportPagination
 from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .breakdown import STATUS_CLASSES
-from .errors import DaysNotStoredYet, ReportTooSlow
+from .errors import DaysNotStoredYet, FilterTooSlow, ReportTooSlow
 from .models import Check
 from .reliability import DEFAULT_DAYS, MONTHS_BACK, NOTES, WINDOWS_DAYS
 from .serializers import (
@@ -285,6 +285,21 @@ monitors_list = extend_schema(
             },
         ),
         **TENANT_ERRORS,
+        429: openapi.tenant_throttled(
+            "Or, with `routed` only: matching the monitors takes longer than half a "
+            "second, or it and the organization's reliability reports took a second of "
+            "the last five, and Pulse is busy with another long request "
+            "(`long_reports_at_once`, as for `/t/<slug>/reliability/`).",
+            routed_while_busy={
+                "detail": "Request was throttled. Expected available in 5 seconds.",
+                "limit": "long_reports_at_once",
+            },
+        ),
+        503: openapi.error(
+            "With `routed` only: matching the monitors took too long. One team takes "
+            "less. Try again after `Retry-After` seconds.",
+            too_slow=FilterTooSlow().args[0],
+        ),
     },
     examples=[
         OpenApiExample(

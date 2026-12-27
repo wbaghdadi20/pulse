@@ -30,7 +30,8 @@ from core.pagination import (
 from core.views import PublicAPIView, get_only
 from orgs.permissions import current_actor
 
-from . import openapi, preview, services, status_page
+from . import openapi, preview, report_time, services, status_page
+from .errors import FilterTooSlow
 from .models import Monitor
 from .serializers import (
     PER_DAY,
@@ -86,14 +87,20 @@ class MonitorListView(APIView):
             if "after" in request.query_params
             else DefaultPagination()
         )
-        monitors = services.list_monitors(
-            current_actor(request),
-            query.validated_data.get("team"),
-            query.validated_data.get("in_maintenance"),
-            query.validated_data.get("contact"),
-            query.validated_data.get("routed"),
-        )
-        page = paginator.paginate_queryset(monitors, request, view=self)
+        routed = query.validated_data.get("routed")
+
+        def read() -> list[Monitor] | None:
+            monitors = services.list_monitors(
+                current_actor(request),
+                query.validated_data.get("team"),
+                query.validated_data.get("in_maintenance"),
+                query.validated_data.get("contact"),
+                routed,
+            )
+            return paginator.paginate_queryset(monitors, request, view=self)
+
+        # With `routed`, every monitor is matched to find the page.
+        page = read() if routed is None else report_time.bounded(read, FilterTooSlow)
         return paginator.get_paginated_response(
             MonitorSerializer(
                 page, many=True, context=_context(request, page or [])

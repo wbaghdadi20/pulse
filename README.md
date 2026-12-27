@@ -2598,6 +2598,10 @@ anything breaks, for each kind of incident. It is decided as a real opening is.
   Somebody's own destination does not count. `GET /t/<slug>/monitors/?routed=false`
   lists those where it is false, and its `count` says how many they are. A deleted
   monitor's is `false`.
+- `?routed=` matches every monitor to find a page, so it is held to the time of the
+  reliability reports, and shares it with them: over half a second, or after a second of
+  both in the last five, it needs Pulse free of other long requests, else `429` with
+  `Retry-After: 5` and `"limit": "long_reports_at_once"`; past 20 s, `503`.
 
 **Retries** are per delivery: _Sending to a destination_ says which answers stop
 them and how long they last. A *monitored target* being down is never a task
@@ -3631,7 +3635,8 @@ period; why, and what would repair the lost alert better:
   slow, or the lookups took their time of this minute (10 seconds for you or your API
   key, 15 for your organization). Nothing was
   saved; send it again after `Retry-After`. `long_reports_at_once`: a reliability report
-  that takes long, while another one, a "check now" or a slow lookup runs. A 429 on `/login` with the right password, from an
+  or a `GET /t/<slug>/monitors/?routed=` that takes long, while another one, a
+  "check now" or a slow lookup runs. A 429 on `/login` with the right password, from an
   address that has not tried 5 times: someone has made 10 wrong guesses at that
   email this minute. `GET /me/activity`, once logged in, shows them as
   `login_failed` with their addresses. On `/reauth`, a 429 is either 5 attempts

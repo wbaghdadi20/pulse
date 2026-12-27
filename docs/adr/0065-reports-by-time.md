@@ -853,7 +853,8 @@ report of an ordinary organization is not refused because of somebody else's.
 
 ### Decision
 
-`monitors/report_time.py`, for all three routes:
+`monitors/report_time.py`, for all three routes, and for the monitor list's `?routed=`,
+which counts as a report ([ADR 0070](0070-alert-routes.md)):
 
 1. A report may take **0.5 s in any process**, all its statements together. Postgres cancels
    the one that passes it.

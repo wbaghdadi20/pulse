@@ -150,7 +150,7 @@ ERRORS = {
     "members_list": {"401", "403", "404", "429"},
     "members_partial_update": {"400", "401", "403", "404", "429"},
     "ownership_create": {"400", "401", "403", "404", "429"},
-    "monitors_list": {"400", "401", "404", "429"},
+    "monitors_list": {"400", "401", "404", "429", "503"},
     "monitors_create": {"400", "401", "403", "404", "409", "429", "503"},
     "monitors_retrieve": {"401", "404", "429"},
     "monitors_deleted_list": {"401", "404", "429"},

@@ -225,6 +225,32 @@ times the other. Measured on Postgres 16, the matching with its queries, medians
 A page of 100 monitors costs 3 to 26 ms more for `routed`, whatever the organization's
 size. Reading a list of N unrouted monitors page by page matches all of them once a page.
 
+**It may not keep every API process.** An API process answers one request at a time and
+there are two, so a few such requests together would keep `/health` and every other
+organization waiting. `?routed=` counts as a report of ADR 0065, part 6: half a second in
+any process, a second in five for all of the organization's reports and filters together,
+then one of the places that leave a process free, else `429` `long_reports_at_once`; past
+20 s, `503`. The page and its count are read inside that time too. The list without
+`?routed=` is not held to it.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **The reports' time, shared with them** (chosen) | one bound for all long reads of an organization; none of it is met under half a second a request and a second in five | a large one that reads its report may have to ask for the filter again, and the other way round |
+| A time of its own | neither waits for the other | twice the free time for each organization, so `/health` may wait longer |
+| Always in a place | simpler | a "check now" that hangs refuses everybody's filter |
+
+Two gunicorn processes, 100 routes, 20 clients asking for `?routed=false&limit=1` without
+a pause for 8 s; the longer of two runs, on a shared machine at a load of 15 on 16 cores:
+
+| Monitors | Longest wait of `/health` without the bound | with it | Filters answered without | with |
+| --- | --- | --- | --- | --- |
+| 1,000 | 0.9 s | 0.8 s | 200 to 208 | 108 to 122, the others `429` |
+| 5,000 | 2.7 s | 1.8 s (0.8 s in the other run) | 76 to 80 | 37 to 39, the others `429` |
+
+The median wait at 5,000 fell from 2.5 to 2.7 s to 0.4 s. With nobody else there, one
+filter took 0.13 to 0.2 s at 1,000 monitors and 0.26 to 0.28 s at 5,000, so it needed no
+place.
+
 `routed` asks for the whole decision, though the first usable route would answer it. A
 shortcut would be faster where many routes match (106 ms, not 417, with 200 without
 filters), and no faster in the worst case above, where reading the routes takes most of
@@ -461,7 +487,8 @@ What they add up to:
 - Whoever may change a monitor may lower its severity, and so take it out of a
   critical-only route. They could already change its URL or put it in maintenance.
   `monitor.updated` records it.
-- Nothing bounds an organization's monitors yet, so nor the time `?routed=` takes.
+- Nothing bounds an organization's monitors yet, so nor the work of `?routed=`. Its time is
+  bounded: with enough monitors it is refused while Pulse is busy.
 - **A purged destination's emptied row stays, with its name**, while a route names it:
   an admin deletes the route, and the next night's purge the row, unless a delivery
   names it too. Its secret and its configuration are gone at the first purge.

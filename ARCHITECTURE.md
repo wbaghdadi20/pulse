@@ -718,6 +718,7 @@ flowchart TB
     services --> reliability
     reliability --> report_sums
     reliability --> report_time
+    views -- "the list with ?routed=" --> report_time
     report_time -- "a place" --> lookups
     report_time --> db
     report_sums -- "daily.statement" --> rollup
@@ -2953,7 +2954,7 @@ request.
 | One badly observed monitor takes its team's verdict | in a team of fifty, one below its required coverage leaves the team without a verdict for that stretch; the report names it | accepted: ADR 0065, part 3 |
 | A monitor deleted before its first result takes its team's verdict | for the stretch it was created in, for good; `low_coverage_monitors` names it | accepted: ADR 0065, part 3 |
 | A reliability report's time follows the monitors and the incidents | 90 days with three not stored yet: 2.4 s for 2,000 monitors, 10 s for 10,000. It follows the incidents too: 7.7 s for 20 monitors with a million in 30 days. Past 20 s, a 503. Memory and answer do not follow it: a page is 1.7 MB at most | accepted: ADR 0065, part 5; a past month and `team=` stay fast |
-| Long reports run one at a time | with two processes there is one place for a long report, a "check now" and a slow lookup: while one runs, the others answer 429. A report under half a second needs none | accepted: ADR 0065, part 6 |
+| Long reports run one at a time | with two processes there is one place for a long report, a "check now" and a slow lookup: while one runs, the others answer 429. A report under half a second needs none. The monitor list's `?routed=` counts as a report | accepted: ADR 0065, part 6 |
 | The first daily roll-up after the upgrade | days whose hourly rows were already gone (older than 91 days) are stored as days nobody observed; 400 days take 13 hourly runs, the report computing the days not stored yet meanwhile | accepted: ADR 0055 |
 | An incident open for longer than `PULSE_DAILY_ROLLUP_DAYS` | goes to its monitor's oldest remaining team period, as the periods before the horizon are deleted | accepted: ADR 0055 |
 | A reliability report with more than three days not stored yet | 503 with `Retry-After: 900`: in the hours after the upgrade for periods near today, or after the hourly job stopped | ADR 0055, "When to revisit": 503s outside an upgrade |

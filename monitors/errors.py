@@ -51,6 +51,17 @@ class ReportTooSlow(UnavailableError):
         )
 
 
+class FilterTooSlow(UnavailableError):
+    """?routed= took report_time.DEADLINE_S."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Matching the monitors with the alert routes took too long. Ask for one "
+            "team (`team`).",
+            60,
+        )
+
+
 class RouteNotFound(NotFoundError):
     def __init__(self, pk: int) -> None:
         super().__init__(f"Route {pk} not found.")
