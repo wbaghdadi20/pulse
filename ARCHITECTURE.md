@@ -1921,7 +1921,7 @@ sequenceDiagram
     P-->>V: page
     V-->>Visitor: 200, or 304 for a matching If-None-Match,<br/>with Access-Control-Allow-Origin: *
 
-    Note over S,C: meanwhile, an incident opens or resolves,<br/>or a public monitor is created, changed, made private or deleted
+    Note over S,C: meanwhile, a public monitor's incident opens or resolves, or one is created,<br/>published, made private, deleted or restored, or its name, interval or window changes
     S->>DB: BEGIN, write, COMMIT
     S->>C: after commit, DEL org_17::1:status:page:<release>,<br/>and the previous release's key
     Note over Visitor,C: the next request is a miss and shows the change

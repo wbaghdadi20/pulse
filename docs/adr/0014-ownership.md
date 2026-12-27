@@ -34,8 +34,9 @@ needs an owner, and every path to a monitor has to respect it.
 - Names are unique per owner (`uq_monitor_owner_name`). Unique across everyone,
   a 409 would tell one user which names another has taken.
 - `Monitor.is_public` (default false) decides whether a monitor is on the status
-  page. The page reads public monitors of every owner and nothing else. Creating,
-  changing or deleting a public monitor drops the cached page on commit.
+  page. The page reads public monitors of every owner and nothing else. Creating
+  or deleting a public monitor, or changing what the page shows of it, drops the
+  cached page on commit ([ADR 0009](0009-status-page-cache.md), amended 2026-12-27).
 - Celery tasks load monitors by id without an owner: they act for the system.
 
 ## Consequences
