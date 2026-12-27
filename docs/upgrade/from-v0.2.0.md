@@ -195,7 +195,7 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   - an alert it was sending may be lost: v0.2.0 does not send it again;
   - its worker reconnects, or exits and is started again by Docker.
 
-  Run it at a quiet moment. If you go back before `make up`, by undoing DEPLOY.md's steps 2 and 1, both restart
+  Run it at a quiet moment. With 20 million checks (4.4 GB) it was 1 to 2 s. If you go back before `make up`, by undoing DEPLOY.md's steps 2 and 1, both restart
   once more, on the old images. [Rolling back](../DEPLOY.md#rolling-back) after `make up` keeps the new images.
 - **Every container but Postgres has a memory limit**, the defaults above. A container that reaches its limit
   is killed and restarted.
@@ -217,7 +217,15 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   deletes the old log where Docker keeps it itself, as it does by default. Where logs are sent to another store, delete the old `postgres` lines there. On a
   managed Postgres, set the parameters yourself
   ([OPERATIONS.md → Postgres's own log](../OPERATIONS.md#postgress-own-log)).
-- **No planned stop**: every migration since v0.2.0 works with v0.2.0 running, which CI's `compat` job proves.
+- **No planned stop**: every migration since v0.2.0 works with v0.2.0 running, which CI's `compat` job proves. Once
+  `make preflight` has restarted Postgres and Redis (above), checks go on all the time; requests to the API fail for about 5 s while `make up` replaces `api`, and again on a rollback.
+  Measured on a development machine with 20 organizations, one of them with 1,000 monitors checked every 30 s (20 million
+  checks, 4.4 GB): the migrations took 29 to 52 s, and a check or a request waited for them up to 0.2 s, or 2.5 s while other
+  work kept the disk busy.
+- **Not while a backup's dump runs.** The dump holds every table: `migrate_all` gives up after 5 s, during which requests
+  wait too, with `a lock was not granted within 5000 ms`, and `make up` stops before it replaces anything. Type `make up`
+  again once the dump is over (25 s for those 4.4 GB). v0.2.0 dumps at 02:00 UTC and then every
+  `PULSE_BACKUP_INTERVAL_HOURS`.
 - **Set `PULSE_LOW_COVERAGE_PERCENT` before the upgrade** if 90 is not what you want, and do not change it until the
   past days are stored: 31 a run, so up to 13 hourly runs for 400 days. Each run uses the value it finds, and a stored
   day keeps it for good ([ADR 0065](../adr/0065-reports-by-time.md), part 4). All are stored once the worker's
