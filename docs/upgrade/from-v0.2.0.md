@@ -229,8 +229,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   ([OPERATIONS.md → Data retention](../OPERATIONS.md#data-retention)).
 - **The first hourly runs after the upgrade take longer.** The first three store the time v0.2.0's hourly sums stand for
   ([ADR 0065](../adr/0065-reports-by-time.md)), and each stores 31 past days: 28 to 41 s a run for 1,190 monitors, where
-  a later one takes 3 s, and 75 to 150 s for 1,000 with 1 GB of memory for Postgres. Until then each read estimates that time itself, the same way, so no figure changes when they
-  run, but two things wait for them:
+  a later one takes 3 s, and 75 to 150 s for 1,000 with 1 GB of memory for Postgres. Until then each read estimates that
+  time itself, the same way, so no figure changes when they run, but two things wait for them:
   - the reports (`/t/<slug>/reliability/`) answer 503, `Some days of this period are not stored yet`, until the days of
     their period are stored, the oldest first: after four runs where the monitors were 100 days old, 13 for 400 days;
   - the public status page is slow to compute. On a development machine, with 91 days of checks every 30 s:
@@ -248,14 +248,16 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 
   ```bash
   for run in $(seq 14); do
-    line=$(deploy/release compose exec -T worker python manage.py shell -v 0 -c "from monitors.tasks import roll_up_checks; roll_up_checks()" 2>&1 | grep -oE 'rolled up [^"]*|roll_up_checks skipped [^"]*')
-    echo "$line"
-    case "$line" in *skipped*) ;; *"and 0 monitor days"*) break ;; esac
+    out=$(deploy/release compose exec -T worker python manage.py shell -v 0 -c "from monitors.tasks import roll_up_checks; roll_up_checks()" 2>&1) &&
+      grep -oE 'rolled up [^"]*|roll_up_checks skipped [^"]*' <<< "$out" || { echo "$out"; echo "Pass $run failed: the error is above."; break; }
+    case "$out" in *"roll_up_checks skipped"*) ;; *"and 0 monitor days"*) echo "All days are stored."; break ;; esac
   done
   ```
 
-  Each pass prints its `rolled up` line, here and not in the worker's log; it stops once a line says `0 monitor days`, and
-  after 14 passes at the latest (about 2 minutes for 1,190 monitors, 100 days old; 4 to 8 for 1,000 with 1 GB for Postgres). It is safe to repeat. Nothing to undo.
+  Each pass prints its `rolled up` line, here and not in the worker's log. It ends with `All days are stored.` (after about
+  2 minutes for 1,190 monitors, 100 days old; 4 to 8 for 1,000 with 1 GB for Postgres), or after 14 passes: type it again if
+  the last line does not say so. If a pass fails, for one organization or for all, it shows the error and stops; what the
+  others stored stays. Repair the cause and type it again: it is safe to repeat. Nothing to undo.
 
   `check_hours` roughly doubles on disk and does not shrink (680 MB to 1.4 GB for those 1,190 monitors, the whole
   database 4.4 to 5.2 GB); later rows reuse the space. After a rollback and a second upgrade, the first run also sums up again the
