@@ -2,7 +2,8 @@
 
 - Status: accepted, amended 2026-11-24 (Tenancy, "Cost of a request, then to main"),
   2026-11-25, 2026-11-27 and 2026-12-02 (Teams, "Teams and the monitors they own": teams in each organization's schema, ADR 0034;
-  "No credentials in monitor URLs": `migrate_all`'s preflight, ADR 0036)
+  "No credentials in monitor URLs": `migrate_all`'s preflight, ADR 0036), and
+  2026-12-27 (what creating an organization costs, measured again)
 - Date: 2026-11-19 (Tenancy, "Spike: one schema per organization"), accepted 2026-11-20 ("Organizations and their schemas")
 
 ## Context
@@ -172,7 +173,8 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
   The Roles and members task brings removal from an organization (the leaver's monitors unassigned),
   an operator command to deactivate an account, and `FOR SHARE` on the membership
   while assigning; deleting an account is for later. ADR 0014 is amended.
-- Signups take turns, six or seven a second at most: each clone rewrites shared
+- Signups take turns, one or two a second at most (_Amended 2026-12-27_ below; six
+  or seven when this was written): each clone rewrites shared
   objects in `public` (the clone function, 4,600 lines of PL/pgSQL, and its types),
   so they could not run side by side, even with the function installed once. Each
   signup creates a schema that stays; only the limit of 5 a minute per address
@@ -213,8 +215,9 @@ a tenant: about 750 and 270. Past that, one claim task per tenant, in parallel.
 - Beat's tick near its 1 s budget: about 750 idle organizations at the 1.35 ms
   each measured above, or Celery's `succeeded in` time for `enqueue_due_checks`
   above 0.5 s. Then one claim task per organization, not another tenancy model.
-- `migrate_all` too slow for a release window: 3.1 s per 100 organizations with
-  nothing to apply, so minutes only in the thousands. Then migrate organizations in
+- `migrate_all` too slow for a release window: 44 s at 413 organizations and 144 s
+  at 1,023 with nothing to apply (_Amended 2026-12-27_ below; 3.1 s per 100 when
+  this was written). Then migrate organizations in
   parallel, or reconsider shared tables for the largest tables.
 - A need to query across organizations (billing, reporting, a support view) that a
   loop over schemas cannot meet: a read model in `public` for that data.
@@ -465,3 +468,50 @@ When to revisit: that test fails after a django-tenants update (the guard is the
 what keeps signups right: keep it, and report the regression upstream); or it has
 passed through a few django-tenants releases and the guard's query shows in signup
 time (remove the guard with its call in `orgs.template.clone_into`).
+
+## Amended 2026-12-27: what creating an organization costs, measured again
+
+A signup costs more than when _Measurements_ was written: the template has more
+tables and django-tenants is newer (which of the two counts for how much was not
+measured). Measured on django-tenants 4.1.3 and Postgres 16 with `compose.yaml`'s
+settings, `pg_stat_statements` on, data on disk, 2 GB of memory; one machine with 16
+threads that ran other work too (load 3 to 12), so the times are upper bounds more
+than exact figures.
+
+| Organizations | The service behind `POST /signup`, password hash included, a new connection each time: median (range, runs) |
+| --- | --- |
+| 30 | 0.51 s (0.47 to 0.60, 5) |
+| 100 | 0.48 s (0.41 to 0.60, 5) |
+| 300 | 0.81 s (0.71 to 0.99, 5) |
+| 1,000 | 1.05 s (1.02 to 1.33, 5); 0.74 s at 1,023 with less other work (7 runs) |
+
+- **What grows** is reading Postgres's catalog, which holds every schema's tables.
+  At 1,000 organizations the largest reader is Django's list of tables, read 4 times
+  while the clone's migrations are recorded: 266,000 of 823,000 buffers.
+- **Signups a second**: one clone runs at a time, so about two at 100 organizations
+  and one at 1,000. One that waits longer than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s)
+  answers 503.
+- **Whom a clone blocks**: other clones and a migration of the template. It takes no
+  lock stronger than a row write's on a table in `public`, and none on another
+  organization's tables: with a clone's transaction still open, a second connection
+  locked every table of another organization at once.
+- **Many clones on one connection get slower and slower.** The library replaces its
+  clone function at every clone, and the connection keeps the old one's plans, about
+  390 and 11 MB in all each time: over 100 clones, from 0.69 to 2.12 s each. With the
+  function created once: 0.62 to 0.70 s. The API opens a connection per request, so a
+  signup never pays this. A loop that creates organizations closes its connection
+  before each one, outside a transaction.
+- **A database whose catalog was never analyzed**: 2.8 s at 300 organizations, 1.0 s
+  after `ANALYZE`. Without statistics the planner looks each table's name up in every
+  schema. Autovacuum collects them, and a restore runs `ANALYZE` itself.
+- **`migrate_all` with nothing to apply**: 44 s at 413 organizations, 144 s at 1,023,
+  one run each.
+
+Nothing changes in how schemas are made: a second on a rare action is accepted. Not
+built: recording a clone's migrations only by copying the template's records, which
+would save the 0.09 to 0.14 s the library's own recording takes.
+
+When to revisit: a signup takes more than 2 s (the `POST /signup` request's time), the
+longest the next one waits; signups answer 503 because others are being created; or
+`migrate_all` nears the 10 minutes of [ADR 0041](0041-releases-that-stay-compatible.md)'s
+_When to revisit_.

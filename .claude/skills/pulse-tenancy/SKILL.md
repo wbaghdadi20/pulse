@@ -94,6 +94,9 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    One release ahead (the next release migrated it first, or a rollback) is cloned, `copy_migration_records` gives
    the clone the template's records, and `releases.cloned` its row (ADRs 0026 amended 2026-12-10, 0041). Tests
    that edit the template's row use `record()` in `tests/orgs/test_schema_releases.py`. Migrating it: `pulse-data`.
+   A script that creates many organizations calls `connection.close()` before each `create_organization`, outside a
+   transaction (inside one it raises): the library
+   replaces its clone function every time and the connection keeps the old plans (0.7 to 2.1 s each over 100 clones, ADR 0026).
 9. **SQL in a schema**: enter it with `in_schema` and use unqualified names, or compose identifiers with
    `orgs.template._compose`; never a schema name from input. A query over every organization is
    `in_each_organization`, not a `UNION` over schemas.

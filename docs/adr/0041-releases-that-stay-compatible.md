@@ -300,7 +300,7 @@ schema-change tools, blue/green deployment, a contract-testing framework.
 - The drill takes more than 10 minutes: run it on release tags only, or on pull
   requests that change migrations.
 - One release's `migrate_all` takes more than 10 minutes while the old code serves
-  (ADR 0026 measured 3.1 s per 100 organizations with nothing to apply): a
+  (with nothing to apply, 44 s at 413 organizations and 144 s at 1,023: ADR 0026, amended 2026-12-27): a
   migration then holds locks long enough to matter; batch it across releases.
 - More than one planned stop in a quarter: the expand/contract rules are not
   working, or an online schema-change tool is needed.
