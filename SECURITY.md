@@ -253,7 +253,9 @@ how much of 90 days Pulse's checks stand for) and its latest incidents, and, whi
 `unknown` or `stale`, `not_checked_since`: when Pulse last had a result for it. That
 tells the public when Pulse itself stopped checking a public monitor, on purpose
 (the truthful status, [ADR 0047](docs/adr/0047-truthful-status.md)); nothing about
-a private monitor, its state included, is read for the page.
+a private monitor, its state included, is read for the page. Nor does anything that
+happens to a private monitor, or a change the page does not show (a public monitor's
+URL, contact or thresholds), make the page again: `generated_at` would tell when.
 
 **Since organizations (the Tenancy task).** The same attack across organizations finds
 nothing to read: each organization's monitors are in its own Postgres schema, and

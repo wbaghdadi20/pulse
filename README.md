@@ -2844,11 +2844,12 @@ checks. So it is cached in Redis under `status:page:<release>`
 up to 0.2.0 used `status:page`), one per organization (the key starts with
 its schema), for
 `PULSE_STATUS_CACHE_SECONDS` (default 15): a request returns the cached page if
-there is one, otherwise builds it, stores it and returns it. When an incident
-opens or resolves the key is deleted, with the previous release's while both
+there is one, otherwise builds it, stores it and returns it. When a public
+monitor's incident opens or resolves the key is deleted, with the previous release's while both
 serve during a roll, so the next visitor sees the change at
-once instead of up to 15 s later; so does a change to a public monitor, a
-maintenance window opened or ended included. A window that ends by itself, at
+once instead of up to 15 s later; so does a change to a public monitor's name,
+visibility, interval or maintenance window. Nothing about a private monitor moves the
+page, not even its `generated_at`. A window that ends by itself, at
 its `maintenance_until`, drops nothing: the page can show `maintenance` up to
 15 s after it. Options and trade-offs:
 [ADR 0009](docs/adr/0009-status-page-cache.md).

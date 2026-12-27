@@ -11,9 +11,10 @@ import pytest
 import redis
 from django.core.cache import cache
 from django.core.cache.backends.locmem import LocMemCache
+from django.utils import timezone
 
 from monitors import alerting, status_page, tasks
-from monitors.models import Incident
+from monitors.models import Incident, Monitor
 from notifications.models import Delivery
 from notifications.tasks import send_delivery
 from orgs import tenancy
@@ -194,6 +195,9 @@ def test_an_incident_opened_answers_and_alerts_while_the_status_page_cache_is_do
     monkeypatch,
     django_capture_on_commit_callbacks,
 ):
+    Monitor.objects.filter(pk=monitor.pk).update(
+        is_public=True, public_since=timezone.now()
+    )
     create_destination()
 
     def cache_down(self, keys, version=None):

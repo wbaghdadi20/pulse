@@ -2,6 +2,7 @@
 
 import io
 import pickle
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -11,9 +12,10 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors import incident_rules, state, status_page
+from monitors import incident_rules, services, state, status_page
 from monitors.models import Check, Incident, Monitor
 from orgs import lookup, releases
 from tests.conftest import (
@@ -439,6 +441,140 @@ def test_a_renamed_public_monitor_shows_its_new_name_on_the_next_request(
         api.patch(f"/monitors/{monitor.pk}/", {"name": "renamed"}, format="json")
 
     assert names_on_page(anon) == ["renamed"]
+
+
+def opened(client: APIClient, monitor: Monitor) -> None:
+    incident_rules.open_incident_for(monitor)
+
+
+def opened_by_hand(client: APIClient, monitor: Monitor) -> None:
+    answer = client.post(f"/monitors/{monitor.pk}/incidents/", {}, format="json")
+    assert answer.status_code == 201, answer.json()
+
+
+def resolved(client: APIClient, monitor: Monitor) -> None:
+    incident_rules.resolve_incident(Incident.objects.create(monitor=monitor))
+
+
+def patched(**changes: Any) -> Callable[[APIClient, Monitor], None]:
+    def change(client: APIClient, monitor: Monitor) -> None:
+        answer = client.patch(f"/monitors/{monitor.pk}/", changes, format="json")
+        assert answer.status_code == 200, answer.json()
+
+    return change
+
+
+def deleted_and_restored(client: APIClient, monitor: Monitor) -> None:
+    assert client.delete(f"/monitors/{monitor.pk}/").status_code == 204
+    assert client.post(f"/monitors/{monitor.pk}/restore/").status_code == 200
+
+
+def created(client: APIClient, monitor: Monitor) -> None:
+    body = {**MONITOR_PAYLOAD, "name": "another"}
+    assert client.post("/monitors/", body, format="json").status_code == 201
+
+
+def window_opened(client: APIClient, monitor: Monitor) -> None:
+    in_an_hour = (timezone.now() + timedelta(hours=1)).isoformat()
+    patched(maintenance_until=in_an_hour)(client, monitor)
+
+
+def checked_down(client: APIClient, monitor: Monitor) -> None:
+    for _ in range(3):
+        services.check_monitor(monitor)
+    assert Incident.objects.filter(monitor=monitor).exists()
+
+
+# What nobody outside may notice, whatever the monitor.
+OF_NO_VISITORS_CONCERN = {
+    "url": patched(url="https://elsewhere.example/"),
+    "contact": patched(contact_id=None),
+    "slow threshold": patched(degraded_latency_ms=900),
+    "target": patched(availability_target="99.5"),
+    "nothing": patched(name="erp-login"),
+}
+PRIVATE_EVENTS = {
+    "incident opened": opened,
+    "incident opened by hand": opened_by_hand,
+    "incident resolved": resolved,
+    "checks failing": checked_down,
+    "window opened": window_opened,
+    "renamed": patched(name="internal-2"),
+    "interval": patched(interval_s=600),
+    "deleted and restored": deleted_and_restored,
+    "created": created,
+    **OF_NO_VISITORS_CONCERN,
+}
+
+
+@pytest.mark.parametrize("event", PRIVATE_EVENTS.values(), ids=PRIVATE_EVENTS)
+@pytest.mark.parametrize("public_too", [True, False])
+def test_nothing_about_a_private_monitor_moves_the_page(
+    api, anon, fake_check, django_capture_on_commit_callbacks, event, public_too
+):
+    """Not even its generated_at: that would tell when something private happened."""
+    fake_check(ok=False)
+    if public_too:
+        create_monitor(name="shop", is_public=True)
+    private = create_monitor(name="internal")
+    before = anon.get("/status").json()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        event(api, private)
+
+    assert anon.get("/status").json() == before
+
+
+@pytest.mark.parametrize(
+    "change", OF_NO_VISITORS_CONCERN.values(), ids=OF_NO_VISITORS_CONCERN
+)
+def test_a_change_the_page_does_not_show_does_not_move_it(
+    api, anon, django_capture_on_commit_callbacks, change
+):
+    public = create_monitor(name="erp-login", is_public=True)
+    before = anon.get("/status").json()
+
+    with django_capture_on_commit_callbacks(execute=True):
+        change(api, public)
+
+    assert anon.get("/status").json() == before
+
+
+def test_a_change_the_page_shows_is_there_on_the_next_request(
+    api, monitor, django_capture_on_commit_callbacks
+):
+    Monitor.objects.filter(pk=monitor.pk).update(
+        interval_s=3600, last_checked_at=timezone.now() - timedelta(minutes=30)
+    )
+    seen = [page_entry(api, monitor.name)["state"]]
+    for change in (patched(interval_s=60), window_opened):
+        with django_capture_on_commit_callbacks(execute=True):
+            change(api, monitor)
+        seen.append(page_entry(api, monitor.name)["state"])
+
+    assert seen == ["up", "unknown", "maintenance"]
+
+
+def test_an_incident_of_a_monitor_published_since_it_was_read_shows_at_once(
+    api, anon, django_capture_on_commit_callbacks
+):
+    as_read_before = create_monitor(name="going-live")
+    Monitor.objects.filter(pk=as_read_before.pk).update(
+        is_public=True, public_since=timezone.now()
+    )
+
+    def state() -> str:
+        found: str = anon.get("/status").json()["monitors"][0]["state"]
+        return found
+
+    before = state()
+    with django_capture_on_commit_callbacks(execute=True):
+        incident = incident_rules.open_incident_for(as_read_before)
+    assert state() == "down" != before
+
+    with django_capture_on_commit_callbacks(execute=True):
+        incident_rules.resolve_incident(incident)
+    assert state() == before
 
 
 def test_changing_a_private_monitor_leaves_the_cached_page_alone(

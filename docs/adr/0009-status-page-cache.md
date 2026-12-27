@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 (finished days from `check_days`)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 (finished days from `check_days`; only what the page shows drops it)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -168,3 +168,11 @@ Before any day is stored: 5 s for 200, 43 s for 1,000 with 1 GB, 15 s with 4 GB.
 
 **When to revisit.** A build takes over a second with days stored: the p95's buckets are then
 the largest part, and could be kept as sums of a month.
+
+## Amended 2026-12-27: only what the page shows drops it
+
+An incident drops the page only when its monitor is public, judged on the monitor's row,
+locked: one made public a moment before counts. A change to a public monitor drops it only
+when it touches the name, the visibility, the interval or the maintenance window. The page's
+`generated_at` moves with every build, so it told outsiders when something they are not shown
+had happened. It also cost a build each time.
