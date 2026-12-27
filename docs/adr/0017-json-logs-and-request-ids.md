@@ -73,7 +73,7 @@ opens an incident continues in a worker, in another container.
 - A task that beat queued has no request id. Its `task_id` is the handle.
 - The id is for correlation, not identity: a caller that reuses one gets two
   requests under it.
-- The worker's `Task ... received` line comes from its main process, outside any
+- The worker's `Task ... received` line (none for a check since 2026-12-27, below) comes from its main process, outside any
   task, so the id is in `data.id` there and not in `task_id`.
 - Still plain text: runserver's start-up banner (development only) and the
   Postgres and Redis containers.
@@ -153,7 +153,7 @@ Known limits:
 When to revisit: a deadlock or a refused write that Pulse's own log cannot explain; or acksession runs a managed
 Postgres, when `make deploy-check` could read these settings and warn.
 
-## Amended 2026-12-27: how much of the log is kept
+## Amended 2026-12-27: how much of the log is kept, and what a check writes
 
 "Stdout, where Docker collects it" left the end to Docker, and its usual default driver, `json-file`, has none. Three
 lines a check, 1.5 KB on disk, are 440 MB a day for 100 monitors every 30 s: with nothing else growing, a 40 GB disk is
@@ -182,3 +182,41 @@ separate `shop` project and the load test's own stacks, for development only, ke
 
 When to revisit: an incident whose lines were already gone; or a log store is chosen, whose driver then becomes this
 installation's.
+
+### A healthy check writes nothing
+
+With the limit alone, 100 MB of a worker's log is 5.6 hours at 100 monitors every 30 s, and 1.1 hours at 1,000 every
+60 s: an error at night is pushed out by morning, by lines nobody reads. Measured with a real worker, bytes written a
+check: Celery's `received` 326, Pulse's outcome 306, Celery's `succeeded` 565. The result itself is a row in `checks`.
+
+| Option | Written a day, 100 monitors every 30 s, 1 % not up | Costs |
+| --- | --- | --- |
+| All three lines | 345 MB: 5.6 hours kept | above |
+| Pulse's line only | 88 MB: under a day kept | still mostly healthy checks |
+| Celery's loggers at `WARNING` | 88 MB | every other task loses its lines too, which the runbooks read |
+| One healthy check in N | in between | a number to defend, and no reader |
+| **A line only when there is something to say** (chosen) | 0.9 MB: 85 days kept | silence is not a sign of life |
+
+The rule, in `monitors/tasks.py`:
+
+- `INFO` when the outcome is not `up`, when the task took longer than the monitor's own `timeout_s`, or when it ended
+  after the monitor's next check was due. Otherwise `DEBUG`. The target cannot use more than `timeout_s`, so the rest is
+  Pulse's: a lock, a slow database, a queue. The time is Celery's own for the whole task, as in the line it replaces:
+  waiting for the organization's row or for Redis counts, before the check and after it.
+- `core.logs.RoutineTaskFilter` drops Celery's `received` and `succeeded` for `run_check` only, unless
+  `PULSE_LOG_LEVEL` is `DEBUG`. Every other line of Celery's, and every other task, is as before.
+- `received` was the one line tying a task's id to its monitor when Celery kills a check or discards it. Pulse now
+  writes its own line for those, with the monitor: a check that raised, was killed at its time limit, lost its process
+  (tried with `kill -9`: Celery's line names neither task nor monitor), or expired in the queue.
+
+Known limits:
+
+- When the whole container is killed, nothing names the checks it was running. They are missing from `checks`.
+- Lines from Celery's main process name no organization, as before: it does not open one.
+- A healthy check that Pulse held up for less than `timeout_s`, or that waited in the queue for less than its interval,
+  writes nothing: up to 30 s for a monitor with the longest timeout. `/ready/pipeline` watches the queue (ADR 0058).
+- A failing check still writes one line each time: with every target down, 100 MB is 20 hours at 100 monitors every
+  30 s. That is an outage of Pulse's own network, and the limit above bounds it.
+
+When to revisit: a question about healthy checks that the `checks` table could not answer; or the scheduler's log, now
+the largest at rest (9 MB a day, 9 days kept), proves too short.

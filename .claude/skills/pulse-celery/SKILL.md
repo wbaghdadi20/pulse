@@ -105,6 +105,9 @@ without end (ADR 0045, D8). `SoftTimeLimitExceeded` is a reason to retry, as in 
 (timeouts: its writer may be the worker's main process). The tick sets the first before it publishes; the
   `task_postrun` and `task_failure` receivers for `run_check` (`monitors/tasks.py` `a_check_ended`) set the second and
   delete the first. `/ready/pipeline`'s `checking` reads them (ADR 0058).
+- A task that runs for every monitor writes nothing when all is well: its name in `core.logs.SPEAK_FOR_THEMSELVES`
+  drops Celery's `received` and `succeeded`, so the task logs, with the object's id, whatever is not routine, and a
+  `task_failure` receiver names it when it is killed (`run_check`, ADR 0017).
 - Locks (ADR 0008): `monitors.locks.acquire(key, ttl_s)` and `release(key, token)`, which deletes only its own token.
   The TTL outlives the task's hard limit. Locks are for one-at-a-time across processes; rules between rows belong to
   the database.

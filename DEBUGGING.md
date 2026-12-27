@@ -796,7 +796,8 @@ nothing about `worker`. Check `worker` too, or expect `checking` to fail once
 
 `checking` stays `ok` while checks end without recording a result (the worker's
 database writes fail): monitors then turn `unknown` on the status pages. Look for
-errors in `worker`'s log.
+errors in `worker`'s log; `docker compose logs worker | grep "was not run"` lists the
+checks that waited too long in the queue.
 
 `over budget after N organization(s), M not visited` means one signal did not finish
 within `PULSE_DEPENDENCY_TIMEOUT_S`: Postgres is slow, or the installation outgrew the

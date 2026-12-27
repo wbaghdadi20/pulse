@@ -369,8 +369,12 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
 9. **A8. `make status ORG=<slug>`.** For one organization with a public monitor:
    its status page answers with its monitors, from the restored data.
    Undo: nothing changed.
-10. **A9. `make logs SERVICE=worker`, then `make logs SERVICE=deliveries`.** The
-    first shows checks running again (`monitor <id> outcome=...`), the second alerts
+10. **A9. `make status ORG=<slug>` again, then `make logs SERVICE=deliveries`.** The
+    first shows checks running again: a monitor that was `unknown` in A8 is `up` or
+    `down` once its next check is done, one interval later at most. When none was
+    `unknown`, wait 3 minutes, then `curl -s localhost:8100/ready/pipeline`:
+    `{"status":"ok"}` means checks are being made. A healthy check writes no log line; one that is not `up` shows in `make logs SERVICE=worker`
+    (`monitor <id> outcome=down error=...`). The second shows alerts
     sent (`delivery_sent: <id>`, one per destination); on a rehearsal machine,
     alerts failing instead (step 4 of _After a lost host_). Ctrl+C stops following.
     Undo: nothing changed.
