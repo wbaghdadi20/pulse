@@ -882,7 +882,9 @@ SELECT a.id, a.kind, a.incident_id, a.notification_id, count(d.id) AS deliveries
 
 One line per alert, newest first, with how many deliveries its notification has.
 `deliveries` 0 on an `opened`: the organization had no usable destination then,
-so nobody was told (README, _Alert destinations_). 0 on a `resolved` or `closed`:
+so nobody was told (README, _Alert destinations_): the line `alert_not_routed`,
+below, says so too, and `make without-destination` lists the organizations it would
+happen to now. 0 on a `resolved` or `closed`:
 no destination was told its opening, as for an incident open across the upgrade
 to destinations. `notification_id` empty: an alert of the previous release, which
 it sent itself to `PULSE_WEBHOOK_URL`.
@@ -936,6 +938,32 @@ again for it; `a stray message`: a copy, not queued again),
 `delivery_publish_failed` (with `not_queued`, how many of its batch were not
 queued) and `notification_created` are in the log of the container that made the
 notification. No line holds a URL, a secret or a body.
+
+**Did an alert reach nobody?** From the host:
+
+```bash
+docker compose logs --since 24h worker api deliveries | grep -E 'alert_not_routed|notification_reached_nobody'
+```
+
+`docker compose logs --since 24h worker api deliveries` prints the last day of the
+containers that open incidents (`worker` from checks, `api` by hand), change
+destinations (`api`) and send (`deliveries`); `grep -E` keeps one WARNING per opening
+that was tried to no destination, with its organization and a `reason`:
+
+- `alert_not_routed`: no destination was active when it opened
+  (`no_active_destination`). It has `alert_id`, `incident_id` and `monitor_id`.
+- `notification_reached_nobody`: there was one, and each delivery ended before its
+  first attempt: the destination was switched off or deleted meanwhile
+  (`destination_inactive`, `destination_deleted`), or it waited too long
+  (`not_sent_in_time`). `ordering_key` names the incident (`incident:37`) and
+  `group_key` the monitor (`monitor:42`).
+
+A destination made afterwards is told of the next incident, not of this one. An opening
+that was tried and failed is not here: its delivery is `failed`, with the line
+`delivery_failed`. Nor is one whose monitor was deleted before it was sent. Nor is one
+whose worker died after the claim and whose destination was then switched off or
+deleted: the claim counts as an attempt, so only `delivery_lease_taken_over` and then
+`delivery_skipped` say it, and they cannot tell whether the request left.
 
 **Is the sweep running?** From the host:
 

@@ -2979,7 +2979,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | Anyone can spend an email's reset requests | the account gets unwanted links, at most 3 an hour by default; its owner's own request that hour mails nothing | accepted: their newest link still arrives (ADR 0050) |
 | Reset mail shares the installation's mail minute with alerts | requests for 20 accounts fill one default minute; alerts wait for the next, and the other way round | accepted: one minute for everything (ADR 0054, "Slack and email") |
 | Reset mails wait on the default queue | behind a backlog of checks; the `deliveries` queue takes notifications only | not scheduled: account mail on a queue of its own |
-| An organization with no destination is not alerted | every usable destination of the organization gets every `opened`; one with none gets nothing | routes and the fallback (ADR 0054) |
+| An organization with no active destination is not alerted | every usable destination of the organization gets every `opened`; one with none gets nothing. Said, not prevented: `warnings` in `GET /t/<slug>/`, the WARNING `alert_not_routed`, `make without-destination` | routes (ADR 0054) |
 | Incidents open across the upgrade to destinations get no ending | their opening went to `PULSE_WEBHOOK_URL`, so no destination is owed it; after a rollback alerts go there again and pending deliveries wait | accepted for one upgrade (ADR 0054) |
 | A `closed` alert names who deleted the monitor | the email, or the API key's prefix, in Slack and mail, which leave Pulse | accepted: the text approved for ticket 47 (ADR 0054) |
 | `alerts.status`, `attempts` and `sent_at` stay unused | the previous release still writes them | dropped by the next release (ADR 0054, ADR 0041) |

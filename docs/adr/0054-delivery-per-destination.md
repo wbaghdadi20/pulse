@@ -8,7 +8,8 @@
   choices settled before it (at least once, a claim with a lease, a 30-minute retry window,
   pacing, a queue and a container of their own, sanitized reasons, the "resolved"
   rule) were accepted by the owner with the phase 2 plan on 2026-12-10; the
-  engineering choices below are this ADR's.
+  engineering choices below are this ADR's. Amended 2026-12-27: Pulse says when an
+  organization has no active destination.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database holds),
   [ADR 0006](0006-alert-delivery.md) (alerts at least once),
   [ADR 0015](0015-ssrf-guard.md) (the address guard),
@@ -422,7 +423,9 @@ takes only the destination, `FOR NO KEY UPDATE`. A manual retry (amended
 order (destination and ordering key) `FOR NO KEY UPDATE` in id order, and no claim
 lock: a claim of the same order waits for it, or it for the claim. `change_destination` and
 `delete_destination` take the destination (`FOR NO KEY UPDATE`), then update its
-deliveries. `FOR SHARE` conflicts with `FOR NO KEY UPDATE`, so a claim and a
+deliveries, then lock the openings those belong to (`FOR NO KEY UPDATE`, in id order;
+amended 2026-12-27), as a claim does that ends a delivery untried: of two last
+deliveries ending at once, the later sees the other's end. `FOR SHARE` conflicts with `FOR NO KEY UPDATE`, so a claim and a
 destination change wait for each other: no attempt starts after a switch-off or a
 deletion commits. One claimed first reads its row once more right before the
 request (amended 2026-12-16, with ADR 0059): still `sending` with its lease token, the lease not passed on the
@@ -594,6 +597,42 @@ release, so the previous image still starts on a rollback, and to create each
 organization's destinations: until it has one, an opening goes nowhere. The next
 release drops the three columns and the stub (the contract half).
 
+## An organization with no active destination
+
+Added 2026-12-27. Its openings are recorded and go nowhere. After the upgrade from
+v0.2.0 every organization starts so, and only an information line counted 0
+deliveries. Pulse now says it to whoever can act:
+
+- the operator: one WARNING per opening, with ids only: `alert_not_routed` when no
+  destination was active at the opening, `notification_reached_nobody` when there was
+  one and every delivery ended before its first attempt (the last destination switched
+  off or deleted meanwhile, or the delivery too old); and `make without-destination`, which lists the
+  organizations before anything breaks;
+- the organization: `warnings` in `GET /t/<slug>/` holds `no_active_destination`.
+
+The second line is written where a delivery ends, not where the opening is routed. A
+switch-off can commit between the routing and the insert of the deliveries, since
+producers lock no destination; the claim then ends the delivery. Locking the
+destinations while routing would close that gap only, and make every opening wait for a
+destination's change. An opening whose monitor or organization was deleted is not said:
+somebody ended it on purpose.
+
+Who should see it:
+
+- (a) The operator only. Nothing new in the API. But the operator cannot make a
+  destination: only the owner and admins can, and they would have to be told by hand.
+- (b) The owner and admins too, in the destination list. They already see it empty
+  there; nobody looks there who does not suspect it.
+- (c) Everyone in the organization, in `GET /t/<slug>/` (chosen): the first thing a
+  client reads. Every member and key already reads `routed: false` on each such
+  alert, so it reveals nothing new. It costs one more query on that request (it stops
+  at the first active destination) and a field Pulse has to keep; it is a list of
+  codes, so later warnings add no field.
+
+A mail to the owner was left out: mail can be off, and it needs a rule on how often.
+Refusing a monitor while there is no destination was left out too: it would break
+every script that makes the monitors first.
+
 ## Not done here
 
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
@@ -653,7 +692,8 @@ release drops the three columns and the stub (the contract half).
 - A destination's 409 counts open incidents at the request: one opening right
   after a confirmed change uses the new address.
 - Until routes: every usable destination of the organization gets every
-  "opened", and an organization with none is not alerted at all.
+  "opened", and an organization with none is not alerted at all; it is said
+  (section "An organization with no active destination").
 - Incidents open across the upgrade: their ending goes to no destination (their
   opening has no delivery to be owed by). After a rollback alerts go to
   `PULSE_WEBHOOK_URL` again, and deliveries still pending wait for the next upgrade.
@@ -681,5 +721,5 @@ release drops the three columns and the stub (the contract half).
   mail first (c), or a share of the minute per organization (d).
 - A paging channel is needed (one more strategy), or the delivery log,
   routes and the fallback are built: each reads this machine as it is.
-- Organizations that are not alerted because they have no destination (an
-  opening with no delivery): a fallback destination.
+- An organization's `alert_not_routed` lines go on although `warnings` says it: tell
+  its owner by mail.

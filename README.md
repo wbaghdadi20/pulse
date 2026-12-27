@@ -1299,6 +1299,15 @@ lists too, and so does every API key (`key_not_allowed`). Every alert of the
 organization goes to each of them (_Alerts_); an organization with none is not
 alerted.
 
+- **Nobody to tell.** While an organization has no active destination (none made, or
+  all inactive or deleted), every incident that opens reaches nobody, and a
+  destination made later is not told of it. Everyone in the organization sees it in
+  `GET /t/<slug>/`: `"warnings": [{"code": "no_active_destination", "detail": ...}]`,
+  `[]` otherwise. The operator lists such organizations, on the host, in the checkout
+  Pulse runs from, with `make without-destination` (reads only), and each such opening
+  is one WARNING, `alert_not_routed`, in the log (`notification_reached_nobody` when
+  the last destination was switched off or deleted before the opening was sent)
+  ([DEBUGGING.md, _An alert did not reach a destination_](DEBUGGING.md#an-alert-did-not-reach-a-destination)).
 - **A recent password** is needed to make, restore or delete one, to give one a
   new `url` or `to`, and to switch an inactive one back on: your password typed in the last 5 minutes, or `403`
   `reauth_required`; then `POST /reauth` and send it again. A new or restored
@@ -2606,7 +2615,8 @@ changes the incident, and the deliveries are queued once it commits
 isn't visible yet. The message names the organization's schema, and the
 `deliveries` container sends from there.
 
-**Who is told.** An opening goes to every active destination of the organization.
+**Who is told.** An opening goes to every active destination of the organization; with
+none, to nobody, which is a WARNING `alert_not_routed` in the log.
 Its ending, `resolved` or `closed`, goes to each destination told the opening (at
 least one attempt, or still being tried), even one whose URL changed since, and
 never to one added after: nobody there knew it had opened. A destination deleted
@@ -3429,9 +3439,9 @@ period; why, and what would repair the lost alert better:
   destinations.` (`pulse.I001`)**: information, at every start and in `make
   deploy-check`, which still passes (`System check identified 1 issue (2
   silenced).`). Nothing is sent to that URL. Each organization's owner or an admin
-  creates its destinations (_Alert destinations_); one with none is not alerted.
-  Keep the line until the next release, so the previous version starts on a
-  rollback; then remove it.
+  creates its destinations (_Alert destinations_); one with none is not alerted:
+  `make without-destination` lists them. Keep the line until the next release, so the
+  previous version starts on a rollback; then remove it.
 - **Behind the proxy, every page redirects to itself until the browser gives up**
   (`ERR_TOO_MANY_REDIRECTS`): `PULSE_HTTPS` is `true` but the proxy does not send
   `X-Forwarded-Proto: https`, so Pulse sees plain HTTP every time. Make the proxy set
