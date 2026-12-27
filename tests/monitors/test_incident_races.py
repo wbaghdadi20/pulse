@@ -7,13 +7,15 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from django.db import connections
+from django.db import connections, transaction
 from django.utils import timezone
 
+from core.db import database_clock
 from monitors import incident_rules
 from monitors.models import Alert, Check, Incident, Monitor
 from orgs.models import Organization
 from tests.conftest import create_monitor
+from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
 
 AT_ONCE = 4
 
@@ -86,3 +88,28 @@ def test_checks_judged_at_once_open_one_incident_and_end_it_once(
     kinds = Alert.objects.filter(incident=incident).order_by("pk")
     assert [alert.kind for alert in kinds] == ["opened", "resolved"]
     assert Incident.objects.filter(monitor=monitor).count() == 1
+
+
+def test_a_recovery_is_dated_after_what_it_waited_for(committed, published):
+    """A fallback decided meanwhile, for one (docs/adr/0070)."""
+    incident = incident_rules.open_incident_for(create_monitor(contact=None))
+
+    def recover() -> None:
+        try:
+            with committed:
+                incident_rules.resolve_incident(incident)
+        finally:
+            connections.close_all()
+
+    recovery = threading.Thread(target=recover)
+    with transaction.atomic():
+        Incident.objects.select_for_update(no_key=True).get(pk=incident.pk)
+        recovery.start()
+        wait_until_someone_waits_for_us()
+        still_held_at = database_clock()
+    recovery.join(timeout=10)
+
+    ended = Incident.objects.get(pk=incident.pk)
+    assert ended.resolved_at is not None
+    assert ended.resolved_at > still_held_at
+    assert incident.resolved_at == ended.resolved_at

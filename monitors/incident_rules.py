@@ -414,15 +414,17 @@ def open_incident_for(
 def resolve_incident(incident: Incident, now: datetime | None = None) -> Incident:
     """Ends it as recovered, unless it has ended meanwhile: then nothing changes
     and no alert goes out. An incident ends once, whichever way. On the database
-    clock, as it opened."""
+    clock, as it opened, read once the row is held: it never ends before what it
+    waited for."""
     with transaction.atomic():
-        resolved_at = now or database_clock()
-        ended = Incident.objects.filter(
-            pk=incident.pk, resolved_at__isnull=True
-        ).update(resolved_at=resolved_at, closed_reason=Incident.ClosedReason.RECOVERED)
-        if ended:
-            incident.resolved_at = resolved_at
-            incident.closed_reason = Incident.ClosedReason.RECOVERED
-            alerting.queue_alert(incident, Alert.Kind.RESOLVED)
-            status_page.invalidate()
+        still_open = Incident.objects.filter(pk=incident.pk, resolved_at__isnull=True)
+        if still_open.select_for_update(no_key=True).first() is None:
+            return incident
+        incident.resolved_at = now or database_clock()
+        incident.closed_reason = Incident.ClosedReason.RECOVERED
+        still_open.update(
+            resolved_at=incident.resolved_at, closed_reason=incident.closed_reason
+        )
+        alerting.queue_alert(incident, Alert.Kind.RESOLVED)
+        status_page.invalidate()
     return incident
