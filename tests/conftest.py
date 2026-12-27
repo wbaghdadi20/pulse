@@ -836,9 +836,11 @@ def enrol(user: User, secret: str = MFA_SECRET) -> MfaFactor:
     )
 
 
-def totp(secret: str = MFA_SECRET, steps: int = 0) -> str:
+def totp(
+    secret: str = MFA_SECRET, steps: int = 0, *, now: datetime | None = None
+) -> str:
     """The code the app shows now, or `steps` steps of 30 s from now."""
-    return pyotp.TOTP(secret).at(timezone.now(), counter_offset=steps)
+    return pyotp.TOTP(secret).at(now or timezone.now(), counter_offset=steps)
 
 
 def token_for(

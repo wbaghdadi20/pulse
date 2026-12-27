@@ -3,6 +3,7 @@ challenge for the right password, /login/mfa takes it with a code and answers th
 tokens of a proven session (docs/adr/0056-mfa.md)."""
 
 import time
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -128,15 +129,28 @@ def test_the_challenge_and_the_right_code_answer_the_tokens_of_a_proven_session(
     assert actions_of(carol) == ["mfa_code_required", "login"]
 
 
-def test_a_code_of_the_next_step_works_and_two_steps_away_does_not(carol):
-    assert second_step(challenge_of(carol), totp(steps=2)).status_code == 401
-    assert second_step(challenge_of(carol), totp(steps=1)).status_code == 200
+@pytest.fixture
+def now(monkeypatch) -> datetime:
+    """The moment the server judges codes at. On the real clock, a step of 30 s can end
+    between the app's reading and the server's."""
+    moment = timezone.now()
+    monkeypatch.setattr(mfa, "database_clock", lambda: moment)
+    return moment
 
 
-def test_a_code_of_the_step_before_works_and_two_steps_before_does_not(carol):
+def test_a_code_of_the_next_step_works_and_two_steps_away_does_not(carol, now):
+    two_away, next_one = totp(steps=2, now=now), totp(steps=1, now=now)
+
+    assert second_step(challenge_of(carol), two_away).status_code == 401
+    assert second_step(challenge_of(carol), next_one).status_code == 200
+
+
+def test_a_code_of_the_step_before_works_and_two_steps_before_does_not(carol, now):
     """A phone whose clock runs behind."""
-    assert second_step(challenge_of(carol), totp(steps=-2)).status_code == 401
-    assert second_step(challenge_of(carol), totp(steps=-1)).status_code == 200
+    two_before, one_before = totp(steps=-2, now=now), totp(steps=-1, now=now)
+
+    assert second_step(challenge_of(carol), two_before).status_code == 401
+    assert second_step(challenge_of(carol), one_before).status_code == 200
 
 
 def test_a_wrong_code_is_refused_recorded_and_leaves_the_challenge_usable(carol):

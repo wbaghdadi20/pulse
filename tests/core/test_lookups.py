@@ -22,7 +22,7 @@ from notifications.models import Destination
 from orgs.models import Membership
 from tests.conftest import MONITOR_PAYLOAD, client_for, membership_of, organization
 
-pytestmark = pytest.mark.django_db
+pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("one_clock_minute")]
 
 PUBLIC = "93.184.216.34"
 PRIVATE = "10.0.0.5"

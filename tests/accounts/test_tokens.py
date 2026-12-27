@@ -168,9 +168,8 @@ def test_a_token_from_reauth_carries_its_confirmation_time(settings):
     assert payload["reauth_time"] == 1_700_000_600
 
 
-def signed_now(settings, **claims) -> str:
-    """A token with an integer iat of now, so reauth_time can be compared with it."""
-    now = int(timezone.now().timestamp())
+def signed_at(now: int, settings, **claims) -> str:
+    """A token issued at `now`, the second the test compares its reauth_time with."""
     payload = {
         "sub": "7",
         "sid": str(SESSION),
@@ -186,8 +185,8 @@ def signed_now(settings, **claims) -> str:
 def test_a_reauth_time_between_the_login_and_the_token_is_accepted(settings):
     now = int(timezone.now().timestamp())
 
-    assert tokens.verify(signed_now(settings, reauth_time=now)).reauth_time == now
-    assert tokens.verify(signed_now(settings, reauth_time=now - 600)).reauth_time
+    assert tokens.verify(signed_at(now, settings, reauth_time=now)).reauth_time == now
+    assert tokens.verify(signed_at(now, settings, reauth_time=now - 600)).reauth_time
 
 
 @pytest.mark.parametrize(
@@ -208,7 +207,7 @@ def test_a_wrong_reauth_time_is_rejected(settings, reauth_time):
     )
 
     with pytest.raises(tokens.InvalidToken):
-        tokens.verify(signed_now(settings, reauth_time=value))
+        tokens.verify(signed_at(now, settings, reauth_time=value))
 
 
 def test_a_token_from_a_refresh_cannot_carry_a_reauth_time(settings):
@@ -216,7 +215,7 @@ def test_a_token_from_a_refresh_cannot_carry_a_reauth_time(settings):
     now = int(timezone.now().timestamp())
 
     with pytest.raises(tokens.InvalidToken):
-        tokens.verify(signed_now(settings, via="refresh", reauth_time=now))
+        tokens.verify(signed_at(now, settings, via="refresh", reauth_time=now))
 
 
 @pytest.mark.parametrize("garbage", ["", "abc", "a.b.c", "Bearer x"])
