@@ -1911,7 +1911,7 @@ sequenceDiagram
         C-->>P: the page
     else miss
         P->>DB: checks and p95 per public monitor over 90 days
-        P->>DB: the time their checks stand for, per day: uptime, coverage, maintenance
+        P->>DB: the time their checks stand for: uptime, coverage, maintenance
         P->>DB: their open incidents
         P->>DB: their latest 3 incidents each
         P->>DB: public monitors, with last_checked_at and interval_s
