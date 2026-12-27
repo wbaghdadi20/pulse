@@ -4,12 +4,14 @@ what it names is purged: it never widens by losing a filter, and never stops mat
 because its destination went, so the backup is told as on the day before.
 
 Locks: the organization, the monitor and the destination a change names, then route
-rows in id order, before any delivery. A purge holds the monitor or the destination."""
+rows in id order, before any delivery. A purge holds the monitor or the destination; a
+deletion of a tag holds the organization, so the tags a change names need no lock."""
 
 import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from django.contrib.postgres.expressions import ArraySubquery
 from django.db import transaction
 from django.db.models import (
     BooleanField,
@@ -42,6 +44,7 @@ from .errors import (
     RouteNotFound,
     UnknownDestination,
     UnknownMonitor,
+    UnknownTag,
 )
 from .models import (
     Alert,
@@ -53,6 +56,7 @@ from .models import (
     RouteLayer,
     RouteTag,
     Severity,
+    Tag,
 )
 
 log = logging.getLogger(__name__)
@@ -96,17 +100,23 @@ def _takes_everything() -> Q:
 
 
 def list_routes() -> QuerySet[AlertRoute]:
-    """Each with its destination and whether it is a default, in one query."""
+    """Each with its destination, its `tag_ids` and whether it is a default, in one
+    query."""
     return (
         _routes()
         .select_related("destination")
         .defer("destination__credentials_ciphertext", "destination__config")
         .annotate(
+            tag_ids=ArraySubquery(
+                RouteTag.objects.filter(route=OuterRef("pk"))
+                .order_by("tag_id")
+                .values("tag_id")
+            ),
             is_default=Case(
                 When(_takes_everything(), then=Value(True)),
                 default=Value(False),
                 output_field=BooleanField(),
-            )
+            ),
         )
         .order_by("pk")
     )
@@ -125,12 +135,19 @@ def has_default() -> bool:
 
 
 def create_route(actor: Actor, data: Mapping[str, Any]) -> AlertRoute:
-    """`data` holds `destination_id` and any filter, `enabled` included."""
+    """`data` holds `destination_id` and any filter, `tag_ids` and `enabled`
+    included."""
     policy.require(actor, Action.MANAGE_ROUTES)
     with transaction.atomic():
-        org, actor = _in_turn(actor)
+        org, actor = members.in_turn(actor, Action.MANAGE_ROUTES)
         _hold_what_is_named(data)
-        route = _insert(org, actor, AlertRoute(layer=RouteLayer.ORGANIZATION, **data))
+        fields, tag_ids = _without_tags(data)
+        route = _insert(
+            org,
+            actor,
+            AlertRoute(layer=RouteLayer.ORGANIZATION, **fields),
+            tag_ids or (),
+        )
     return route
 
 
@@ -139,19 +156,22 @@ def change_route(actor: Actor, pk: int, changes: Mapping[str, Any]) -> None:
     its `monitor_id` said again, null for every monitor."""
     policy.require(actor, Action.MANAGE_ROUTES)
     with transaction.atomic():
-        _, actor = _in_turn(actor)
+        _, actor = members.in_turn(actor, Action.MANAGE_ROUTES)
         _hold_what_is_named(changes)
         route = _locked_route(pk)
         before = _audited(route)
         if changes.get("enabled") and not route.enabled:
             _require_enableable(route, changes)
             route.disabled_reason = ""
-        for name, value in changes.items():
+        fields, tag_ids = _without_tags(changes)
+        for name, value in fields.items():
             setattr(route, name, value)
+        if tag_ids is not None:
+            _set_tags(route, tag_ids)
         after = _audited(route)
         if after == before:
             return
-        route.save(update_fields=[*changes, "disabled_reason"])
+        route.save(update_fields=[*fields, "disabled_reason"])
         audit.record(actor, Audited.ROUTE_UPDATED, Target.route(route), before, after)
         _log_after_commit("route_updated", route)
 
@@ -160,7 +180,7 @@ def delete_route(actor: Actor, pk: int) -> None:
     """The last one naming a purged destination frees its row for the next purge."""
     policy.require(actor, Action.MANAGE_ROUTES)
     with transaction.atomic():
-        _, actor = _in_turn(actor)
+        _, actor = members.in_turn(actor, Action.MANAGE_ROUTES)
         route = _locked_route(pk)
         _delete(route, actor)
         _log_after_commit("route_deleted", route)
@@ -178,24 +198,34 @@ def destination_created(actor: Actor, destination: Destination, first: bool) -> 
     )
 
 
-def _in_turn(actor: Actor) -> tuple[Organization, Actor]:
-    """The organization, locked: what is counted after this holds until the commit.
-    And the actor read again, still allowed."""
-    org = members.lock_this_organization()
-    actor, _ = members.again(actor)
-    policy.require(actor, Action.MANAGE_ROUTES)
-    return org, actor
-
-
-def _insert(org: Organization, actor: Actor, route: AlertRoute) -> AlertRoute:
+def _insert(
+    org: Organization, actor: Actor, route: AlertRoute, tag_ids: Iterable[int] = ()
+) -> AlertRoute:
     require_below(org, "max_organization_routes", _routes().count())
     route.save(force_insert=True)
     route.refresh_from_db()
+    _set_tags(route, tag_ids)
     audit.record(
         actor, Audited.ROUTE_CREATED, Target.route(route), after=_audited(route)
     )
     _log_after_commit("route_created", route)
     return route
+
+
+def _without_tags(data: Mapping[str, Any]) -> tuple[dict[str, Any], list[int] | None]:
+    """The route's own columns, and its tags; None when they are not said."""
+    fields = dict(data)
+    return fields, fields.pop("tag_ids", None)
+
+
+def _set_tags(route: AlertRoute, tag_ids: Iterable[int]) -> None:
+    links = RouteTag.objects.filter(route=route)
+    wanted, there = set(tag_ids), set(links.values_list("tag_id", flat=True))
+    if gone := there - wanted:
+        delete_at_once(links.filter(tag__in=gone))
+    RouteTag.objects.bulk_create(
+        RouteTag(route=route, tag_id=tag_id) for tag_id in sorted(wanted - there)
+    )
 
 
 def _hold_what_is_named(data: Mapping[str, Any]) -> None:
@@ -207,6 +237,9 @@ def _hold_what_is_named(data: Mapping[str, Any]) -> None:
         members.require_active_member(data["contact_id"], "contact_id")
     if data.get("team_id") is not None:
         given_team(data["team_id"], "team_id")
+    if tag_ids := set(data.get("tag_ids", ())):
+        if Tag.objects.filter(pk__in=tag_ids).count() != len(tag_ids):
+            raise UnknownTag
     if data.get("monitor_id") is not None:
         monitor = _first(
             Monitor.all_objects.raw(
@@ -370,12 +403,13 @@ def destination_leaving(destination: Destination) -> int:
 
 def monitor_leaving(monitor: Monitor) -> None:
     """Its own routes and its tags' links go; any other route naming it loses that
-    filter, so it is disabled: enabled, it would match every monitor."""
+    filter, so it is disabled: enabled, it would match every monitor. The links first,
+    as a tag's deletion takes them: the other way round the two deadlock."""
+    delete_at_once(MonitorTag.objects.filter(monitor=monitor))
     naming = AlertRoute.objects.filter(monitor=monitor)
     _delete_all(naming.filter(layer=RouteLayer.MONITOR))
     for route in _locked(naming):
         _disable_without_monitor(route)
-    delete_at_once(MonitorTag.objects.filter(monitor=monitor))
 
 
 def _locked(routes: QuerySet[AlertRoute]) -> list[AlertRoute]:
@@ -409,4 +443,8 @@ def _delete(route: AlertRoute, by: Acting) -> None:
 
 
 def _audited(route: AlertRoute) -> dict[str, Any]:
-    return {name: getattr(route, name) for name in AUDITED_FIELDS}
+    tags = RouteTag.objects.filter(route=route).order_by("tag_id")
+    return {
+        **{name: getattr(route, name) for name in AUDITED_FIELDS},
+        "tag_ids": list(tags.values_list("tag_id", flat=True)),
+    }

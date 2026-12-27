@@ -40,8 +40,7 @@ applied migration, and never add to that list to make a new migration pass.
    `lock_this_organization()`, `FOR NO KEY UPDATE`, for an `Actor` that may be an API key, or where the change may then wait: a mail's row references the organization; `lock_organization_if_any` where the row may have
    been dropped meanwhile, as `invites.claim` and `orgs.onboarding` do), then invites, then memberships by ascending id,
    then, in the organization's schema, the team row, then team member rows (`select_for_update(of=("self",))`). After
-   the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
-   `policy.require` for an `Actor`): a role changed since the request's own check is caught. A new service that locks more than
+   the first lock, re-read the caller (`members.read_again` / `require_again`, or, for an `Actor`, `members.in_turn(actor, action)`, which takes the lock too): a role changed since the request's own check is caught. A new service that locks more than
    one row follows this order, or its ADR says why it cannot deadlock. Deleting a monitor locks the monitor, then
    its open interval period (the trigger), its open incidents, then the pending deliveries of its opening notifications (`notifications.deliveries.skip_pending`, `FOR NO KEY UPDATE`), each in
    id order, with no organization or team lock; deleting a
@@ -51,7 +50,9 @@ applied migration, and never add to that list to make a new migration pass.
    (`FOR SHARE` to claim and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
    to change or delete it; ADR 0063), then the alert routes to it by id (`FOR NO KEY UPDATE`, `monitors/routes.py`; an
    opening reads routes without a lock; a team is deleted only after its routes are counted under the organization row; making or changing a route takes the organization row, then the monitor
-   `FOR KEY SHARE` and the destination `FOR SHARE` it names, then the route; ADR 0070), then delivery rows (a manual retry: every row of its order, in id order), then
+   `FOR KEY SHARE` and the destination `FOR SHARE` it names, then the route; a tag's change takes the organization row, then the tag `FOR UPDATE`;
+   tagging a monitor takes the monitor, then the tag `FOR KEY SHARE`, `monitors/tags.py`; a tag's deletion and a monitor's purge
+   delete `monitor_tags` before they touch `route_tags`; ADR 0070), then delivery rows (a manual retry: every row of its order, in id order), then
    attempt rows. Deciding a fallback (`notifications/fallback.py`, ADR 0070) takes the open incident
    (`SKIP LOCKED`), its notification, then inserts deliveries, and reads the routes without a lock: never from inside `record`, which holds a delivery.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live

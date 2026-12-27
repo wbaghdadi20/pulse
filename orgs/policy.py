@@ -53,6 +53,8 @@ class Action(StrEnum):
     MANAGE_API_KEYS = "manage_api_keys"
     MANAGE_DESTINATIONS = "manage_destinations"
     MANAGE_ROUTES = "manage_routes"
+    MANAGE_TAGS = "manage_tags"
+    TAG_MONITOR = "tag_monitor"
     DELETE_ORGANIZATION = "delete_organization"
 
 
@@ -87,6 +89,8 @@ SCOPE: dict[Action, Scope] = {
     Action.MANAGE_API_KEYS: Scope.ORGANIZATION,
     Action.MANAGE_DESTINATIONS: Scope.ORGANIZATION,
     Action.MANAGE_ROUTES: Scope.ORGANIZATION,
+    Action.MANAGE_TAGS: Scope.ORGANIZATION,
+    Action.TAG_MONITOR: Scope.TEAM,
     Action.DELETE_ORGANIZATION: Scope.ORGANIZATION,
 }
 
@@ -106,6 +110,7 @@ _TEAM_LEAD = _TEAM_MEMBER | {
     Action.DELETE_MONITOR,
     Action.SET_CONTACT,
     Action.LONG_MAINTENANCE,
+    Action.TAG_MONITOR,
 }
 
 _OWNER_ONLY = frozenset(
@@ -146,6 +151,7 @@ MFA_ACTIONS = frozenset(
         Action.MANAGE_API_KEYS,
         Action.MANAGE_DESTINATIONS,
         Action.MANAGE_ROUTES,
+        Action.MANAGE_TAGS,
         Action.DELETE_ORGANIZATION,
     }
 )

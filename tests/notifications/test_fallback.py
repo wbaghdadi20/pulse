@@ -27,6 +27,9 @@ from monitors.models import (
     Incident,
     IncidentClosedReason,
     Monitor,
+    MonitorTag,
+    RouteTag,
+    Tag,
 )
 from notifications import deliveries, fallback, purge, resend, services, sweep, tasks
 from notifications.models import (
@@ -549,6 +552,77 @@ def test_a_move_during_an_incident_adds_nobody_and_takes_nobody_away(
         "Web backup",
     }
     assert told(outage(monitor)) == {"ERP": False}
+
+
+@pytest.fixture
+def tagged(monitor, receiver) -> dict[str, Tag]:
+    """Two tags, each with a destination and a backup of its own. The monitor has web,
+    whose destination refuses everything."""
+    tags = {name: Tag.objects.create(name=name) for name in ("web", "erp")}
+    for name, tag in tags.items():
+        host = f"{name}.example"
+        first = create_route(webhook(name, host, routed=False))
+        reserve = webhook(f"{name} backup", f"backup.{host}", routed=False)
+        for route in (first, create_route(reserve, is_fallback=True)):
+            RouteTag.objects.create(route=route, tag=tag)
+    MonitorTag.objects.create(monitor=monitor, tag=tags["web"])
+    receiver.answer("web.example", GONE)
+    return tags
+
+
+def the_monitor_changes_tag(api, monitor: Monitor, tags: dict[str, Tag]) -> None:
+    put = api.put(f"/monitors/{monitor.pk}/tags/{tags['erp'].pk}/")
+    taken = api.delete(f"/monitors/{monitor.pk}/tags/{tags['web'].pk}/")
+    assert (put.status_code, taken.status_code) == (204, 204)
+
+
+def the_backup_routes_change_tags(api, monitor: Monitor, tags: dict[str, Tag]) -> None:
+    """The one that stands by no longer matches; the other one matches everything."""
+    for name, tag_ids in (("web backup", [tags["erp"].pk]), ("erp backup", [])):
+        route = AlertRoute.objects.get(destination__name=name)
+        changed = api.patch(f"/routes/{route.pk}/", {"tag_ids": tag_ids}, format="json")
+        assert changed.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("change", "next_told"),
+    [
+        (the_monitor_changes_tag, {"erp": False}),
+        (the_backup_routes_change_tags, {"web": False, "erp backup": True}),
+    ],
+)
+def test_tags_changed_during_an_incident_add_nobody_and_take_nobody_away(
+    api, monitor, tagged, outage, send, clock, change, next_told
+):
+    incident = outage()
+
+    change(api, monitor, tagged)
+    send(Delivery.objects.get())
+    incident_rules.resolve_incident(incident, now=clock())
+
+    assert told(incident) == {"web": False, "web backup": True}
+    endings = Delivery.objects.filter(notification__closes=True)
+    assert set(endings.values_list("destination__name", flat=True)) == {
+        "web",
+        "web backup",
+    }
+    following = outage()
+    send(opening(following).deliveries.get())
+    assert told(following) == next_told
+
+
+def test_a_tag_put_on_after_an_opening_nobody_was_told_tells_nobody(
+    api, monitor, tagged, outage, clock
+):
+    MonitorTag.objects.all().delete()
+    incident = outage()
+
+    the_monitor_changes_tag(api, monitor, tagged)
+    clock.advance(minutes=6)
+    fallback.sweep()
+    incident_rules.resolve_incident(incident, now=clock())
+
+    assert not Delivery.objects.exists()
 
 
 def fails_after(general, outage, send, receiver, change: Callable[[], Any]) -> Any:

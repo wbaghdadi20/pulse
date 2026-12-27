@@ -124,6 +124,13 @@ MAX_ASSERTIONS = 20
 MAX_ASSERTIONS_BYTES = 2048  # docs/adr/0023-json-assertions.md, amended 2026-12-26
 
 
+class MonitorTagSerializer(serializers.Serializer[dict[str, Any]]):
+    """A tag on a monitor."""
+
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
 @extend_schema_field(
     {
         "type": "object",
@@ -273,6 +280,11 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         "more severe to a destination.",
     )
 
+    tags = serializers.SerializerMethodField(
+        help_text="Its tags, by name, which alert routes can filter on. "
+        "`PUT /t/<slug>/monitors/<id>/tags/<tag_id>/` puts one on it."
+    )
+
     state = serializers.SerializerMethodField(help_text=STATE_HELP)
     stale = serializers.SerializerMethodField(help_text=STALE_HELP)
     routed = serializers.SerializerMethodField(help_text=ROUTED_HELP)
@@ -321,6 +333,7 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "time_to_resolve_s",
             "assertions",
             "severity",
+            "tags",
             "is_public",
             "created_at",
             "last_checked_at",
@@ -394,6 +407,11 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
     def get_latency_threshold(self, monitor: Monitor) -> dict[str, Any] | None:
         threshold = thresholds.degraded_latency(monitor)
         return None if threshold is None else LatencyThresholdSerializer(threshold).data
+
+    @extend_schema_field(MonitorTagSerializer(many=True))
+    def get_tags(self, monitor: Monitor) -> list[dict[str, Any]]:
+        """One not loaded through services._monitors() was just created: it has none."""
+        return getattr(monitor, "shown_tags", None) or []
 
     @extend_schema_field(serializers.ChoiceField(choices=State.choices))
     def get_state(self, monitor: Monitor) -> str:

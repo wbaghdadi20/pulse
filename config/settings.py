@@ -308,6 +308,10 @@ SPECTACULAR_SETTINGS = {
             "description": "Which alerts go to which destination.",
         },
         {
+            "name": "tags",
+            "description": "Labels on monitors, which routes filter on.",
+        },
+        {
             "name": "deliveries",
             "description": "What was sent to each destination, each attempt, and what "
             "was not sent.",

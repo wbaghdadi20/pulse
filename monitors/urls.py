@@ -2,6 +2,7 @@ from django.urls import path
 
 from .preview_views import MonitorRoutingView
 from .route_views import RouteDetailView, RouteListView
+from .tag_views import MonitorTagView, TagDetailView, TagListView
 from .views import (
     DeletedMonitorListView,
     MonitorAlertListView,
@@ -42,6 +43,11 @@ urlpatterns = [
         MonitorContactView.as_view(),
         name="monitor-contact",
     ),
+    path(
+        "monitors/<int:pk>/tags/<int:tag_id>/",
+        MonitorTagView.as_view(),
+        name="monitor-tag",
+    ),
     path("monitors/<int:pk>/check/", MonitorCheckView.as_view(), name="monitor-check"),
     path(
         "monitors/<int:pk>/uptime/", MonitorUptimeView.as_view(), name="monitor-uptime"
@@ -68,6 +74,8 @@ urlpatterns = [
     ),
     path("routes/", RouteListView.as_view(), name="route-list"),
     path("routes/<int:pk>/", RouteDetailView.as_view(), name="route-detail"),
+    path("tags/", TagListView.as_view(), name="tag-list"),
+    path("tags/<int:pk>/", TagDetailView.as_view(), name="tag-detail"),
     path("reliability/", ReliabilityView.as_view(), name="reliability"),
     path(
         "reliability/teams/",

@@ -27,7 +27,7 @@ LimitName: TypeAlias = Literal[  # noqa: UP040
     "max_personal_routes",
     "max_monitor_routes",
     "max_tags",
-    "max_monitor_tags",
+    "tags_per_monitor",
 ]
 
 
@@ -62,7 +62,7 @@ class Limits:
     max_personal_routes: int = 10
     max_monitor_routes: int = 10
     max_tags: int = 100
-    max_monitor_tags: int = 20
+    tags_per_monitor: int = 20
 
 
 def limits_of(organization: Organization) -> Limits:

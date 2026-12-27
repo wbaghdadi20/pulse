@@ -10,9 +10,9 @@ import pytest
 from rest_framework.test import APIClient
 
 from core.db import database_clock
-from monitors import incident_rules, routes, tasks
+from monitors import incident_rules, routes, tags, tasks
 from monitors import purge as monitor_purge
-from monitors.models import AlertRoute, Incident, Monitor, Severity
+from monitors.models import AlertRoute, Incident, Monitor, RouteTag, Severity, Tag
 from notifications import purge as destination_purge
 from notifications import services as notifications
 from notifications.models import Delivery, Destination
@@ -399,3 +399,42 @@ def test_a_route_change_that_waits_for_a_purge_holds_up_no_mail(
     )
 
     assert answer.status_code == status
+
+
+# --- a route and the deletion of a tag -----------------------------------------------------
+
+
+@pytest.mark.parametrize("change", [False, True], ids=["create", "change"])
+@pytest.mark.parametrize("deletion_first", [True, False], ids=["deletion", "route"])
+def test_a_tag_deleted_while_a_route_takes_it_never_leaves_it_wider(
+    scene: Scene,  # noqa: F811
+    change,
+    deletion_first,
+):
+    actor, client = owner_of(scene)
+    tag = Tag.objects.create(name="payments")
+    route = AlertRoute.objects.get()
+    body = {"destination_id": route.destination_id, "tag_ids": [tag.pk]}
+
+    if deletion_first:
+        answer = while_the_first_holds(
+            lambda: tags.delete_tag(actor, tag.pk),
+            lambda: (
+                client.patch(f"/routes/{route.pk}/", body, format="json")
+                if change
+                else client.post("/routes/", body, format="json")
+            ),
+        )
+        assert (answer.status_code, list(answer.json())) == (400, ["tag_ids"])
+        assert AlertRoute.objects.count() == 1
+    else:
+        answer = while_the_first_holds(
+            lambda: (
+                routes.change_route(actor, route.pk, body)
+                if change
+                else routes.create_route(actor, body)
+            ),
+            lambda: client.delete(f"/tags/{tag.pk}/"),
+        )
+        assert (answer.status_code, answer.json()["code"]) == (409, "tag_in_use")
+        assert RouteTag.objects.count() == 1

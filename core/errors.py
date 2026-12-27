@@ -18,7 +18,9 @@ class ConflictError(DomainError):
     """The change clashes with existing data. `code` tells a client which clash it
     is, with the values in `extra`; without one the answer is the detail alone."""
 
-    def __init__(self, message: str, *, code: str | None = None, **extra: int) -> None:
+    def __init__(
+        self, message: str, *, code: str | None = None, **extra: int | list[int]
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.extra = extra

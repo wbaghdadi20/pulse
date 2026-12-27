@@ -21,7 +21,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors.models import AlertRoute, Monitor
+from monitors.models import AlertRoute, Monitor, Tag
 from notifications import ping
 from notifications import services as notifications
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
@@ -248,6 +248,8 @@ USES = [
         lambda monitor: {"contact_id": erp_member_id()},
     ),
     Use("monitor-contact", "delete", frozenset({C.SET_CONTACT}), 204),
+    Use("monitor-tag", "put", frozenset({C.TAG_MONITOR}), 204),
+    Use("monitor-tag", "delete", frozenset({C.TAG_MONITOR}), 204),
     Use("monitor-check", "post", frozenset({C.CHECK_MONITOR}), 200),
     Use("monitor-restore", "post", frozenset({C.DELETE_MONITOR}), 200, deleted=True),
     Use(
@@ -505,6 +507,24 @@ ORGANIZATION_USES = [
         path=lambda rows: {"pk": rows.alert_route},
     ),
     OrganizationUse(
+        "tag-list", "post", frozenset({C.MANAGE_TAGS}), 201, {"name": "new"}
+    ),
+    OrganizationUse(
+        "tag-detail",
+        "patch",
+        frozenset({C.MANAGE_TAGS}),
+        200,
+        {"name": "renamed"},
+        path=lambda rows: {"pk": rows.tag},
+    ),
+    OrganizationUse(
+        "tag-detail",
+        "delete",
+        frozenset({C.MANAGE_TAGS}),
+        204,
+        path=lambda rows: {"pk": rows.tag},
+    ),
+    OrganizationUse(
         "delivery-retry",
         "post",
         frozenset({C.MANAGE_DESTINATIONS}),
@@ -582,6 +602,7 @@ class Rows:
     destination: int
     deleted_destination: int
     alert_route: int  # to `destination`
+    tag: int
     failed_delivery: int  # to `destination`
 
 
@@ -652,6 +673,7 @@ def rows(acme, fake_check, monkeypatch) -> Rows:
         destination.pk,
         create_destination("Old", deleted=True).pk,
         AlertRoute.objects.get(destination=destination).pk,
+        Tag.objects.create(name="payments").pk,
         failed_delivery_to(destination),
     )
 
@@ -674,6 +696,8 @@ def failed_delivery_to(destination: Destination) -> int:
 def call(client: APIClient, use: Use, monitor: Monitor) -> Any:
     """One request, its changes undone afterwards: each call sees the same rows."""
     kwargs = {} if use.route == "monitor-list" else {"pk": monitor.pk}
+    if use.route == "monitor-tag":
+        kwargs["tag_id"] = Tag.objects.get().pk
     with transaction.atomic():
         if use.deleted:
             now = timezone.now()

@@ -19,7 +19,7 @@ nothing else fits.
 | `notifications/` | 1, 2, 4, 5, 8 |
 | `orgs/invite_mail.py` | 3, 4, 5 |
 | `orgs/models.py`, `orgs/releases.py`, `orgs/purge.py`, `orgs/checks.py`, `orgs/onboarding.py` and its commands, `orgs/slug_holds.py`, `orgs/slugs.py`, `hold_slug.py`, `purge_dry_run.py`, `monitors/purge.py`, `monitors/routes.py`, `monitors/retention.py` | 1, 12 |
-| `monitors/routes.py`, `monitors/route_views.py`, `monitors/route_serializers.py` | 2, 3, 5 |
+| `monitors/routes.py`, `monitors/route_views.py`, `monitors/route_serializers.py`, `monitors/tags.py`, `monitors/tag_views.py`, `monitors/tag_serializers.py` | 2, 3, 5 |
 | `audit/`, `orgs/operator_log.py` | 1, 5 |
 | `core/exception_handler.py`, `core/views.py`, `monitors/state.py`, `monitors/status_page.py` | 3, 10 |
 | `core/system_checks.py`, `core/startup.py`, `core/management/commands/flush_redis.py`, `config/env.py`, `.dockerignore`, `.grype.yaml`, `docs/DEPLOY.md` | 11 |

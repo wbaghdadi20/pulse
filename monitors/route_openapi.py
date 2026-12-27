@@ -46,6 +46,7 @@ REFUSED_NAMES = {
     "not_a_member": {
         "contact_id": ["Membership 99 is not an active member of this organization."]
     },
+    "unknown_tag": {"tag_ids": ["No tag of this organization has one of these ids."]},
     "unknown_severity": {"min_severity": ['"fatal" is not a valid choice.']},
 }
 
@@ -56,6 +57,7 @@ EVERYTHING = {
     "monitor_id": None,
     "team_id": None,
     "contact_id": None,
+    "tag_ids": [],
     "incident_kind": None,
     "min_severity": "info",
     "enabled": True,
@@ -78,6 +80,7 @@ ERP = {
     "min_severity": "critical",
     "is_default": False,
 }
+PAYMENTS = {**ON_CALL, "id": 16, "tag_ids": [4], "min_severity": "info"}
 PURGED = {
     **EVERYTHING,
     "id": 14,
@@ -137,8 +140,8 @@ routes_create = extend_schema(
         400: openapi.field_errors(
             "`destination_id` is missing, or no live destination of this "
             "organization has it; no live monitor has `monitor_id`; no team has "
-            "`team_id`; `contact_id` is no active member's; or a value is not one of "
-            "its field's.",
+            "`team_id`; `contact_id` is no active member's; no tag has one of "
+            "`tag_ids`; or a value is not one of its field's.",
             **REFUSED_NAMES,
         ),
         403: ROLE_OR_KEY,
@@ -171,7 +174,18 @@ routes_create = extend_schema(
             },
         ),
         OpenApiExample(
+            "the monitors with a tag",
+            request_only=True,
+            value={"destination_id": 7, "tag_ids": [4]},
+        ),
+        OpenApiExample(
             "critical only", response_only=True, status_codes=[201], value=ON_CALL
+        ),
+        OpenApiExample(
+            "the monitors with a tag",
+            response_only=True,
+            status_codes=[201],
+            value=PAYMENTS,
         ),
     ],
 )

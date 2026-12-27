@@ -36,6 +36,8 @@ Commit the file in the same PR; CI regenerates it and fails on a diff.
   `SPECTACULAR_SETTINGS["ENUM_NAME_OVERRIDES"]`, or the enum names change (and every client's generated types).
 - drf-spectacular documents every PATCH body as partial. A PATCH whose body must be whole mixes in
   `core.serializers.WholeOnPatch`.
+- A list a body takes is a `core.serializers.CountedListField` with a `max_length`: DRF's own counts the items after
+  it has checked each.
 - The hooks in `core/openapi.py`, and `apikeys/openapi.py`'s `key_auth_in_organizations_only` (adds `apiKeyAuth`
   under `/t/<slug>/`), reorder answers, turn `oneOf` into `anyOf`, mark answer fields required and drop
   unused components: a surprising diff in `docs/openapi.yaml` often comes from them. A field some answers leave

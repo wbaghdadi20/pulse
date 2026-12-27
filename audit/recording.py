@@ -18,7 +18,7 @@ from .actions import ONLY_WHEN_CHANGED, Action
 from .models import AuditEvent
 
 if TYPE_CHECKING:
-    from monitors.models import AlertRoute, Monitor
+    from monitors.models import AlertRoute, Monitor, Tag
     from notifications.models import Delivery, Destination
     from orgs.models import Invite
 
@@ -72,6 +72,10 @@ class Target:
     @classmethod
     def route(cls, route: AlertRoute) -> Target:
         return cls("route", route.pk)
+
+    @classmethod
+    def tag(cls, tag: Tag) -> Target:
+        return cls("tag", tag.pk)
 
     @classmethod
     def organization(cls) -> Target:

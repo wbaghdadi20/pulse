@@ -714,3 +714,10 @@ services that take the caller's membership take the session's factor with it
 (`factor=`), from `orgs.permissions.current_factor`, and keep it when they read the
 caller again under a lock. The owner's decision, 2026-12-15, is ADR 0056's Q2;
 `MFA_ACTIONS`, the actions no team role holds, decide which roles keep a factor.
+
+## Amended 2026-12-26: tags
+
+Two actions ([ADR 0070](0070-alert-routes.md), "Tags"): `MANAGE_TAGS` (organization:
+owner, admins) makes, renames and deletes the organization's tags; `TAG_MONITOR` (team:
+the lead of the monitor's team, and above) puts them on a monitor. API keys may do both,
+as their roles would.

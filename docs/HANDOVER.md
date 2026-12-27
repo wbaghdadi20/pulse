@@ -180,9 +180,6 @@ section that names a ticket says what is missing until it is built.
 | 42 | Keep answering without Redis |
 | 43 | Pulse-side network failures (in progress: part merged) |
 | 46 | Remove, leave, rejoin, deactivate |
-| 49 | Organization routes, severity and the default destination |
-| 50 | Tags |
-| 51 | Route alerts by team |
 | 52 | Personal and monitor destinations |
 | 53 | Additive, override and fallback routes |
 | 54 | Private targets granted per organization |
@@ -200,10 +197,11 @@ section that names a ticket says what is missing until it is built.
 | 70a | Production acceptance record |
 | - | Handover guide (this file is part of it) |
 
-Of tickets 49 to 53, the organization's routes, severity, the default destination
-([README, _Alert routes_](../README.md#alert-routes)) and the preview of who hears
-(_Alerts_, "Who would be told") are built; tags, teams, personal and monitor
-destinations and fallback routes are not.
+Tickets 49 to 51 are built and no longer listed: the organization's routes, severity
+and the default destination ([README, _Alert routes_](../README.md#alert-routes)), with
+the preview of who hears (_Alerts_, "Who would be told"); tags, on monitors and as a
+filter of routes ([README, _Tags_](../README.md#tags)); routes by team. Personal and
+monitor destinations (52) and making a fallback route (53) are not.
 
 Work decided against or left for later, with the signal to revisit it, is in the
 ADRs' _When to revisit_ sections and in

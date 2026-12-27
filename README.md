@@ -907,6 +907,25 @@ The last prints `204`; before the move back it would print `409`. `make seed`
 creates `ERP` in `acme`, with its lead and a member, and sign-up and the migration
 create no team, so every monitor that existed before teams is in none.
 
+### Tags
+
+A tag is a label for monitors, such as `payments`. The owner and admins make, rename and
+delete the organization's tags at `/t/<slug>/tags/`; the lead of a monitor's team puts
+them on its monitors, as they do ([ADR 0070](docs/adr/0070-alert-routes.md)). Every
+member and API key reads them, and a key changes them as its role would.
+
+- **A name** has up to 50 lowercase letters `a` to `z`, digits, `-` and `_`, starting
+  with a letter or a digit. `Payments` and `pay roll` are a `400`, so no two tags differ
+  only in case, spaces or accents; a name another tag has is a `409` `name_taken`.
+- **On a monitor**: `PUT /t/<slug>/monitors/<id>/tags/<tag id>/` puts one on it and
+  `DELETE` takes it off; both answer `204`, the second time too. Every answer that shows
+  a monitor has its `tags`, by name. Being a monitor's contact gives no right to tag it.
+- **Deleting a tag** takes it off every monitor. While an alert route filters on it, it
+  is a `409` `tag_in_use` with the ids of those `routes`: without its filter, a route
+  would send more alerts than somebody chose.
+- At most 100 tags (`max_tags`) and 20 on one monitor (`tags_per_monitor`), then `409`
+  `limit_reached`. Every change is in the audit log.
+
 ### Roles
 
 Every member of an organization reads everything in it: every monitor with its
@@ -929,8 +948,8 @@ On a monitor of a team:
 | Who | May |
 | --- | --- |
 | A member of the team | create the team's monitors, change them (every field but `is_public`, and the name while public), check one now, open an incident by hand on one that is not public, set maintenance ending at most 24 hours after the window's start, shorten or end any window; leave the team |
-| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one and restore a deleted one, set longer maintenance, set or clear one's contact (or name any contact on creation); rename the team and set its slow-response default and its availability target, put members in it and take members out |
-| The owner, an admin | all of it, on every team's monitors; create and delete teams, make and unmake leads, put anyone in a team or take them out, move a monitor to another team or to organization level |
+| Its lead | also make one public or private, rename a public one, open an incident by hand on a public one, delete one and restore a deleted one, set longer maintenance, put tags on one and take them off (_Tags_), set or clear one's contact (or name any contact on creation); rename the team and set its slow-response default and its availability target, put members in it and take members out |
+| The owner, an admin | all of it, on every team's monitors; make, rename and delete tags; create and delete teams, make and unmake leads, put anyone in a team or take them out, move a monitor to another team or to organization level |
 | Anyone else in the organization | read them, and step down as the contact of one they are the contact of; nothing more |
 
 A monitor in no team (`"team": null`) is the organization's: only the owner and
@@ -1355,8 +1374,9 @@ exists.
 
 - **Filters.** `monitor_id`, `team_id` (monitors that are in that team when the incident
   opens, those added to it later too), `contact_id` (a membership: monitors whose contact
-  that person is), `incident_kind` (`availability` or `latency`), each `null` for any, and
-  `min_severity` (`info`, for any, `warning` or `critical`). An alert must match them
+  that person is), `incident_kind` (`availability` or `latency`), each `null` for any,
+  `min_severity` (`info`, for any, `warning` or `critical`) and `tag_ids` (monitors that
+  have any of these tags, at most 100, _Tags_; `[]` for any). An alert must match them
   all; several routes to one destination say "or", and it is told once.
 - **Severity** belongs to the monitor: `severity`, `critical` unless set, by whoever
   may change the monitor. An incident keeps the one its monitor had when it opened.
@@ -1382,6 +1402,11 @@ exists.
   team.
 - At most 200 (`max_organization_routes`), then `409` `limit_reached`. Every change is
   in the audit log.
+
+A route on a tag follows the monitors that have it: one tagged later is routed from its
+next incident, one whose tag is taken off is not. An incident already open keeps those
+it told and the backups it chose. `GET /t/<slug>/monitors/<id>/routing/` and `routed`
+show what a change of tags does. A `PATCH` with `tag_ids` replaces the route's list.
 
 Everything to one destination, the critical alerts to another as well (the second
 destination's `id` in place of `7`):
@@ -2102,7 +2127,7 @@ ignored.
 
 Idempotent means calling it twice leaves the system in the same state as calling it once.
 
-Monitor, team, invite, member, ownership, API key, destination and delivery paths are under `/t/<slug>/`.
+Monitor, tag, team, invite, member, ownership, API key, destination and delivery paths are under `/t/<slug>/`.
 
 | Endpoint                                      | Idempotent?    | Why                                                                                                                                                                        |
 | --------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2132,6 +2157,10 @@ Monitor, team, invite, member, ownership, API key, destination and delivery path
 | `POST /routes/`                               | no             | each call makes another route; a destination that several routes match is still told once, so a second one like the first changes nothing for it |
 | `PATCH /routes/<id>/`                         | yes            | it sets fields; the same values again write nothing |
 | `DELETE /routes/<id>/`                        | yes            | after the first call it is gone; a second answers 404 and changes nothing |
+| `POST /tags/`                                 | no             | each call tries to make a new tag (the second one gets 409 only because names are unique) |
+| `PATCH /tags/<id>/`                           | yes            | it sets the name; the same one again writes nothing |
+| `DELETE /tags/<id>/`                          | yes            | after the first call it is gone; a second answers 404 and changes nothing |
+| `PUT` and `DELETE /monitors/<id>/tags/<tag id>/` | yes         | the tag is on the monitor, or off it, after the first call; a second answers 204 and writes nothing |
 | `POST /destinations/<id>/ping/`               | no             | each call sends a new test, with a new `delivery_id`; at most one a clock minute and ten a clock hour |
 | `POST /deliveries/<id>/retry/`                | no             | the first call starts a new cycle of attempts; a second answers 409 while that cycle runs (`in_progress`) or once it was sent (`already_sent`), but starts another after it failed again. The same `webhook-id` lets a receiver drop a repeat |
 | `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |

@@ -68,6 +68,15 @@ class RouteNotFound(NotFoundError):
         self.pk = pk
 
 
+class UnknownTag(InvalidInputError):
+    """A tag named in a body: another organization's and an unknown id read the same."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "No tag of this organization has one of these ids.", field="tag_ids"
+        )
+
+
 class UnknownMonitor(InvalidInputError):
     """A monitor named in a body: another organization's, a deleted one's and an
     unknown id read the same."""
@@ -96,6 +105,30 @@ class RouteLostItsTarget(InvalidInputError):
             "Pulse switched this route off because the monitor it named was purged. "
             "To enable it, send the monitor_id it is for, or null for every monitor.",
             field="monitor_id",
+        )
+
+
+class TagNotFound(NotFoundError):
+    def __init__(self, pk: int) -> None:
+        super().__init__(f"Tag {pk} not found.")
+        self.pk = pk
+
+
+class TagNameTaken(ConflictError):
+    def __init__(self, name: str) -> None:
+        super().__init__(f'A tag named "{name}" exists.', code="name_taken")
+        self.name = name
+
+
+class TagInUse(ConflictError):
+    """Without the tag, a route that filters on nothing else would match every
+    monitor."""
+
+    def __init__(self, routes: list[int]) -> None:
+        super().__init__(
+            "Alert routes filter on this tag. Take it off them first.",
+            code="tag_in_use",
+            routes=routes,
         )
 
 

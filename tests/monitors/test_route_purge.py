@@ -152,6 +152,8 @@ def test_the_monitors_own_routes_and_tags_go_with_it(due, purge):
     route = create_route(own, "monitor", monitor=due, min_severity=Severity.WARNING)
     RouteTag.objects.create(route=route, tag=production)
     pk = due.pk
+    # The triggers that record it for the previous release know no tags.
+    tags = {"tag_ids": {"before": [production.pk]}} if purge is purge_monitor else {}
 
     purge(due)
 
@@ -172,6 +174,7 @@ def test_the_monitors_own_routes_and_tags_go_with_it(due, purge):
                 "min_severity": {"before": 20},
                 "enabled": {"before": True},
                 "disabled_reason": {"before": ""},
+                **tags,
             },
         )
     ]
@@ -347,6 +350,9 @@ def test_the_triggers_write_the_entry_the_service_writes(acme):
             .values()
         )
         assert entry["changes"].pop("destination_id") == {"before": destination.pk}
+        # The triggers know no tags.
+        tags = entry["changes"].pop("tag_ids", None)
+        assert tags == ({"before": []} if purge is purge_destination else None)
         its_own = {"id", "target_id", "at", "request_id"}
         entries.append({k: v for k, v in entry.items() if k not in its_own})
 
