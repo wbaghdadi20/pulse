@@ -103,7 +103,7 @@ null, in membership id order; a key still names a contact by email. A key works 
 
 ## Requests
 
-Request bodies are JSON, sent with `Content-Type: application/json`. An endpoint
+Request bodies are JSON in UTF-8, sent with `Content-Type: application/json`. An endpoint
 that takes a body answers `415` to a form or multipart one. Write URLs as they are
 here: `/t/acme/monitors/` ends with a slash, `/t/acme/status` does not. A URL
 missing its slash answers a redirect, which loses the body of a `POST`.
@@ -121,8 +121,10 @@ takes over 30 seconds to send a body, or stops reading an answer for 15.
   that takes an object answers an object of the same shape, the messages of a list
   by position:
   `{"expected_status": {"codes": {"1": ["Ensure this value is less than or equal to 599."]}}}`.
-  A JSON body that does not parse is the one 400 in the other shape:
+  A JSON body that does not parse, is not in UTF-8 or nests more than 100 levels
+  deep is the one 400 in the other shape:
   `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
+- `413`: the body is over 64 KiB, which no valid request reaches.
 - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
   password with `POST /reauth`), `invalid_password`, `role_not_allowed` (your
   roles do not allow this change), `mfa_required` or `mfa_enrollment_required`

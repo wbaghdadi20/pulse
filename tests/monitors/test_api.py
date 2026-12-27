@@ -142,13 +142,13 @@ def test_assertions_postgres_cannot_store_return_400(api, text, of):
 
 
 def test_a_refusal_does_not_repeat_a_long_key(api):
-    payload = {**MONITOR_PAYLOAD, "assertions": {"k" * 100_000: 1}}
+    payload = {**MONITOR_PAYLOAD, "assertions": {"k" * 50_000: 1}}
     response = api.post(reverse("monitor-list"), payload, format="json")
     assert response.status_code == 400 and len(response.content) < 300
 
 
 def test_a_monitor_stored_with_longer_assertions_stays_readable_and_editable(api):
-    longer = assertions_of(70_000)
+    longer = assertions_of(50_000)
     path = reverse("monitor-detail", args=[create_monitor(assertions=longer).pk])
 
     assert api.get(path).json()["assertions"] == longer
