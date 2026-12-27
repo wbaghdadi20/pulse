@@ -269,6 +269,14 @@ ESTIMATED = """
         FROM still_waiting"""
 
 
+def picked(monitors: QuerySet[Monitor]) -> tuple[str, dict[str, Any]]:
+    """The body of a CTE `picked` (id, created_at) of these monitors, and its
+    parameters."""
+    sql, values = monitors.values("id", "created_at").query.sql_with_params()
+    named = {f"picked_{n}": value for n, value in enumerate(values)}
+    return sql % tuple(f"%({name})s" for name in named), named
+
+
 def time_statement(
     monitors: QuerySet[Monitor],
     start: datetime,
@@ -276,21 +284,20 @@ def time_statement(
     unit: Literal["hour", "day"],
 ) -> tuple[str, dict[str, Any]]:
     """TIME for these monitors, and its parameters."""
-    picked, ids = monitors.values("id", "created_at").query.sql_with_params()
+    picked_sql, picked_params = picked(monitors)
     newest_hour, none = retention.newest_hour().query.sql_with_params()
     assert not none
     waiting = estimates.first_missing()
-    named = {f"picked_{n}": value for n, value in enumerate(ids)}
     return (
         TIME.format(
-            monitors=picked % tuple(f"%({name})s" for name in named),
+            monitors=picked_sql,
             newest_hour=newest_hour,
             monitored=timeline.monitored(unit),
             unit=unit,
             estimates=ESTIMATES if waiting else "",
             estimated=ESTIMATED if waiting else "",
         ),
-        {**named, "start": start, "until": until, "waiting": waiting},
+        {**picked_params, "start": start, "until": until, "waiting": waiting},
     )
 
 
@@ -314,9 +321,14 @@ def time_per_day(of: Q, days: int, now: datetime) -> dict[int, dict[date, Time]]
 def time_in_all(of: Q, days: int, now: datetime) -> dict[int, Time]:
     """time_per_day(), each monitor's days added up by Postgres: one row for each,
     where many monitors' days would not fit in a process."""
-    ctes, params = time_statement(
-        Monitor.objects.filter(of), start_of_window(days, now), now, "day"
-    )
+    return time_between(Monitor.objects.filter(of), start_of_window(days, now), now)
+
+
+def time_between(
+    monitors: QuerySet[Monitor], start: datetime, until: datetime
+) -> dict[int, Time]:
+    """From `start`, the top of an hour, to `until`."""
+    ctes, params = time_statement(monitors, start, until, "day")
     sums = ", ".join(f"sum({name})::bigint" for name in TIME_FIELDS)
     with connection.cursor() as cursor:
         cursor.execute(
@@ -338,18 +350,25 @@ def totals(of: Q, days: int, now: datetime | None = None) -> dict[int, Totals]:
     return _summed(window.hours(of), window.every_check(of))
 
 
-def summarise(totals: Totals | None, time: Time) -> dict[str, Any]:
-    """Rounded for display. Shares are of time, counts of checks, the p95 of checks.
-    Null, never zero, where there is nothing to take a share of."""
-    p95 = None if totals is None else totals.p95_latency_ms
-    made = totals.checks + totals.invalid_checks if totals else 0
+def shares(time: Time) -> dict[str, Any]:
+    """Rounded for display. Null, never zero, where there is nothing to take a share
+    of."""
     return {
         "uptime_percent": rounded(time.availability),
         "maintenance_percent": rounded(time.maintenance),
-        "p95_latency_ms": None if p95 is None else round(p95),
-        "checks": totals.checks if totals else 0,
         "coverage_percent": percent(time.coverage),
         "unobserved_minutes": minutes_up_to(time.unobserved_ms),
+    }
+
+
+def summarise(totals: Totals | None, time: Time) -> dict[str, Any]:
+    """shares(), with the counts and the p95 of the checks."""
+    p95 = None if totals is None else totals.p95_latency_ms
+    made = totals.checks + totals.invalid_checks if totals else 0
+    return {
+        **shares(time),
+        "p95_latency_ms": None if p95 is None else round(p95),
+        "checks": totals.checks if totals else 0,
         "checks_due": time.checks_due,
         "completion_percent": percent(time.completion(made)),
     }
