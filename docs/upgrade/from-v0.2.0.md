@@ -56,6 +56,19 @@ since the upgrade their access back.**
 - **A status page over 2 MB can be a 429**, with `Retry-After` and `limit` `large_answers_at_once`, while Pulse is busy
   with another request that waits, of any organization: another such page still being read, a "check now", a slow lookup or
   a long reliability report. It takes about 2,300 public monitors with three incidents each, or 8,800 with none.
+- **Container logs now have a limit, and Compose chooses the log driver (`PULSE_LOG_DRIVER`, default `local`).**
+  Docker keeps the newest 100 MB of each container's log; v0.2.0 left the choice to the host, whose usual default,
+  `json-file`, deletes nothing. Two hosts must act before the upgrade
+  ([OPERATIONS.md → How long logs are kept](../OPERATIONS.md#how-long-logs-are-kept)):
+  - `docker info --format '{{.LoggingDriver}}'` prints another driver than `json-file` or `local`: Pulse's logs go to a
+    store of yours, and would stop going there. Set `PULSE_LOG_DRIVER` to that name in `.env`; the options in
+    `/etc/docker/daemon.json` still apply.
+  - an agent reads Docker's log files: set `PULSE_LOG_DRIVER=json-file`, with a limit in `/etc/docker/daemon.json`.
+
+  The upgrade replaces the containers, and Docker deletes the old ones' logs with them: save first what you still
+  need, before the checkout moves to the new version:
+  `(umask 077; docker compose -f compose.yaml -f compose.release.yaml logs --no-color api worker beat > pulse-v0.2.0.log)`,
+  a file only you can read. Not `postgres`'s, which can hold password hashes (_Database and migration_, below).
 - **The template's `PULSE_BACKUP_INTERVAL_HOURS` is now 1** (hourly). An existing `.env` keeps its own value;
   change it if hourly dumps are wanted. Off-site copies are optional, set in `.env.backup`
   ([ADR 0052](../adr/0052-offsite-backups.md)).
@@ -208,8 +221,8 @@ since the upgrade their access back.**
   after a rollback to v0.2.0, which published no `pulse-backup`
   ([DEPLOY.md → Rolling back](../DEPLOY.md#rolling-back)).
 - **`postgres` and `redis` restart once, at `make preflight`** (at `make up` if you skip it): both have a new image,
-  the same versions with Debian's security fixes, and `redis` a memory limit. Their volumes are kept. v0.2.0 is
-  still the version that runs, and for those seconds (4 on a small database; a large or busy one can take longer to
+  the same versions with Debian's security fixes, and a log limit, and `redis` a memory limit. Their volumes are
+  kept. v0.2.0 is still the version that runs, and for those seconds (4 on a small database; a large or busy one can take longer to
   stop):
   - some API requests and status pages answer 500, and `/ready` 503;
   - a check it was running or had queued may be lost. Nothing is recorded for it, and the monitor is next checked one

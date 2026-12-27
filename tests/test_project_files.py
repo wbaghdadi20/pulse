@@ -636,6 +636,23 @@ def test_the_image_copies_every_package_the_app_runs():
     assert copied == packages() - {"tests"}
 
 
+def test_every_container_log_has_an_end():
+    """Docker's default driver on most hosts, json-file, never deletes a line. No
+    options: the ones of `local` would stop a host that names another driver."""
+    services = load("compose.yaml")["services"]
+
+    assert {name: service.get("logging") for name, service in services.items()} == (
+        dict.fromkeys(services, {"driver": "${PULSE_LOG_DRIVER:-local}"})
+    )
+
+
+@pytest.mark.parametrize("name", ["compose.override.yaml", "compose.release.yaml"])
+def test_no_overlay_changes_where_logs_go(name):
+    overlay = yaml.load((ROOT / name).read_text(), ComposeLoader)["services"]
+
+    assert [name for name, service in overlay.items() if "logging" in service] == []
+
+
 def test_the_backup_service_never_receives_the_secrets_key():
     """A dump and the key that opens its secrets are kept apart (docs/adr/0046)."""
     backup = compose_service("backup")

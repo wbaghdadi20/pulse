@@ -521,8 +521,11 @@ dump.
    `--no-log-prefix` leaves each line as Pulse wrote it, `--since` starts at the
    dump, `jq -R 'fromjson?'` skips lines that are not JSON, and the `select` keeps
    this organization's revocations. `api`'s log starts when its container was
-   created: a revocation from before is not there (`make up` after a release, for
-   one), and the organization's owner is asked instead. Then, as the owner or an
+   created (`make up` after a release, for one) and keeps its newest 100 MB
+   ([OPERATIONS.md, _How long logs are kept_](OPERATIONS.md#how-long-logs-are-kept)):
+   a revocation from before is not there. If the first line of
+   `deploy/release compose logs --no-log-prefix api | head -n 1` is newer than the
+   dump, ask the organization's owner too. Then, as the owner or an
    admin of the organization, with their access token in `TOKEN` (from
    `POST /login`, then `POST /login/mfa` with their code) and the organization's
    slug in place of `acme`, revoke each key again, its `api_key_id` in place of `9`.

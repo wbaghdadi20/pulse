@@ -1,7 +1,14 @@
 name: pulse
 
+# Docker's own limit for `local`: 100 MB a container, the oldest lines deleted first.
+# No options here: another driver refuses the ones it does not know, and the container
+# with them (docs/OPERATIONS.md, How long logs are kept).
+x-logging: &logging
+  driver: ${PULSE_LOG_DRIVER:-local}
+
 services:
   api:
+    logging: *logging
     build: .
     env_file: .env
     # Longer than gunicorn waits for requests in flight (graceful_timeout, 30 s).
@@ -35,6 +42,7 @@ services:
       - monitoring
 
   worker:
+    logging: *logging
     build: .
     command: celery -A config --quiet worker
     env_file: .env
@@ -64,6 +72,7 @@ services:
   # never holds a process an alert needs (docs/adr/0054). Not on pulse-targets:
   # nothing it sends goes to a monitored target.
   deliveries:
+    logging: *logging
     build: .
     command: celery -A config --quiet worker -Q deliveries --concurrency 4
     env_file: .env
@@ -86,6 +95,7 @@ services:
 
   # Beat's tick alone, on its own queue (CELERY_TASK_ROUTES; docs/adr/0058).
   scheduler:
+    logging: *logging
     build: .
     command: celery -A config --quiet worker -Q scheduler --concurrency 1
     env_file: .env
@@ -106,6 +116,7 @@ services:
         condition: service_healthy
 
   beat:
+    logging: *logging
     build: .
     command: celery -A config --quiet beat --schedule /tmp/celerybeat-schedule
     env_file: .env
@@ -126,6 +137,7 @@ services:
         condition: service_healthy
 
   redis:
+    logging: *logging
     image: redis:7@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669
     # The queue: what a crash loses is at most the last second (appendfsync everysec).
     command: ["redis-server", "--appendonly", "yes"]
@@ -141,6 +153,7 @@ services:
   # The optional TLS proxy of a release host, started only with the `proxy` profile
   # and compose.release.yaml (README, The shipped proxy; deploy/Caddyfile).
   proxy:
+    logging: *logging
     image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     profiles: ["proxy"]
     # Caddy's own errors for an empty site name or issuer do not name the setting.
@@ -186,6 +199,7 @@ services:
   # Development and demo targets only: started with the `demo` profile, which make
   # and .env.example's COMPOSE_PROFILES give and a production host never has.
   catcher:
+    logging: *logging
     build: ./catcher
     profiles: ["demo"]
     environment:
@@ -199,6 +213,7 @@ services:
 
   flaky:
     # A tiny target Pulse can monitor; switch it with POST /mode (see flaky/main.py).
+    logging: *logging
     build: ./flaky
     profiles: ["demo"]
     ports:
@@ -207,12 +222,14 @@ services:
   mailpit:
     # Catches every message Pulse sends (.env.example's PULSE_EMAIL_HOST): its page
     # is http://127.0.0.1:8025. Its SMTP port, 1025, stays on the compose network.
+    logging: *logging
     image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     profiles: ["demo"]
     ports:
       - "127.0.0.1:8025:8025"
 
   postgres:
+    logging: *logging
     image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     # A backup's pg_dump holds a lock on every table and sequence until it ends:
     # room for about 1,210 organizations, against 150 with the default (ADR 0029,
@@ -249,6 +266,7 @@ services:
   backup:
     # Dumps the database at 02:00 UTC, then every PULSE_BACKUP_INTERVAL_HOURS, into
     # its own volume (docs/adr/0029-backups.md).
+    logging: *logging
     build: ./backup
     # Only the database's login from .env: none of Pulse's keys reach the dumps' side.
     # The off-site copy's address and secrets come from .env.backup, read by this
