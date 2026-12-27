@@ -1,8 +1,9 @@
 # Pulse review checklist
 
-First walk every `pulse-gotchas` row the diff could break. Then the sections below for the paths it touches: they
-hold the checks nothing automatic makes, and point to the domain skill for the rule itself. When the code and this
-list disagree, the code and its ADR win, and the disagreement goes in the review as a note.
+First walk the `pulse-gotchas` rows in `SKILL.md` and in the file of every area the diff touches. Then the sections
+below for the paths it touches: they hold the checks nothing automatic makes, and point to the domain skill for the
+rule itself. When the code and this list disagree, the code and its ADR win, and the disagreement goes in the review
+as a note.
 
 | The diff touches | Sections | Load |
 |---|---|---|
@@ -16,7 +17,7 @@ list disagree, the code and its ADR win, and the disagreement goes in the review
 | `*/openapi.py`, `docs/openapi.yaml`, `config/api_description.py` | 9 | `pulse-django` |
 | `config/settings.py`, `config/env.py`, `core/system_checks.py`, `.env.example` | 10 | ADR 0032 |
 | `docs/adr/*`, `ARCHITECTURE.md`, `README.md`, `SECURITY.md`, `docs/RESTORE.md` | 11 | the ADR it amends |
-| Any Python file | 8, 12 | `pulse-gotchas` (Python rows) |
+| Any Python file | 8, 12 | `pulse-gotchas` `references/python.md` |
 | A pattern in `scripts/sensitive-paths.txt` | all that apply; say a security review is due | `pulse-security-review` |
 
 ## 0. The contract
