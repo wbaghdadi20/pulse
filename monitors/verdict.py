@@ -11,15 +11,6 @@ from .models import Check, CheckOutcome, Incident, Monitor
 
 # RFC 9110 calls them invalid.
 INVALID_CODES = range(600, 1000)
-# What the target or its address said, however late Pulse read it.
-ANSWERS = frozenset(
-    {
-        Check.ErrorType.WRONG_STATUS,
-        Check.ErrorType.ASSERTION_FAILED,
-        Check.ErrorType.CONNECTION_REFUSED,
-        Check.ErrorType.BLOCKED,
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -62,11 +53,13 @@ def judge(
 def may_be_our_pause(
     found: Verdict, observation: Observation, stood_still_s: float
 ) -> bool:
-    """A healthy target could have got this verdict too: the worker stood still for
-    more of the probe than it ran (docs/adr/0010)."""
-    if found.outcome == CheckOutcome.UP or found.error_type in ANSWERS:
-        return False
-    return stood_still_s * 1000 > observation.latency_ms / 2
+    """The verdict is about time, and the worker stood still for more of the probe
+    than it ran: a healthy target could have got it too (docs/adr/0010)."""
+    too_late = (
+        found.outcome == CheckOutcome.DEGRADED
+        or found.error_type == Check.ErrorType.TIMEOUT
+    )
+    return too_late and stood_still_s * 1000 > observation.latency_ms / 2
 
 
 def passed(outcome: str) -> bool:

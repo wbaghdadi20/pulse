@@ -762,11 +762,12 @@ docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.messa
 prints, for example,
 `["2026-12-27T13:00:00.123456+00:00","acme","monitor 7: the worker stood still for 1503 ms during its check (timeout), checking again"]`.
 
-- **Lines at the times of the failures**: the host pauses. Pulse checked again each time and saved the second result
-  ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27), so a failure saved then failed twice, or its
-  `timeout_s` left no time for a second one (above 20 s). Lines on most days are the host's to solve: its provider's
+- **Lines at the times of the failures**: the host pauses. `checking again`: the second result was saved
+  ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27), so the target failed twice, or the worker stood
+  still twice. `no time to check again` (a `timeout_s` of 20 s or more, or a very long pause): the failure may be the
+  pause's. Lines on most days are the host's to solve: its provider's
   maintenance log, and `vmstat 5` on the host, whose `si` and `so` above 0 mean it swaps.
-- **No line**: the worker ran, so the failure is the target's or the network's.
+- **No line**: the worker ran for at least half of the check, so look at the target and the network first.
 
 ## An alert did not reach a destination
 
