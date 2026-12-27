@@ -219,6 +219,7 @@ EXEMPT: dict[str, str] = {
     "notifications.services.notify_ending": MONITORING,
     "notifications.services.list_deleted": READS,
     "notifications.services.list_destinations": READS,
+    "notifications.services.has_active_destination": READS,
     "notifications.ping.request_ping": PINGS,
     "notifications.ping.queue_ping": PINGS,
     "notifications.ping.run_ping": PINGS,

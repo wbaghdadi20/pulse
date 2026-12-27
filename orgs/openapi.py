@@ -11,6 +11,7 @@ from drf_spectacular.utils import (
 from core import openapi
 
 from . import slugs
+from .organization_warnings import NO_ACTIVE_DESTINATION
 from .serializers import (
     DeletedOrganizationSerializer,
     InviteCreateSerializer,
@@ -66,6 +67,7 @@ ACME = {
         {"id": 3, "name": "ERP", "role": "lead"},
         {"id": 4, "name": "Payroll", "role": "member"},
     ],
+    "warnings": [],
 }
 
 me_organizations_list = extend_schema(
@@ -103,12 +105,21 @@ organization_retrieve = extend_schema(
         "that keeps a slug can compare `organization_id` with the one it stored "
         "before acting: a slug may be given to another organization once its "
         "organization is gone. With an API key: the key's role here, null for a "
-        "team key, and `teams` its one team with its role there, or `[]`."
+        "team key, and `teams` its one team with its role there, or `[]`. "
+        "`warnings` says what needs an owner or admin: `no_active_destination` "
+        "while the organization's alerts reach nobody."
     ),
     tags=["organizations"],
     parameters=TENANT_PARAMETERS,
     responses={200: OrganizationSerializer, **TENANT_ERRORS},
-    examples=[OpenApiExample("Acme", response_only=True, value=ACME)],
+    examples=[
+        OpenApiExample("Acme", response_only=True, value=ACME),
+        OpenApiExample(
+            "No active destination",
+            response_only=True,
+            value={**ACME, "warnings": [NO_ACTIVE_DESTINATION]},
+        ),
+    ],
 )
 
 

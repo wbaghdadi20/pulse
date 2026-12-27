@@ -2230,7 +2230,8 @@ paths:
         that keeps a slug can compare `organization_id` with the one it stored before
         acting: a slug may be given to another organization once its organization
         is gone. With an API key: the key''s role here, null for a team key, and `teams`
-        its one team with its role there, or `[]`.'
+        its one team with its role there, or `[]`. `warnings` says what needs an owner
+        or admin: `no_active_destination` while the organization''s alerts reach nobody.'
       summary: Get the organization
       parameters:
       - in: path
@@ -2275,6 +2276,26 @@ paths:
                     - id: 4
                       name: Payroll
                       role: member
+                    warnings: []
+                NoActiveDestination:
+                  value:
+                    organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
+                    slug: acme
+                    name: Acme
+                    role: owner
+                    created_at: '2026-11-25T09:00:00Z'
+                    teams:
+                    - id: 3
+                      name: ERP
+                      role: lead
+                    - id: 4
+                      name: Payroll
+                      role: member
+                    warnings:
+                    - code: no_active_destination
+                      detail: 'No active destination: alerts of new incidents reach
+                        nobody.'
+                  summary: No active destination
           description: ''
         '401':
           headers:
@@ -15980,7 +16001,7 @@ components:
       type: object
       description: |-
         The organization as you see it: its public id, slug and name, your role and
-        your teams, and when it was created.
+        your teams, when it was created, and its warnings.
       properties:
         organization_id:
           type: string
@@ -16016,6 +16037,13 @@ components:
           readOnly: true
           description: The teams you are in, by name, with your role in each. `[]`
             for none.
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationWarning'
+          readOnly: true
+          description: What needs an owner or admin; every member and API key sees
+            it. `[]` for none.
       required:
       - created_at
       - name
@@ -16023,6 +16051,7 @@ components:
       - role
       - slug
       - teams
+      - warnings
     OrganizationMember:
       type: object
       description: A person in the organization, their role there, and who invited
@@ -16083,6 +16112,21 @@ components:
       - next
       - previous
       - results
+    OrganizationWarning:
+      type: object
+      description: Something in the organization that needs an owner or admin.
+      properties:
+        code:
+          type: string
+          description: '`no_active_destination`: every destination is inactive or
+            deleted, or none was made, so an incident that opens is told to nobody.
+            Values may be added.'
+        detail:
+          type: string
+          description: The same in words.
+      required:
+      - code
+      - detail
     OutcomeCounts:
       type: object
       description: |-
