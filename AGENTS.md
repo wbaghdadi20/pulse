@@ -113,7 +113,7 @@ code, its comments, docs and test data, commit messages, branch and file names, 
 
 | Skill | Load it for |
 |---|---|
-| `pulse-gotchas` | Traps implementers and reviewers forget, Python 3.14 typing included. Read it first on every task |
+| `pulse-gotchas` | Traps implementers and reviewers forget, Python 3.14 typing included. Read it first, once per session, then only the files for the areas you touch |
 | `pulse-django` | Adding or changing an endpoint: layers, errors and the order of answers, roles, OpenAPI |
 | `pulse-tenancy` | Where a model goes, cross-schema references, isolation tests; boundary-check script |
 | `pulse-data` | Constraints, locks and their order, migrations across schemas, queries; migration-check script |
