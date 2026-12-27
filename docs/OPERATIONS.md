@@ -837,12 +837,46 @@ start-up banner in development.
 
 `PULSE_LOG_LEVEL` sets the level for all five.
 
+### What a check writes
+
+A healthy check writes nothing: its result is in Postgres, 7 days as itself and then in the
+hourly and daily figures (_Data retention_). `worker` writes a line, naming the monitor, when:
+
+| Line | Level | What happened |
+| --- | --- | --- |
+| `monitor 5 outcome=down error=timeout in 10.0 s`, or `outcome=degraded` | `INFO` | the check was not `up` |
+| `monitor 5 outcome=up error=None in 31.4 s` | `INFO` | the target answered well, but the task took longer than the monitor's `timeout_s`, from the moment a process took it: the rest was spent in Pulse, on a lock or a slow database |
+| `monitor 5 outcome=up error=None in 0.2 s, after its next check was due` | `INFO` | it ended after the monitor's next check was due. Usually it waited in the queue, because more checks are queued than `worker` runs; a lock, or a target nearly as slow as the interval, does it too |
+| `monitor 5 is already being checked, skipping` | `INFO` | the check before it still runs, or was killed less than 90 s ago |
+| `monitor 5 was deleted before its check ran` | `INFO` | nothing was checked |
+| `monitor 5: the lock expired before the check finished` | `WARNING` | the check outlived its 90 s lock, so another may have run beside it |
+| `monitor 5: its check waited in the queue for a whole interval and was not run` | `WARNING` | more checks are queued than `worker` runs: raise `PULSE_WORKER_CONCURRENCY`, or look for slow targets |
+| `monitor 5: its check ended without a result: <error>` | `ERROR` | it raised (the traceback is in Celery's line beside it), was killed at 75 s (`TimeLimitExceeded`), or its process died (`WorkerLostError`, often for memory) |
+
+The last two, except for a check that raised, name no organization: Celery's main process writes them.
+Monitor ids repeat across organizations.
+
+So a quiet `worker` is a healthy one, or a stopped one: `/ready/pipeline` tells them apart
+([README, _Health and readiness_](../README.md#health-and-readiness)). For a line
+per healthy check, set `PULSE_LOG_LEVEL=DEBUG` in `.env`, then `make up`; the libraries' debug
+lines come with it. Undo: `PULSE_LOG_LEVEL=INFO`, then `make up`.
+
 ### How long logs are kept
 
 Docker keeps the newest 100 MB of each container's log and deletes the oldest lines first:
 the default of its `local` driver, which `compose.yaml` names for every service. That is
 0.9 GB at most for the 9 containers of a release host. A log also starts again whenever
 its container is recreated, as an upgrade does.
+
+How many days that is depends on what is written. From the measured bytes a line, counting
+80 MB kept:
+
+| Container | At 100 monitors every 30 s | At 1,000 every 60 s |
+| --- | --- | --- |
+| `worker`, 1 check in 100 not `up` (an assumption) | 85 days | 17 days |
+| `worker`, every check failing | 20 hours | 4 hours |
+| `scheduler`, one tick every 10 s | 9 days | 9 days |
+| `api`, one request a second (an assumption) | 3 days | 3 days |
 
 What must outlast that is in Postgres, not in the log: audit entries, operator events,
 sign-ins and every check (_What is recorded_, _Data retention_). The text of an error is in
