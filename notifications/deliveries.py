@@ -647,7 +647,7 @@ def next_attempt_at(
     window's end, so the last attempt falls on it. A longer Retry-After is waited for,
     up to MAX_RETRY_AFTER, past the window's end too: once, since the next failure
     then ends the delivery."""
-    ceiling = min(FIRST_DELAY * 2 ** (cycle_attempts - 1), MAX_DELAY)
+    ceiling = FIRST_DELAY * min(2 ** (cycle_attempts - 1), MAX_DELAY / FIRST_DELAY)
     delay = timedelta(
         seconds=rng.uniform(ceiling.total_seconds() / 2, ceiling.total_seconds())
     )
