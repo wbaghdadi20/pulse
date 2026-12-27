@@ -402,3 +402,17 @@ logged at WARNING. `/ready` is unchanged.
 - The number of organizations makes an uncached computation exceed its budget (`over
   budget after` in the log): one statement over every schema, or verdicts computed by
   a task with their age checked by the reader.
+
+## Amended 2026-12-27: backups answer apart
+
+The backups are not a signal here. `GET /ready/backups` answers for them
+([ADR 0066](0066-metrics.md#how-the-backups-answer)), with the same two answers, the same
+token and the same exemption from rate limits: a failed or missing backup can last for days,
+and with one status for both, a worker that stops meanwhile would change nothing that a
+poller sees. A new signal belongs here only if it means that Pulse is not doing its work now.
+
+The numbers behind the signals are in `/metrics`, so "a signal for the queue's backlog"
+under _When to revisit_ can start from `pulse_queue_length` and `pulse_missing_checks`. The
+signals are asked, and listed for the token's holder, in another order: `redis`, `checking`,
+`scheduler`, `delivering`. Those that do not wait for Postgres come first, so that slow tables
+do not keep `/metrics` from saying that Redis is down.

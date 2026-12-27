@@ -2,13 +2,16 @@
 
 /ready says this process can serve; these say whether due checks are claimed,
 their results arrive, alerts leave and Redis answers. Each signal is one function in SIGNALS;
-a new one (a queue, backups, the network) is its function and one line there.
+a new one (a queue, the network) is its function and one line there. Backups answer
+apart (core/backup_status.py).
 """
 
 import hmac
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from time import monotonic
@@ -16,15 +19,7 @@ from time import monotonic
 import redis
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
-from django.db.models import (
-    Count,
-    DateTimeField,
-    DurationField,
-    ExpressionWrapper,
-    Q,
-    Value,
-)
-from django.db.models.functions import Coalesce
+from django.db.models import Count
 
 from core.db import (
     database_clock,
@@ -62,7 +57,7 @@ OK = Verdict(True)
 
 def scheduler() -> Verdict:
     """Due monitors are claimed: none is due since more than 60 s."""
-    late = [slug for slug, is_late in _in_each_organization(_late_here) if is_late]
+    late = [slug for slug, is_late in in_each_organization(_late_here) if is_late]
     if late:
         return Verdict(False, f"a monitor due more than 60 s ago in {_named(late)}")
     return OK
@@ -98,7 +93,7 @@ def checking() -> Verdict:
 
 def _stale_monitors() -> str:
     try:
-        found = [counts for _, counts in _in_each_organization(_counted_and_stale_here)]
+        found = [counts for _, counts in in_each_organization(_counted_and_stale_here)]
     except Exception:
         log.warning("pipeline: could not count stale monitors", exc_info=True)
         return "stale monitors not counted"
@@ -108,30 +103,14 @@ def _stale_monitors() -> str:
 
 
 def _counted_and_stale_here(now: datetime) -> tuple[int, int]:
+    from monitors import state
     from monitors.models import Monitor
-    from monitors.state import freshness_limit_s
 
-    limit = ExpressionWrapper(
-        freshness_limit_s() * Value(timedelta(seconds=1)), output_field=DurationField()
-    )
-    fresh_since = ExpressionWrapper(
-        Value(now, output_field=DateTimeField()) - limit, output_field=DateTimeField()
-    )
     totals = (
-        Monitor.objects.filter(
-            Q(maintenance_until__isnull=True) | Q(maintenance_until__lte=now),
-            next_check_at__gte=now - SCHEDULER_LATE,
-        )
-        .alias(started=Coalesce("restored_at", "created_at"))
-        .filter(started__lte=fresh_since)
-        .aggregate(
-            counted=Count("pk"),
-            stale=Count(
-                "pk",
-                filter=Q(last_checked_at__isnull=True)
-                | Q(last_checked_at__lt=fresh_since),
-            ),
-        )
+        Monitor.objects.filter(next_check_at__gte=now - SCHEDULER_LATE)
+        .annotate(since=state.expected_since())
+        .filter(state.expected_fresh(now))
+        .aggregate(counted=Count("pk"), stale=Count("pk", filter=state.stale(now)))
     )
     return totals["counted"], totals["stale"]
 
@@ -144,6 +123,8 @@ def redis_answers() -> Verdict:
     ):
         try:
             ping(url)
+        except OutOfTime:
+            raise
         except Exception:
             # The error names the host: the log has it, the answer never does.
             log.warning("pipeline: the %s's Redis did not answer", which, exc_info=True)
@@ -152,7 +133,7 @@ def redis_answers() -> Verdict:
 
 
 def ping(url: str) -> None:
-    timeout = settings.PULSE_DEPENDENCY_TIMEOUT_S
+    timeout = time_for_one_read()
     client = redis.Redis.from_url(
         url, socket_connect_timeout=timeout, socket_timeout=timeout
     )
@@ -174,7 +155,7 @@ def delivering() -> Verdict:
     attempted there, and no kind of destination fails for a cause no organization
     can produce (ADR 0058): an unreachable relay or Slack, or webhook receivers
     unreachable in 3 organizations, with none of that kind sent."""
-    found = _in_each_organization(_deliveries_here)
+    found = in_each_organization(_deliveries_here)
     unserved = [slug for slug, (stuck, _) in found if stuck]
     if unserved:
         return Verdict(
@@ -280,10 +261,11 @@ def _deliveries_here(now: datetime) -> tuple[bool, list[tuple[str, int, int]]]:
     return rows[0][0], kinds
 
 
+# Those that never wait for Postgres first: within a limit, a slow one costs only itself.
 SIGNALS: dict[str, Callable[[], Verdict]] = {
-    "scheduler": scheduler,
-    "checking": checking,
     "redis": redis_answers,
+    "checking": checking,
+    "scheduler": scheduler,
     "delivering": delivering,
 }
 
@@ -295,16 +277,49 @@ class OverBudget(Exception):
     pass
 
 
-def _in_each_organization[T](work: Callable[[datetime], T]) -> list[tuple[str, T]]:
+class OutOfTime(Exception):
+    """within() ended before this read could have its own time: nothing is known."""
+
+
+_ends: ContextVar[float | None] = ContextVar("pipeline_ends", default=None)
+
+
+@contextmanager
+def within(seconds: float) -> Iterator[None]:
+    """The reads of the block share these seconds, whatever each one may take. The last
+    one can pass them: by a connection's own timeout, and by a name's lookup, which
+    nothing can interrupt."""
+    before = _ends.set(monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _ends.reset(before)
+
+
+def time_for_one_read() -> float:
+    """PULSE_DEPENDENCY_TIMEOUT_S, or what within() has left when that is less."""
+    ends = _ends.get()
+    if ends is None:
+        return settings.PULSE_DEPENDENCY_TIMEOUT_S
+    left = ends - monotonic()
+    # Under a millisecond is 0 to Postgres, which reads it as no limit.
+    if left < 0.001:
+        raise OutOfTime("no time left")
+    return min(settings.PULSE_DEPENDENCY_TIMEOUT_S, left)
+
+
+def in_each_organization[T](work: Callable[[datetime], T]) -> list[tuple[str, T]]:
     """(slug, work(now)) for each active organization, `now` the database clock when
     the signal starts. Each organization in a transaction of its own, so no lock
     outlives its visit. The signal has PULSE_DEPENDENCY_TIMEOUT_S in all: each
     statement may take what is left, and once nothing is left, or a statement is
-    cancelled for it, the remaining organizations are not visited. Any other
-    failure raises."""
-    from orgs.tenancy import current_organization, in_each_organization
+    cancelled for it, the remaining organizations are not visited: OverBudget, or
+    OutOfTime when within() left it less. Any other failure raises."""
+    from orgs import tenancy
 
-    budget_s = settings.PULSE_DEPENDENCY_TIMEOUT_S
+    budget_s = time_for_one_read()
+    cut_short = budget_s < settings.PULSE_DEPENDENCY_TIMEOUT_S
+    over = OutOfTime if cut_short else OverBudget
     ends = monotonic() + budget_s
     skipped = 0
 
@@ -314,7 +329,7 @@ def _in_each_organization[T](work: Callable[[datetime], T]) -> list[tuple[str, T
         if left_ms <= 0:
             skipped += 1
             return None
-        slug = current_organization().slug
+        slug = tenancy.current_organization().slug
         try:
             with transaction.atomic():
                 time_out_statements(connection, left_ms)
@@ -328,15 +343,15 @@ def _in_each_organization[T](work: Callable[[datetime], T]) -> list[tuple[str, T
             return None
 
     try:
-        with statements_timed_out(connection, budget_s * 1000):
+        with statements_timed_out(connection, int(budget_s * 1000)):
             now = database_clock()
-            found = in_each_organization("pipeline signal", each)
+            found = tenancy.in_each_organization("pipeline signal", each)
     except DatabaseError as exc:
         if not timed_out(exc):
             raise
-        raise OverBudget("over budget before any organization") from exc
+        raise over("over budget before any organization") from exc
     if skipped:
-        raise OverBudget(
+        raise over(
             f"over budget after {len(found) - skipped} organization(s), "
             f"{skipped} not visited"
         )
@@ -357,19 +372,36 @@ _last: dict[str, bool] = {}
 
 def verdicts() -> dict[str, bool]:
     """Each signal by name: True if ok. Computed at most every 10 s in this process,
-    whoever asks, so a flood of requests costs the database no more."""
+    whoever asks, so a flood of requests costs the database no more. Those that
+    within() had no time for are left out, and then nothing is kept."""
     global _kept
-    if _kept is None or monotonic() - _kept[0] >= KEPT_FOR_S:
-        judged = {name: _judged(name, signal) for name, signal in SIGNALS.items()}
-        _kept = (monotonic(), judged)
+    if _kept is not None and monotonic() - _kept[0] < KEPT_FOR_S:
+        judged = _kept[1]
+    else:
+        judged = _judge_all()
+        if len(judged) == len(SIGNALS):
+            _kept = (monotonic(), judged)
         for name, verdict in judged.items():
             _log_change(name, verdict)
-    return {name: verdict.ok for name, verdict in _kept[1].items()}
+    return {name: verdict.ok for name, verdict in judged.items()}
+
+
+def _judge_all() -> dict[str, Verdict]:
+    judged: dict[str, Verdict] = {}
+    for name, signal in SIGNALS.items():
+        try:
+            time_for_one_read()
+            judged[name] = _judged(name, signal)
+        except OutOfTime as exc:
+            log.warning("pipeline signal %s was not judged: %s", name, exc)
+    return judged
 
 
 def _judged(name: str, signal: Callable[[], Verdict]) -> Verdict:
     try:
         return signal()
+    except OutOfTime:
+        raise
     except OverBudget as exc:
         return Verdict(False, str(exc))
     except Exception as exc:

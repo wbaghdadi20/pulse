@@ -1,10 +1,11 @@
-"""What /health, /ready and /ready/pipeline answer. They document the dicts the
-views build; they shape nothing."""
+"""What /health, /ready, /ready/pipeline and /ready/backups answer. They document
+the dicts the views build; they shape nothing."""
 
 from typing import Any
 
 from rest_framework import serializers
 
+from .backup_status import OF_DUMPS, CopyState
 from .pipeline import SIGNALS
 from .readiness import CHECKS
 
@@ -71,3 +72,37 @@ class PipelineSignalsAnswerSerializer(PipelineSerializer):
     """The same, and which signal failed: for the metrics token's holder only."""
 
     signals = PipelineSignalsSerializer()
+
+
+class BackupsSerializer(serializers.Serializer[Any]):
+    """Whether what was lost could be restored."""
+
+    status = serializers.ChoiceField(
+        choices=["ok", "degraded"],
+        help_text="`ok` with 200 when a dump and its off-site copy were made in time, "
+        "otherwise `degraded` with 503.",
+    )
+
+
+class BackupCopiesSerializer(serializers.Serializer[Any]):
+    """Each kind of copy. Only with the metrics token."""
+
+    dumps = serializers.ChoiceField(
+        choices=[state.value for state in OF_DUMPS],
+        help_text="The dumps, on Pulse's host. `failing`: the latest failed. `late`: "
+        "none good for longer than the interval plus 2 hours, failing or not. "
+        "`future`: the last good one is dated after now, so a clock was wrong. "
+        "`missing`: none yet. `unknown`: the backup service left no status.",
+    )
+    offsite = serializers.ChoiceField(
+        choices=[state.value for state in CopyState],
+        help_text="Their copies elsewhere, likewise. `refused`: one is set up, and its "
+        "settings cannot work. `off`: none is set up. `fetch_only`: the server only "
+        "reads copies. The last two fail unless it is set not to require a copy.",
+    )
+
+
+class BackupsCopiesAnswerSerializer(BackupsSerializer):
+    """The same, and each copy's state: for the metrics token's holder only."""
+
+    copies = BackupCopiesSerializer()

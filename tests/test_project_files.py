@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 import yaml
 
-from core.system_checks import MAX_DELIVERY_TIMEOUT_S
+from core import backup_status
+from core.system_checks import MAX_BACKUP_INTERVAL_HOURS, MAX_DELIVERY_TIMEOUT_S
 from monitors.tasks import CHECK_TIME_LIMIT_S, TICK_TIME_LIMIT_S
 from notifications.deliveries import attempt_time_limit_s
 from tests.test_supply_chain import ComposeLoader
@@ -590,6 +591,45 @@ def test_the_backup_service_never_receives_the_secrets_key():
 
 
 OFFSITE_VARIABLES = re.compile(r"PULSE_BACKUP_OFFSITE_\w+")
+
+
+def mounts_of(service: dict[str, Any]) -> list[str]:
+    return [str(volume) for volume in service.get("volumes", [])]
+
+
+def test_only_the_backup_service_mounts_the_dumps():
+    """They hold every organization's data and every password hash (docs/adr/0029)."""
+    layers = (
+        load("compose.yaml")["services"],
+        load("compose.override.yaml")["services"],
+        overlay(),
+    )
+    mounting = {
+        name
+        for services in layers
+        for name, service in services.items()
+        if any(mount.startswith("backups:") for mount in mounts_of(service))
+    }
+
+    assert mounting == {"backup"}
+
+
+def test_the_api_reads_the_backups_status_and_cannot_write_it():
+    """The same path on both sides: a constant in backup.py and core/backup_status.py."""
+    backup_side = runpy.run_path(str(ROOT / "backup" / "backup.py"))["STATUS"]
+
+    assert backup_side == backup_status.STATUS
+    assert f"backup-status:{backup_side.parent}" in mounts_of(compose_service("backup"))
+    assert mounts_of(compose_service("api")) == [
+        f"backup-status:{backup_side.parent}:ro"
+    ]
+    assert "backup-status" in load("compose.yaml")["volumes"]
+
+
+def test_the_api_and_the_backup_service_accept_the_same_intervals():
+    interval = runpy.run_path(str(ROOT / "backup" / "backup.py"))["INTERVAL_HOURS"]
+
+    assert (interval.low, interval.high) == (1, MAX_BACKUP_INTERVAL_HOURS)
 
 
 def test_only_the_backup_service_reads_the_off_site_secrets():

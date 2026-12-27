@@ -86,8 +86,8 @@ there is to decide, and where it is documented.
 | Who watches the weekly scan | `image-scan.yml` runs every Monday at 05:23 UTC and opens or comments on an issue labelled `image-scan` (GitHub notifies those who watch the repository's issues); nobody closes them but a person | who watches the repository's issues and acts on them. After the repository moves, once: issues still enabled, then an _Image scan_ run on demand with `report` ticked creates or comments on the issue (green runs open none: try it on a week with a finding, or read the next scheduled run) | [docs/DEVELOPMENT.md, _The weekly image scan_](DEVELOPMENT.md#the-weekly-image-scan), [DEBUGGING.md, _When a supply-chain check fails_](../DEBUGGING.md#when-a-supply-chain-check-fails), [ADR 0053](adr/0053-deployment-artefact.md) |
 | Repository and package visibility | public, repository and both packages, until `deploy/release` can send a token; then, at handover, the repository is made private and releases go to new private packages | what follows from private: branch protection needs a paid plan, CI runs on the plan's Actions minutes, each host pulls with a `read:packages` login, and `deploy/release` reads `release-images.txt` without a login, so a private repository stops every upgrade until it can send a token; GitHub cannot make a public package private, so private images mean new packages, and the releases published so far stay public until the old packages are deleted | [docs/DEPLOY.md, _The host_](DEPLOY.md#the-host), [_To do at handover_](DEPLOY.md#to-do-at-handover), [ADR 0020](adr/0020-ci-and-releases.md) |
 | Licence | the repository has no licence file; the third-party software Pulse ships, its licences and what they ask of a distributor are listed | under which terms the code is held and shared; who distributes the images, and to whom; whether Redis 7.4's licence (RSALv2 or SSPLv1) suits acksession's use | this file, [docs/THIRD_PARTY.md](THIRD_PARTY.md) |
-| Monitoring Pulse itself, and paging | nothing outside Pulse watches it; a complete outage silences every alert | whether to run an independent monitor (README suggests polling `/ready/pipeline` from another network and provider), and who is paged | [README, _What Pulse can and cannot detect about itself_](../README.md#what-pulse-can-and-cannot-detect-about-itself), [ADR 0058](adr/0058-readiness-and-pipeline-health.md) |
-| Backup checks and drills | off-site copies are off until `PULSE_BACKUP_OFFSITE_REPOSITORY` names a storage; the timed drill on acksession's machine and storage has not run | the storage and its protection, RPO and RTO (1 hour and 4 hours proposed), who checks backups and how often drills run | [docs/RESTORE.md, _To do at handover_](RESTORE.md#to-do-at-handover), [README, _The off-site copy_](../README.md#the-off-site-copy), [ADR 0052](adr/0052-offsite-backups.md) |
+| Monitoring Pulse itself, and paging | nothing outside Pulse watches it; a complete outage silences every alert | whether to run an independent monitor (README suggests polling `/ready/pipeline` from another network and provider; `/ready/backups` beside it, [HEALTH.md](HEALTH.md#who-asks-which-address)), and who is paged | [README, _What Pulse can and cannot detect about itself_](../README.md#what-pulse-can-and-cannot-detect-about-itself), [ADR 0058](adr/0058-readiness-and-pipeline-health.md) |
+| Backup checks and drills | off-site copies are off until `PULSE_BACKUP_OFFSITE_REPOSITORY` names a storage, and `/ready/backups` answers 503 until then; the timed drill on acksession's machine and storage has not run | the storage and its protection, RPO and RTO (1 hour and 4 hours proposed), who checks backups and how often drills run | [docs/RESTORE.md, _To do at handover_](RESTORE.md#to-do-at-handover), [README, _The off-site copy_](../README.md#the-off-site-copy), [ADR 0052](adr/0052-offsite-backups.md) |
 | First deployment on their own host | nobody has deployed Pulse from DEPLOY.md alone on a fresh machine | the staging host and who runs the drill | [docs/DEPLOY.md, _To do at handover_](DEPLOY.md#to-do-at-handover) |
 | Hosting platform and the host's firewall | tested on Docker Compose on one Linux host; no production network rules are written | where Pulse runs and what may reach it | [docs/DEPLOY.md, _What Pulse ships and tests_](DEPLOY.md#what-pulse-ships-and-tests), [ADR 0053](adr/0053-deployment-artefact.md) |
 | MFA on their GitHub accounts | Pulse requires a second factor of its owners and admins; GitHub accounts are outside Pulse | requiring it for everyone who can write to the repository or the packages | this file |
@@ -155,8 +155,9 @@ The ones with the widest effect:
   entries and operator events are kept without end, until _Audit reading, retention and
   protection_ is built
   ([SECURITY.md](../SECURITY.md#what-is-still-open), [docs/OPERATIONS.md, _Data retention_](OPERATIONS.md#data-retention)).
-- **Failures of the off-site copy show only in Docker's health** until metrics are
-  built ([SECURITY.md](../SECURITY.md#what-is-still-open)).
+- **Nobody is told when Pulse, its dumps or its off-site copies fail** until
+  something scrapes `/metrics` or polls `/ready/pipeline` and `/ready/backups`: the example alert rules and
+  what to do for each are ready ([HEALTH.md](HEALTH.md), [RUNBOOK.md](RUNBOOK.md)).
 - **One organization can slow every other's checks** while `/ready/pipeline` stays
   `ok`, until _Fair checking between organizations_ is built
   ([SECURITY.md](../SECURITY.md#what-is-still-open)).
@@ -175,7 +176,6 @@ section that names a ticket says what is missing until it is built.
 | --- | --- |
 | 35 | Signed time and payload version |
 | 37 | Secret rotation, planned and immediate |
-| 39 | Metrics |
 | 41 | Fair checking between organizations |
 | 42 | Keep answering without Redis |
 | 43 | Pulse-side network failures (in progress: part merged) |

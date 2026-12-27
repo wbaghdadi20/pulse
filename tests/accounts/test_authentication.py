@@ -22,6 +22,9 @@ PUBLIC = {
     "health",
     "ready",
     "ready_pipeline",
+    "ready_backups",
+    # The metrics token is its credential (docs/adr/0066-metrics.md).
+    "metrics",
     "status-page",
     "status-live",
     "signup",

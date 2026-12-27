@@ -14,7 +14,7 @@ from rest_framework.views import APIView
 
 from orgs import lookup
 
-from . import openapi, pipeline, readiness
+from . import backup_status, metrics, openapi, pipeline, readiness
 
 
 class PublicAPIView(APIView):
@@ -77,6 +77,43 @@ class PipelineView(PublicAPIView):
             status=status.HTTP_200_OK
             if healthy
             else status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+class BackupsView(PublicAPIView):
+    """What was lost could be restored: a dump and its off-site copy, made in time
+    (docs/adr/0066). Apart from the pipeline's answer, so that neither hides the
+    other. Only the metrics token's holder learns which copy failed."""
+
+    @openapi.ready_backups
+    def get(self, request: Request) -> Response:
+        verdict = backup_status.verdict()
+        body: dict[str, Any] = {"status": "ok" if verdict.ok else "degraded"}
+        if pipeline.holds_metrics_token(request.headers.get("Authorization", "")):
+            body["copies"] = {"dumps": verdict.dumps, "offsite": verdict.offsite}
+        return Response(
+            body,
+            status=status.HTTP_200_OK
+            if verdict.ok
+            else status.HTTP_503_SERVICE_UNAVAILABLE,
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+class MetricsView(PublicAPIView):
+    """Pulse in numbers, for whatever draws and alerts on them (docs/adr/0066). The
+    metrics token's holder only."""
+
+    def get_authenticate_header(self, request: Request) -> str:
+        return "Bearer"
+
+    @openapi.metrics
+    def get(self, request: Request) -> HttpResponse:
+        metrics.require_token(request.headers.get("Authorization", ""))
+        return HttpResponse(
+            metrics.exposition(),
+            content_type=metrics.CONTENT_TYPE,
             headers={"Cache-Control": "no-store"},
         )
 
