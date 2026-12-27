@@ -86,7 +86,8 @@ def _refuse_an_owner(user: User) -> None:
 
 
 def _close(user: User, operator: str, ran_by: str, now: datetime) -> int:
-    # The password too: v0.3.0 does not read is_active, and a rollback runs it.
+    # The password too: the previous release does not read is_active, and a rollback
+    # runs it.
     User.objects.filter(pk=user.pk).update(
         is_active=False, password=make_password(None)
     )
