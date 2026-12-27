@@ -231,9 +231,9 @@ its request, and a container stopped by `docker pause`:
 **When.** `verdict.may_be_our_pause`: the verdict is about time (`timeout`, or `degraded`), and the worker stood still,
 in one piece, for at least 200 ms and for more than half of the probe. Every other failure stands: a wrong status read in time, a refused or
 broken connection. Only the wait for the target is watched, as `latency_ms` measures it: parsing a large body also stops
-every thread, but that is Pulse's own work. If the monitor was deleted, or its address or method edited, during the first
-probe, there is no second one: nothing is saved for a deleted monitor, and the first result stands for an edited one, as
-before. The check is dated by the probe that counted. The worker logs a WARNING, `monitor <id>: the worker
+every thread, but that is Pulse's own work. If the monitor was deleted during the first probe, or a setting of its own that the check reads was edited (address,
+method, timeout, assertions, expected statuses, slow threshold), there is no second one: nothing is saved for a deleted
+monitor, and the first result stands for an edited one, as before. The check is dated by the probe that counted. The worker logs a WARNING, `monitor <id>: the worker
 stood still for <n> ms during its check (<cause>), checking again`, or why it does not.
 
 | Number | From |
