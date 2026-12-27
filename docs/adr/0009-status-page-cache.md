@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038) and 2026-12-14 (the release in the key, ADR 0048)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 (only what the page shows drops it)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -114,3 +114,11 @@ previous release's (`status:page` up to 0.2.0, which had no release in the key),
 so a monitor made private or deleted leaves both pages at once. A change made
 through the previous release drops only its own page: this release's shows it
 within `PULSE_STATUS_CACHE_SECONDS`, as a window that ends by itself does.
+
+## Amended 2026-12-27: only what the page shows drops it
+
+An incident drops the page only when its monitor is public, judged on the monitor's row,
+locked: one made public a moment before counts. A change to a public monitor drops it only
+when it touches the name, the visibility, the interval or the maintenance window. The page's
+`generated_at` moves with every build, so it told outsiders when something they are not shown
+had happened. It also cost a build each time.
