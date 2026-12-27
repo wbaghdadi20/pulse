@@ -788,16 +788,22 @@ def again_soon(delivery_id: int, *, in_s: float = AGAIN_IN_S) -> None:
 
 def open_count(destination: Destination) -> int:
     """The incidents (ordering keys) this destination was told of and not yet told
-    the end of: what a change of its address or its deletion would cut off."""
+    the end of, and those that may still fall back to it: what a change of its address
+    or its deletion would cut off."""
     closed = Notification.objects.filter(
         closes=True, ordering_key=OuterRef("ordering_key")
     )
-    return (
+    told = (
         Delivery.objects.filter(destination=destination, notification__closes=False)
         .filter(counted())
         .exclude(Exists(closed))
-        .values("ordering_key")
-        .distinct()
+    )
+    may_be_told = Notification.objects.filter(
+        pk__in=router().standing_by(destination), fallback_at__isnull=True
+    ).exclude(Exists(reached(OuterRef("pk"))))
+    return (
+        told.values_list("ordering_key")
+        .union(may_be_told.values_list("ordering_key"))
         .count()
     )
 

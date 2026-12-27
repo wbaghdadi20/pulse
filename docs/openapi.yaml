@@ -12556,9 +12556,9 @@ paths:
           description: 'A live destination of the organization has this name, or a
             new URL was sent for a webhook whose sealed URL no configured key opens:
             delete it and create it again. `open_incidents`: the destination was told
-            of incidents that have not ended, and the change would send their end
-            elsewhere or nowhere; `count` says how many. Send the request again with
-            `?confirm=true` to go ahead.'
+            of incidents that have not ended, or may still be told as their fallback,
+            and the change would send that elsewhere or nowhere; `count` says how
+            many. Send the request again with `?confirm=true` to go ahead.'
         '429':
           headers:
             Retry-After:
@@ -12790,12 +12790,12 @@ paths:
                     uncovered_monitors: 12
                   summary: destination in use
           description: '`open_incidents`: the destination was told of incidents that
-            have not ended, and the change would send their end elsewhere or nowhere;
-            `count` says how many. Send the request again with `?confirm=true` to
-            go ahead. `destination_in_use`: no incident is open, and enabled routes
-            send to it (`routes`, `fallback_routes` of them fallback): what they match
-            may then reach nobody (`uncovered_monitors`). They stay, and send to it
-            again once it is restored.'
+            have not ended, or may still be told as their fallback, and the change
+            would send that elsewhere or nowhere; `count` says how many. Send the
+            request again with `?confirm=true` to go ahead. `destination_in_use`:
+            no incident is open, and enabled routes send to it (`routes`, `fallback_routes`
+            of them fallback): what they match may then reach nobody (`uncovered_monitors`).
+            They stay, and send to it again once it is restored.'
         '429':
           headers:
             Retry-After:
@@ -16903,7 +16903,8 @@ components:
         count:
           type: integer
           description: The incidents this destination was told of and not yet told
-            the end of; 0 with `destination_in_use`.
+            the end of, and the open ones that may still be sent to it as their fallback;
+            0 with `destination_in_use`.
         routes:
           type: integer
           description: The enabled routes that send to this destination.

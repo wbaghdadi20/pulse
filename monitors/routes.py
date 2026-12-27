@@ -300,6 +300,14 @@ def openings_under_way() -> QuerySet[Any]:
     ).values("notification_id")
 
 
+def standing_by(destination: Destination) -> QuerySet[Any]:
+    """The ids of the opening notifications under way that chose it as a backup, its
+    route disabled since or not: it may be enabled again."""
+    return openings_under_way().filter(
+        backups__contains=[{"destination": destination.pk}]
+    )
+
+
 def fallback_for(notification_id: int) -> Backups | None:
     """Holds the open incident, so its recovery waits and then tells whoever this
     adds."""

@@ -58,6 +58,9 @@ class Router(Protocol):
     def openings_under_way(self) -> QuerySet[Any]:
         """The ids of the opening notifications of what has not ended."""
 
+    def standing_by(self, destination: Destination) -> QuerySet[Any]:
+        """Of those, the ones that chose this destination as a backup."""
+
     def fallback_for(self, notification_id: int) -> Backups | None:
         """In the caller's transaction, holding what this opening is about, so its
         end waits: of the backups chosen when it opened, those still to be told. None,

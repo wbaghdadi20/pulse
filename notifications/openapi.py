@@ -93,9 +93,10 @@ OPEN_INCIDENTS = {
     "uncovered_monitors": 0,
 }
 OPEN_INCIDENTS_TEXT = (
-    "`open_incidents`: the destination was told of incidents that have not ended, "
-    "and the change would send their end elsewhere or nowhere; `count` says how "
-    "many. Send the request again with `?confirm=true` to go ahead."
+    "`open_incidents`: the destination was told of incidents that have not ended, or "
+    "may still be told as their fallback, and the change would send that elsewhere or "
+    "nowhere; `count` says how many. Send the request again with `?confirm=true` to go "
+    "ahead."
 )
 IN_USE = {
     "detail": "3 routes send alerts to this destination. Send ?confirm=true to go "

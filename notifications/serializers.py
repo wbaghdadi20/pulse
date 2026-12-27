@@ -287,7 +287,8 @@ class NeedsConfirmSerializer(serializers.Serializer[Any]):
     code = serializers.CharField(help_text="`open_incidents` or `destination_in_use`.")
     count = serializers.IntegerField(
         help_text="The incidents this destination was told of and not yet told the "
-        "end of; 0 with `destination_in_use`.",
+        "end of, and the open ones that may still be sent to it as their fallback; 0 "
+        "with `destination_in_use`.",
     )
     routes = serializers.IntegerField(
         help_text="The enabled routes that send to this destination."

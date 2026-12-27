@@ -13,6 +13,7 @@ from django.db import connection, transaction
 from monitors import incident_rules, routes
 from monitors.models import AlertRoute, Incident
 from notifications import deliveries, fallback, services, sweep, tasks
+from notifications.errors import OpenIncidents
 from notifications.models import (
     AttemptOutcome,
     Delivery,
@@ -335,6 +336,34 @@ def test_a_backup_route_changed_during_the_decision_neither_waits_nor_undoes_it(
     while_the_first_holds(first, inside(committed, second), second_waits=False)
 
     assert told(failed) == BOTH
+
+
+def test_a_new_address_asks_while_a_fallback_to_it_is_being_decided(
+    committed, failed, backup, actor
+):
+    """Chosen, then told: at no moment does the address change unasked."""
+
+    def new_address(confirm: bool = False) -> Any:
+        try:
+            services.change_destination(
+                actor,
+                backup.pk,
+                {"url": "https://elsewhere.example/hook"},
+                recent_password=True,
+                confirm=confirm,
+            )
+        except OpenIncidents as refused:
+            return refused.count
+        return "changed"
+
+    assert new_address() == 1
+    asked = while_the_first_holds(
+        lambda: fallback.decide(failed.pk),
+        inside(committed, new_address),
+        second_waits=False,
+    )
+    assert (asked, new_address()) == (1, 1)
+    assert new_address(confirm=True) == "changed"
 
 
 @pytest.mark.parametrize("decision_first", [True, False])

@@ -160,6 +160,7 @@ EXEMPT: dict[str, str] = {
     "monitors.routes.lock_routes_naming": LOCKS,
     "monitors.routes.lock_routes_to": LOCKS,
     "monitors.routes.openings_under_way": READS,
+    "monitors.routes.standing_by": READS,
     "orgs.purge.run": "each object's purge records itself",
     "orgs.purge.dry_run": READS,
     "orgs.purge.steps": READS,

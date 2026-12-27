@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 
 from audit.models import AuditEvent
-from monitors import routes
+from monitors import incident_rules, routes
 from monitors.models import AlertRoute, Monitor
-from notifications import services
+from notifications import deliveries, fallback, services
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from notifications.secrets import credentials_of
 from orgs.models import Membership
@@ -203,6 +203,97 @@ def test_the_409_counts_the_enabled_routes_and_which_are_fallback(admin, destina
     refused = admin.delete(f"/destinations/{destination.pk}/")
 
     assert refused.json() == in_use("3 routes send", 3, 1)
+
+
+# --- incidents that may still fall back to it --------------------------------------------
+
+
+@pytest.fixture
+def backup(destination) -> Destination:
+    backup = create_destination("backup", routed=False)
+    create_route(backup, is_fallback=True)
+    return backup
+
+
+def may_change(admin, destination: Destination) -> bool:
+    path = f"/destinations/{destination.pk}/"
+    response = admin.patch(path, NEW_URL, format="json")
+    if response.status_code == 200:
+        return True
+    assert response.json()["code"] == "open_incidents"
+    assert response.json()["count"] == 1
+    return False
+
+
+def test_a_backup_an_open_incident_may_fall_back_to_asks_before_it_changes(
+    admin, backup
+):
+    incident_rules.open_incident_for(create_monitor())
+    path = f"/destinations/{backup.pk}/"
+
+    assert admin.patch(path, NEW_URL, format="json").json() == open_conflict(1) | {
+        "fallback_routes": 1
+    }
+    assert admin.delete(path).json()["code"] == "open_incidents"
+    assert admin.patch(path + "?confirm=true", NEW_URL, format="json").status_code == (
+        200
+    )
+
+
+def test_an_incident_is_counted_once_when_it_falls_back(admin, backup):
+    incident_rules.open_incident_for(create_monitor())
+    Delivery.objects.update(status=DeliveryStatus.FAILED, reason=Reason.SEND_FAILED)
+    assert fallback.sweep() == 1
+
+    assert not may_change(admin, backup)
+
+
+def test_once_its_first_destination_got_it_the_backup_changes_freely(admin, backup):
+    incident_rules.open_incident_for(create_monitor())
+    Delivery.objects.update(status=DeliveryStatus.SENT, sent_at=AT)
+
+    assert may_change(admin, backup)
+
+
+def test_once_the_fallback_was_decided_without_it_the_backup_changes_freely(
+    admin, backup
+):
+    incident_rules.open_incident_for(create_monitor())
+    AlertRoute.objects.filter(destination=backup).update(enabled=False)
+    Delivery.objects.update(status=DeliveryStatus.FAILED, reason=Reason.SEND_FAILED)
+    assert fallback.sweep() == 1
+    assert not Delivery.objects.filter(destination=backup).exists()
+
+    assert may_change(admin, backup)
+
+
+def test_once_it_ended_the_backup_changes_freely(admin, backup):
+    incident_rules.resolve_incident(incident_rules.open_incident_for(create_monitor()))
+
+    assert may_change(admin, backup)
+
+
+@pytest.mark.parametrize("ended", [False, True], ids=["waiting", "ended"])
+def test_after_a_restore_the_backup_of_an_incident_from_before_changes_freely(
+    admin, backup, ended
+):
+    """That incident falls back to nobody any more (docs/adr/0061)."""
+    incident_rules.open_incident_for(create_monitor())
+    if ended:
+        Delivery.objects.update(status=DeliveryStatus.FAILED, reason=Reason.SEND_FAILED)
+
+    deliveries.skip_left_by_deletion()
+
+    assert may_change(admin, backup)
+
+
+def test_a_backup_whose_route_is_disabled_still_asks_as_it_may_be_enabled_again(
+    admin, backup
+):
+    incident_rules.open_incident_for(create_monitor())
+    AlertRoute.objects.filter(destination=backup).update(enabled=False)
+
+    assert not may_change(admin, backup)
 
 
 # --- how many monitors it would leave uncovered -----------------------------------------
