@@ -64,7 +64,8 @@ def group_key_for_monitor(monitor_id: int) -> str:
 
 def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
     """The alert's notification: an opening to every routed destination, an ending to
-    each destination told the opening. A repeat finds the one made before."""
+    each destination told the opening. A repeat finds the one made before, and keeps
+    what it decided."""
     incident = alert.incident
     payload: dict[str, Any] = {"body": payload_for(alert)}
     if closed_by is not None:
@@ -77,9 +78,15 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
         "group_key": group_key_for_monitor(incident.monitor_id),
     }
     if alert.kind == Alert.Kind.OPENED:
+        decision = _routed(alert)
+        alert.routing_reason = decision.reason
+        alert.backups = [
+            {"route": match.route_id, "destination": match.destination_id}
+            for match in decision.standby
+        ]
         notification = notifications.notify(
             **common,
-            destination_ids=[match.destination_id for match in _routed(alert).told],
+            destination_ids=[m.destination_id for m in decision.told],
             sequence=1,
             closes=False,
             occurred_at=incident.opened_at,
@@ -88,8 +95,14 @@ def notify_alert(alert: Alert, *, closed_by: str | None = None) -> Notification:
         notification = notifications.notify_ending(
             **common, sequence=2, occurred_at=incident.resolved_at or alert.created_at
         )
-    Alert.objects.filter(pk=alert.pk).update(notification=notification)
     alert.notification = notification
+    decided = Alert.objects.filter(pk=alert.pk, notification=None).update(
+        notification=notification,
+        routing_reason=alert.routing_reason,
+        backups=alert.backups,
+    )
+    if not decided:
+        alert.refresh_from_db()
     return notification
 
 

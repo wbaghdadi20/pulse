@@ -12,8 +12,8 @@ from orgs import policy
 from orgs.policy import Action, Actor
 
 from . import routing
-from .models import IncidentKind, Monitor
-from .routing import Decision, Match, NotRouted, Routes
+from .models import IncidentKind, Monitor, NotRouted
+from .routing import Decision, Match, Routes
 
 
 class Coverage(StrEnum):

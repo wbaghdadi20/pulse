@@ -68,6 +68,17 @@ class Severity(models.IntegerChoices):
     CRITICAL = 30, "critical"
 
 
+class NotRouted(models.TextChoices):
+    """Why an opening is told to no primary destination: one of the organization's or the
+    monitor's, by a route that is not a fallback (docs/adr/0070)."""
+
+    NO_MATCHING_ROUTE = "no_matching_route"
+    # A route matches; its destination is switched off, deleted or purged.
+    DESTINATION_NOT_USABLE = "destination_not_usable"
+    # The monitor overrides the organization's routes and has no enabled one itself.
+    NO_OWN_ROUTE = "no_own_route"
+
+
 class AlertMode(models.TextChoices):
     """Whether the organization's routes apply beside the monitor's own (docs/adr/0070)."""
 
@@ -848,12 +859,27 @@ class Alert(models.Model):
         blank=True,
         related_name="alerts",
     )
+    # What an opening decided, written once with its notification: routes, teams and
+    # tags change, and it cannot be worked out again. Null: a primary was told, or it is
+    # an ending or an earlier release's.
+    routing_reason = models.CharField(  # noqa: DJ001
+        max_length=32, choices=NotRouted.choices, null=True, blank=True
+    )
+    # Whom a failure of the primaries may tell: [{"route": id, "destination": id}],
+    # each used only while its route still stands. Null for an ending or an earlier
+    # release's, which tells nobody.
+    backups = models.JSONField(null=True, blank=True)
 
     class Meta:
         db_table = "alerts"
         constraints = [
             models.UniqueConstraint(
                 fields=["incident", "kind"], name="uq_alert_incident_kind"
+            ),
+            models.CheckConstraint(
+                condition=Q(routing_reason__isnull=True)
+                | Q(routing_reason__in=NotRouted.values),
+                name="ck_alert_routing_reason",
             ),
         ]
 
