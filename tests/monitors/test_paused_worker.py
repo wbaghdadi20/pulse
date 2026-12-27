@@ -236,6 +236,17 @@ def test_a_failure_that_is_not_about_time_stands(target, answer, error):
     assert asked.requests == 1
 
 
+def test_reading_a_large_answer_is_not_a_standstill(target):
+    """No thread runs while Python parses it: 50 ms, after an answer in 10."""
+    nested = b"[" * 50 + b"]" * 50
+    body = b'{"status": "ok", "rows": [' + b",".join([nested] * 10_000) + b"]}"
+    asked = target(slow(lambda request: httpx.Response(200, content=body), 0.01))
+
+    saved = check(assertions={"status": "ok"}, degraded_latency_ms=1)
+
+    assert (saved.outcome, asked.requests) == ("degraded", 1)
+
+
 # --- the time a check may take ----------------------------------------------------
 
 

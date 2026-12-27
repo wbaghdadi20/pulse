@@ -52,7 +52,6 @@ from . import (
     breakdown,
     incident_rules,
     reliability,
-    standstill,
     status_page,
     target_history,
     thresholds,
@@ -717,18 +716,17 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     # Dated when the probe starts, on the clock every worker shares: a result that
     # finishes late is not newer than one that started after it.
     checked_at = database_clock()
-    with standstill.watched() as stood_still:
-        observation, found = _probe_and_judge(monitor, threshold)
-    if verdict.may_be_our_pause(found, observation, stood_still.longest_s):
-        fits = _another_probe_fits(monitor, observation)
+    observation, found = _probe_and_judge(monitor, threshold)
+    if verdict.may_be_our_pause(found, observation):
+        why_not = _why_not_again(monitor, observation)
         log.warning(
             "monitor %d: the worker stood still for %d ms during its check (%s), %s",
             monitor.pk,
-            stood_still.longest_s * 1000,
+            observation.stood_still_ms,
             found.error_type or found.outcome,
-            "checking again" if fits else "no time to check again",
+            why_not or "checking again",
         )
-        if fits:
+        if why_not is None:
             # This one counts, whatever it says: a real failure fails twice.
             checked_at = database_clock()
             observation, found = _probe_and_judge(monitor, threshold)
@@ -752,10 +750,18 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     return _result(observation, found)
 
 
-def _another_probe_fits(monitor: Monitor, first: Observation) -> bool:
-    """Both within what one probe with the longest timeout may take, which the task's
-    time limit allows for: a probe can take twice its timeout_s (docs/adr/0010)."""
-    return first.latency_ms / 1000 + 2 * monitor.timeout_s <= 2 * MAX_TIMEOUT_S
+def _why_not_again(monitor: Monitor, first: Observation) -> str | None:
+    """Why no second probe follows the first; None: it may (docs/adr/0010). Both must
+    fit in what one probe with the longest timeout may take, twice its timeout_s: the
+    task's time limit allows for that."""
+    if first.latency_ms / 1000 + 2 * monitor.timeout_s > 2 * MAX_TIMEOUT_S:
+        return "no time to check again"
+    same_target = Monitor.objects.filter(
+        pk=monitor.pk, url=monitor.url, method=monitor.method
+    )
+    if not same_target.exists():
+        return "not checking again: the monitor changed meanwhile"
+    return None
 
 
 def _probe_and_judge(
