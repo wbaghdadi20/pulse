@@ -259,7 +259,7 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
         before = _read_again_locked(monitor)
         changes = _with_window_start(changes, monitor)
         _require_to_change(actor, monitor, changes)
-        was_public = monitor.is_public
+        was_public, was_shown = monitor.is_public, _shown_on_the_page(monitor)
         for field, value in changes.items():
             setattr(monitor, field, value)
         fields = list(changes)
@@ -285,10 +285,18 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
             )
         # Its row is still locked: a deletion meanwhile cannot make this a 404.
         monitor = get_monitor(monitor.pk, actor)
-    # A monitor made private must leave the page now, not when the cache expires.
-    if was_public or monitor.is_public:
+    # A monitor made private must leave the page now, not when the cache expires. A
+    # change the page does not show must not move it: generated_at would tell of it.
+    if _shown_on_the_page(monitor) != was_shown:
         status_page.invalidate()
     return monitor
+
+
+def _shown_on_the_page(monitor: Monitor) -> tuple[Any, ...] | None:
+    """What a change can move on the public page; None while the monitor is private."""
+    if not monitor.is_public:
+        return None
+    return monitor.name, monitor.interval_s, monitor.maintenance_until
 
 
 def _due_by_the_new_interval(monitor: Monitor) -> None:

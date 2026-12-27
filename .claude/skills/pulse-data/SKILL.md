@@ -63,7 +63,7 @@ applied migration, and never add to that list to make a new migration pass.
    Django): the clone lock, then the same try in SQL (refused), then `DROP SCHEMA`. `migrate_all` holds
    `pg_advisory_lock(ORGANIZATION_LOCK, id)` on its lock connection per organization. Holding a slug
    (`orgs.slug_holds.hold`) locks only its organization's row (ADR 0059). A target version (ADR 0065, part 3) is
-   written only under its monitor's or team's row lock.
+   written only under its monitor's or team's row lock. Opening or resolving an incident locks its monitor first.
 4. **Lock strength.** `select_for_update(no_key=True)` when only non-key columns change: plain `FOR UPDATE` also
    blocks every child INSERT's foreign key check. Plain only to block a delete or key change (`delete_team`, the
    organization row). The monitor claim uses `skip_locked=True`, so workers never wait on each other; a purge skips a locked monitor,
