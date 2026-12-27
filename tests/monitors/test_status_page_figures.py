@@ -294,6 +294,40 @@ def test_days_nobody_was_monitored_on_leave_no_gap_in_the_figures():
     assert shown(Q()) == read_without_days(Q())
 
 
+@pytest.mark.parametrize(
+    ("days_ago", "counted"), [(30, True), (12, False)], ids=["passed over", "skipped"]
+)
+def test_checks_of_a_day_nobody_was_monitored_on_count_only_if_it_is_stored(
+    days_ago, counted
+):
+    """The previous release still checks a deleted monitor. The first run stores 31 days
+    from 45 days ago, the second begins with the day the monitor was restored."""
+    monitor = public("only", NOW - 45 * DAY, interval_s=21_600)
+    checked(monitor, NOW - 45 * DAY, NOW - 40 * DAY)
+    deleted_at(monitor, NOW - 40 * DAY)
+    restored_at(monitor, NOW - 5 * DAY)
+    checked(monitor, NOW - 5 * DAY, NOW)
+    Check.objects.bulk_create(
+        Check(
+            monitor=monitor,
+            checked_at=NOW - days_ago * DAY + n * timedelta(minutes=5),
+            outcome="up",
+            latency_ms=9_000,
+        )
+        for n in range(100)
+    )
+    retention.roll_up(NOW)
+    every_check = read_without_days(Q())
+
+    store_days()
+
+    ((time, p95),) = shown(Q()).values()
+    ((same_time, _),) = every_check.values()
+    assert time == same_time
+    assert p95 is not None
+    assert (p95 > 8_000) is counted
+
+
 def test_yesterday_counts_the_same_before_and_after_it_is_stored():
     """Until five past midnight it cannot be, and until the next hourly run it is not."""
     midnight = NOW.replace(hour=0, minute=0)
