@@ -13894,7 +13894,8 @@ components:
           readOnly: true
           description: 'While `pending`: when it is tried next. It may be after `retry_until`:
             the receiver asked to wait longer, or the organization''s attempts for
-            the hour are used up. null otherwise.'
+            the hour are used up. While its destination is failing, another delivery
+            may be tried first. null otherwise.'
         retry_until:
           type: string
           format: date-time
@@ -14053,7 +14054,8 @@ components:
           readOnly: true
           description: 'While `pending`: when it is tried next. It may be after `retry_until`:
             the receiver asked to wait longer, or the organization''s attempts for
-            the hour are used up. null otherwise.'
+            the hour are used up. While its destination is failing, another delivery
+            may be tried first. null otherwise.'
         retry_until:
           type: string
           format: date-time

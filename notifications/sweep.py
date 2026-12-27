@@ -4,19 +4,15 @@ skip it or let it expire."""
 
 import logging
 import time
-from datetime import datetime, timedelta
-
-from django.db.models import Exists, OuterRef
+from datetime import datetime
 
 from core.db import database_clock
 
 from . import deliveries
-from .models import WAITING, Delivery, DeliveryStatus
+from .models import Delivery, DeliveryStatus
 
 log = logging.getLogger(__name__)
 
-# Past its due time by this much, a pending delivery's message is taken as lost.
-OVERDUE = timedelta(minutes=2)
 # Of each kind, per organization and run, the oldest first; the rest wait a minute.
 BATCH = 1000
 # Hard only: a soft limit's exception would be caught by in_each_organization.
@@ -47,21 +43,15 @@ def sweep() -> int:
 
 
 def overdue_heads(now: datetime) -> list[int]:
-    """Pending, due for OVERDUE already, and waiting for no earlier delivery of its
-    order: one that waits is queued when the one before it ends."""
-    earlier = Delivery.objects.filter(
-        destination_id=OuterRef("destination_id"),
-        ordering_key=OuterRef("ordering_key"),
-        sequence__lt=OuterRef("sequence"),
-        status__in=WAITING,
-    )
+    """Pending, due for `deliveries.OVERDUE` already, and waiting for no earlier
+    delivery of its order: one that waits is queued when the one before it ends."""
     return list(
         Delivery.objects.filter(
             status=DeliveryStatus.PENDING,
-            next_attempt_at__lte=now - OVERDUE,
+            next_attempt_at__lte=now - deliveries.OVERDUE,
             notification__content_purged_at__isnull=True,
         )
-        .exclude(Exists(earlier))
+        .exclude(deliveries.waits_for_an_earlier())
         .order_by("next_attempt_at", "pk")
         .values_list("pk", flat=True)[:BATCH]
     )

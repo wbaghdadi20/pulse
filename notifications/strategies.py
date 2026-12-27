@@ -78,6 +78,8 @@ class Outcome:
     status_code: int | None = None
     error: str = ""
     retry_after: timedelta | None = None
+    # A failure of Pulse's own: it says nothing about the receiver.
+    by_pulse: bool = False
 
 
 @dataclass(frozen=True)
@@ -406,14 +408,21 @@ class Email:
             )
         except mail.MailRateLimited as exc:
             return Outcome(
-                AttemptOutcome.ERROR, error="rate_limited", retry_after=exc.retry_after
+                AttemptOutcome.ERROR,
+                error="rate_limited",
+                retry_after=exc.retry_after,
+                by_pulse=True,
+            )
+        except mail.MailLimitsBusy:
+            return Outcome(
+                AttemptOutcome.ERROR, error="relay_unavailable", by_pulse=True
             )
         except mail.MailUnavailable as exc:
             return unanswered(
                 "recipient_unanswered" if exc.at_recipient else "relay_unavailable"
             )
         except mail.MailOff:
-            return unanswered("mail_off")
+            return Outcome(AttemptOutcome.ERROR, error="mail_off", by_pulse=True)
         return Outcome(AttemptOutcome.SENT, status_code=sent.reply_code)
 
 

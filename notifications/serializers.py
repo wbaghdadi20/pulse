@@ -372,7 +372,8 @@ _DELIVERY_HELP = {
     "got it is never known). null otherwise.",
     "next_attempt_at": "While `pending`: when it is tried next. It may be after "
     "`retry_until`: the receiver asked to wait longer, or the organization's "
-    "attempts for the hour are used up. null otherwise.",
+    "attempts for the hour are used up. While its destination is failing, another "
+    "delivery may be tried first. null otherwise.",
     "retry_until": "While waiting and once tried: when its retry window ends; an "
     "attempt failing after that ends it `failed`.",
     "expires_at": "While waiting: when it is given up as `expired`, if no attempt "

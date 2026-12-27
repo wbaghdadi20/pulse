@@ -20,7 +20,18 @@ from typing import Any
 
 from django.conf import settings
 from django.db import DatabaseError, IntegrityError, connection, transaction
-from django.db.models import Case, Exists, F, OuterRef, Q, QuerySet, Value, When
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    F,
+    Min,
+    OuterRef,
+    Q,
+    QuerySet,
+    Value,
+    When,
+)
 
 from core.db import (
     database_clock,
@@ -82,6 +93,8 @@ CLAIM_LOCK_WAIT_MS = 2000
 # A claim refused for pacing, or a busy lock, is tried again this much later.
 AGAIN_IN_S = 2
 HOUR = timedelta(hours=1)
+# Past its due time by this much, a pending delivery's message is taken as lost.
+OVERDUE = timedelta(minutes=2)
 # Retry policy: delays double from the first to the cap, each drawn between half and
 # all of its value; a receiver's Retry-After is waited for up to the most.
 FIRST_DELAY = timedelta(seconds=15)
@@ -98,6 +111,7 @@ class Refused(StrEnum):
     IN_FLIGHT = "in_flight"
     WAIT_ORDER = "wait_order"  # queued when the delivery before it ends
     WAIT_PACING = "wait_pacing"  # tried again in AGAIN_IN_S
+    DESTINATION_DOWN = "destination_down"  # queued again for `retries_from`
     BUSY = "busy"  # tried again in AGAIN_IN_S
 
 
@@ -206,7 +220,10 @@ def _claim(
     if _waits_for_an_earlier(delivery):
         log.info("delivery_waits_for_order: %s", delivery.pk, extra=_about(delivery))
         return Refused.WAIT_ORDER
-    if _paced(org, delivery, now):
+    held = held_until(destination, now)
+    if held is not None and _may_be_held(delivery, now):
+        return _wait_for_the_destination(delivery, held)
+    if _paced(org, delivery, now) or _gives_way(delivery, destination, now):
         # Its message comes again in AGAIN_IN_S: the sweep leaves a row due so recently.
         delivery.next_attempt_at = now
         delivery.save(update_fields=["next_attempt_at"])
@@ -295,6 +312,18 @@ def _waits_for_an_earlier(delivery: Delivery) -> bool:
     ).exists()
 
 
+def waits_for_an_earlier() -> Exists:
+    """The same, in a query on deliveries."""
+    return Exists(
+        Delivery.objects.filter(
+            destination_id=OuterRef("destination_id"),
+            ordering_key=OuterRef("ordering_key"),
+            sequence__lt=OuterRef("sequence"),
+            status__in=WAITING,
+        )
+    )
+
+
 def _paced(org: Organization, delivery: Delivery, now: datetime) -> bool:
     """One attempt at a time per destination, `concurrent_deliveries` per
     organization: a hanging receiver holds one process, an organization two."""
@@ -304,6 +333,56 @@ def _paced(org: Organization, delivery: Delivery, now: datetime) -> bool:
     if in_flight.filter(destination_id=delivery.destination_id).exists():
         return True
     return in_flight.count() >= limits_of(org).concurrent_deliveries
+
+
+def held_until(destination: Destination, now: datetime) -> datetime | None:
+    """While a destination is down, when its next retry may start; None when one may
+    now."""
+    if destination.last_outcome != Observed.FAILED or destination.retries_from is None:
+        return None
+    return destination.retries_from if destination.retries_from > now else None
+
+
+def _may_be_held(delivery: Delivery, now: datetime) -> bool:
+    """Only a retry, and only within its window: past it, each has a last try of its
+    own, whatever another one was answered."""
+    started = delivery.cycle_started_at
+    return started is not None and now < started + window()
+
+
+def _wait_for_the_destination(delivery: Delivery, until: datetime) -> Refused:
+    assert delivery.cycle_started_at is not None
+    due = min(until, delivery.cycle_started_at + window())
+    delivery.next_attempt_at = due
+    delivery.save(update_fields=["next_attempt_at"])
+    log.info(
+        "delivery_waits_for_destination: %s until %s",
+        delivery.pk,
+        due.isoformat(),
+        extra=_about(delivery),
+    )
+    _queue_after_commit([delivery.pk], at=due)
+    return Refused.DESTINATION_DOWN
+
+
+def _gives_way(delivery: Delivery, destination: Destination, now: datetime) -> bool:
+    """At a failing destination the least tried of the due retries goes first, so a
+    message it always refuses cannot keep the others waiting. Nobody gives way to one
+    that waits for an earlier delivery, or whose message is lost."""
+    if destination.last_outcome != Observed.FAILED or delivery.cycle_attempts < 2:
+        return False
+    return (
+        Delivery.objects.filter(
+            destination_id=delivery.destination_id,
+            status=DeliveryStatus.PENDING,
+            cycle_attempts__gt=0,
+            cycle_attempts__lt=delivery.cycle_attempts,
+            next_attempt_at__lte=now,
+            next_attempt_at__gt=now - OVERDUE,
+        )
+        .exclude(waits_for_an_earlier())
+        .exists()
+    )
 
 
 def _hourly_slot(org: Organization, now: datetime) -> datetime | None:
@@ -536,7 +615,7 @@ def record(
         observed(destination.pk, outcome, now)
         delivery.last_status_code = outcome.status_code
         delivery.last_error = outcome.error
-        _next_state(delivery, destination, outcome, now)
+        _next_state(claimed, delivery, destination, outcome, now)
         return DeliveryStatus(delivery.status)
 
 
@@ -565,6 +644,7 @@ def observed(destination_id: int, outcome: Outcome, now: datetime) -> None:
         health_since=Case(
             When(last_outcome=state, then=F("health_since")), default=Value(now)
         ),
+        retries_from=None if state == Observed.OK else F("retries_from"),
     )
 
 
@@ -588,7 +668,11 @@ def _finish_attempt(
 
 
 def _next_state(
-    delivery: Delivery, destination: Destination, outcome: Outcome, now: datetime
+    claimed: Claimed,
+    delivery: Delivery,
+    destination: Destination,
+    outcome: Outcome,
+    now: datetime,
 ) -> None:
     if outcome.result == AttemptOutcome.SENT:
         delivery.sent_at = now
@@ -604,6 +688,12 @@ def _next_state(
         return
     assert delivery.cycle_started_at is not None
     window_end = delivery.cycle_started_at + window()
+    jitter = _rng.uniform(0.5, 1)
+    due = next_attempt_at(
+        delivery.cycle_attempts, now, window_end, outcome.retry_after, jitter
+    )
+    if not outcome.by_pulse and _same_address(claimed.destination, destination):
+        _hold(destination, due, outcome.retry_after, now, jitter)
     if now >= window_end:
         reason = (
             Reason.RECEIVER_AUTH_REFUSED
@@ -612,7 +702,6 @@ def _next_state(
         )
         _end(delivery, DeliveryStatus.FAILED, reason)
         return
-    due = next_attempt_at(delivery.cycle_attempts, now, window_end, outcome.retry_after)
     delivery.status = DeliveryStatus.PENDING
     delivery.next_attempt_at = due
     delivery.lease_token = delivery.lease_expires_at = None
@@ -640,20 +729,71 @@ def next_attempt_at(
     now: datetime,
     window_end: datetime,
     retry_after: timedelta | None,
-    rng: random.Random = _rng,
+    jitter: float,
 ) -> datetime:
     """After the n-th attempt of a cycle: a delay doubling from FIRST_DELAY to
-    MAX_DELAY, drawn between half and all of it (equal jitter), never past the
+    MAX_DELAY, times `jitter`, drawn between half and all (equal jitter), never past the
     window's end, so the last attempt falls on it. A longer Retry-After is waited for,
     up to MAX_RETRY_AFTER, past the window's end too: once, since the next failure
     then ends the delivery."""
-    ceiling = min(FIRST_DELAY * 2 ** (cycle_attempts - 1), MAX_DELAY)
-    delay = timedelta(
-        seconds=rng.uniform(ceiling.total_seconds() / 2, ceiling.total_seconds())
+    ceiling: timedelta = FIRST_DELAY * min(
+        2 ** (cycle_attempts - 1), MAX_DELAY / FIRST_DELAY
     )
+    delay = ceiling * jitter
     if retry_after is not None and retry_after > delay:
         return now + min(retry_after, MAX_RETRY_AFTER)
     return min(now + delay, window_end)
+
+
+def _hold(
+    destination: Destination,
+    due: datetime,
+    retry_after: timedelta | None,
+    now: datetime,
+    jitter: float,
+) -> None:
+    """After a temporary failure, under the destination's lock and with its row as it
+    was before it: when its next retry may start. The first failure sets it; one while
+    it still holds joins it. A Retry-After is for the delivery that got it: the others
+    wait for it no longer than for any failure, MAX_DELAY."""
+    held = held_until(destination, now) or _next_probe(destination, due, now, jitter)
+    if retry_after is not None:
+        held = max(held, now + min(retry_after, MAX_DELAY))
+    held = min(held, now + MAX_DELAY)
+    if held != destination.retries_from:
+        Destination.objects.filter(pk=destination.pk).update(retries_from=held)
+
+
+def _same_address(sent_to: Destination, destination: Destination) -> bool:
+    """Not edited while the attempt was under way."""
+    return (sent_to.config, sent_to.credentials_ciphertext) == (
+        destination.config,
+        destination.credentials_ciphertext,
+    )
+
+
+def _next_probe(
+    destination: Destination, due: datetime, now: datetime, jitter: float
+) -> datetime:
+    """`due`, the failed delivery's own next try, when no other one tried is waiting:
+    a lone delivery keeps the retry policy's times."""
+    tried = Delivery.objects.filter(
+        destination_id=destination.pk,
+        status__in=WAITING,
+        cycle_started_at__isnull=False,
+    ).aggregate(n=Count("pk"), first=Min("cycle_started_at"))
+    if tried["n"] == 1:
+        return due
+    was_down = destination.last_outcome == Observed.FAILED
+    down_since = destination.health_since if was_down else now
+    first: datetime = tried["first"]
+    return next_probe_at(now, now - max(down_since or now, first), jitter)
+
+
+def next_probe_at(now: datetime, failing: timedelta, jitter: float) -> datetime:
+    """One delay for every retry of a destination: FIRST_DELAY and as long again as it
+    has been failing, up to MAX_DELAY, times `jitter`."""
+    return now + min(FIRST_DELAY + failing, MAX_DELAY) * jitter
 
 
 # --- ending, order and queueing --------------------------------------------------

@@ -124,14 +124,18 @@ again 2 s later):
 6. The destination deleted or inactive: `skipped` with that reason.
 7. A delivery to the same destination with the same ordering key and a lower
    sequence still `pending` or `sending`: wait; it is queued when that one ends.
-8. Pacing: another delivery to this destination in flight, or
+8. A retry within its window, to a destination that is down, before its `retries_from`:
+   due then, not an attempt (amended 2026-12-27, _A destination that is down_). A first
+   try passes, and a last one.
+9. Pacing: another delivery to this destination in flight, or
    `concurrent_deliveries` (2) of the organization's: queued again in 2 s, not an
    attempt; its `next_attempt_at` set to the claim's time, so the sweep sees a
-   message on its way ([ADR 0062](0062-unsent-deliveries.md) D9).
-9. `deliveries_per_hour` (600) attempts started in the last hour: due when the
+   message on its way ([ADR 0062](0062-unsent-deliveries.md) D9). A due retry to a
+   failing destination gives way in the same manner to one tried fewer times.
+10. `deliveries_per_hour` (600) attempts started in the last hour: due when the
    oldest leaves the hour (`last_error` `rate_limited`), past its retry window too
    (amended 2026-12-27, _The hourly limit delays, it never ends a delivery_).
-10. Otherwise `sending`, a new lease token, `attempts` and `cycle_attempts` up by
+11. Otherwise `sending`, a new lease token, `attempts` and `cycle_attempts` up by
     one, the cycle's start set if unset, and the attempt row inserted.
 
 The attempt runs after the claim commits, outside any transaction: no row lock
@@ -194,6 +198,95 @@ and all of its value (equal jitter), about ten attempts in the window. A
 retry is capped at the window's end, so the last attempt falls on it: a receiver
 refusing for the whole window ends at 30 minutes, not up to 35. A system check
 refuses a window longer than the age limit (`pulse.E036`).
+
+### A destination that is down: one retry is tried, the others wait
+
+Amended 2026-12-27. Each delivery used to retry on its own. With many deliveries to
+one receiver that is down, their retries used the organization's 600 attempts an hour
+within minutes, and new alerts to working receivers waited up to an hour. Now the
+retries of one destination share one time, `destinations.retries_from`: none starts
+before it, and then one is tried for all of them.
+
+- **Down**: `last_outcome` is `failed` (ADR 0063) and `retries_from` is to come. One
+  temporary failure is enough, so there is no threshold to choose: with one delivery
+  waiting nothing changes. Only what this address answered counts, or that it did not:
+  not a final refusal (400, 410), which is about one message, not a refusal by Pulse
+  itself (its mail limits, their lock, mail turned off), and not the answer of an
+  address changed meanwhile.
+- **Up**: the next accepted attempt or test, which also clears the column. A new
+  address, or switching the destination on, clears it too. A delivery keeps the time it
+  was given, so the others follow within 5 minutes.
+- **Who waits**: retries within their window. A first try and a delivery sent again by
+  hand never do, so no new alert is later for this rule.
+- **The end of the window**: each delivery has a last try of its own, at the end of its
+  window or when a longer wait (the hour, a `Retry-After`) ends. It does not wait for
+  the destination, and only its own answer ends it. If another's failure could end it,
+  one 503 just after a long wait would lose all the others.
+- **Who is tried**: at `retries_from` the waiting retries' messages arrive, and pacing
+  lets one through. The least tried goes first, so a message the receiver always
+  refuses cannot keep the place. Nothing says which one it is: if its worker dies, the
+  lease ends and the next is tried.
+- **How long**: `min(15 s + the time it has been failing, 5 minutes)`, drawn between
+  half and all, the numbers of the retry policy. Time failing counts from
+  `health_since`, or from the first try of the oldest delivery still waiting if that is
+  later. When only one tried delivery waits, it is that delivery's own next try, so a
+  lone delivery keeps its times. A `Retry-After` is for the delivery that got it; it
+  moves the time of the others too, but never more than 5 minutes ahead.
+- **Which failure sets it**: the first after it has passed. One while it is to come (a
+  first try) joins it.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Nothing | no new rule | the hour is used up: at 100 monitors a new outage waits up to an hour for a working receiver |
+| A part of the hour kept for first tries | one number, no column | moves the point from about 90 monitors to somewhere between 150 and 200 (simulated), and nothing says what the number should be |
+| One retry is tried, first tries wait too | fewest attempts in a storm | a new outage waits although the receiver is well again (2.5 minutes in the simulation), and one message it dislikes holds back all others |
+| One retry is tried, and past the window its failure ends the others | one attempt fewer for each alert | loses alerts a receiver would take: 19 of 20 after an hour's wait and one 503, and good messages behind 15 that are always refused |
+| **One retry is tried, first and last tries go (chosen)** | no new alert waits for the rule, and none is ended by another's failure | a first and a last try for each alert; a receiver that hangs is still tried for each |
+
+Run through the delivery code on a pinned clock and one connection, one receiver
+answering 503 and then 200, 600 attempts an hour:
+
+| Alerts at once | Back after | Without the rule: attempts, last sent | With it: attempts, last sent |
+|---|---|---|---|
+| 100 | 4 min | 600, 8 min | 203, 5 min |
+| 100 | 7 min | 683, 60 min | 204, 10 min |
+| 100 | 12 min | 700, 60 min | 205, 14 min |
+| 100 | 27 min | 700, 60 min | 208, 27 min |
+| 100 | 40 min | 700, 60 min | 209, **none: all ended at 30 min** |
+| 200 | 12 min | 800, 61 min | 405, 15 min |
+
+The row of 40 minutes is what the rule costs. Without it the alerts were sent only
+because the hour was used up, so that their last try came an hour later. With it a group
+ends as one delivery does, at `PULSE_DELIVERY_RETRY_MINUTES`; a longer window is what
+covers a longer outage, and the rule makes it cheap (_When to revisit_). The minutes run
+on while a delivery waits. Counting only its own answers would retry a dead receiver's
+alerts up to the age limit, 48 hours, and the setting would mean nothing for a group.
+
+Mail counts in 100 an hour as well, and there the same holds, with alerts that Pulse's
+own limit ends (100 mails at once to one mailbox, run the same way): relay back after 4,
+12 or 25 minutes, 40 were given up without the rule and 3, 4 and 8 with it; after 40
+minutes 40 without it and all 100 with it.
+
+Measured once with real workers: 100 monitors of one organization down, 3 receivers, two
+of which refuse until 180 s into the measured 300 s, 100 other organizations flapping:
+
+| | Attempts | Of 300 deliveries |
+|---|---|---|
+| Before the hourly limit was changed | 600 | 200 given up |
+| Without the rule | 600 | 200 still waiting |
+| With it | 508 | all sent, the last 59 s after the receivers were back |
+
+The other organizations' first attempts were the same in all three (2.05 s at the 95th
+percentile). The rule does not make the queue shorter while receivers hang: first tries
+never wait, and with 98 such receivers it was 506 messages deep with and without it.
+
+A claim of a due retry at a failing destination costs one more query, and the failure
+that sets the time another: medians of 4.6 and 4.2 ms with 10,000 waiting and 100,000
+sent deliveries, on `ix_delivery_due`. No new index.
+
+The previous release ignores the column and retries as before. Its accepted attempt
+leaves the column but sets `last_outcome`, which ends the wait too; if a failure follows,
+what is left of the old time counts again, 5 minutes at most.
 
 ### The hourly limit delays, it never ends a delivery
 
@@ -481,8 +574,11 @@ release drops the three columns and the stub (the contract half).
 - Past `deliveries_per_hour` every waiting delivery comes due at the same slot, and
   those that do not get it wait for the next one: a claim each. In the storm above
   with 300 deliveries and 12 minutes, 1,200 claims for 900 attempts.
-- Retries to a receiver that is down use up the hour, so a new outage waits too, a
-  working receiver's as well.
+- First tries alone can use up the hour: 200 deliveries to 3 destinations are 600. A
+  new outage then waits, a working receiver's too.
+- A receiver that refuses some messages holds back the retries of the others, for up to
+  5 minutes at a time and at most to the end of their window, never their first or last
+  try.
 - Order holds within one ordering key and destination only.
 - "Sent" means the receiver or relay accepted it; a later bounce is not seen.
 - An ending can reach a receiver that did not keep its opening (an attempt it
@@ -506,11 +602,13 @@ release drops the three columns and the stub (the contract half).
 
 - The delivery log shows deliveries that failed at the end of the window and were
   sent by a manual retry within the next hour more than a few times a month: a
-  longer window, or one per destination.
+  longer window, or one per destination. One retry at a time makes it cheap: about 16
+  attempts an hour (calculated) for a destination that is down.
 - `deliveries` is measured as a bottleneck (queue depth, claims refused for pacing,
   claim lock waits): more processes, or pacing per destination only.
-- `delivery_rate_limited` lines in an organization whose receiver is failing: its
-  retries hold back other alerts, and need a rule of their own.
+- `delivery_rate_limited` lines in an organization whose destination is failing: the
+  first tries alone then fill the hour, and making them wait for the tried one too is
+  the next step.
 - A customer needs more than 2 deliveries of one organization at once: raise
   `concurrent_deliveries` for it once limits are stored per organization.
 - `rate_limited` email attempts of several organizations in one minute, or

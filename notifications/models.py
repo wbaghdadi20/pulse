@@ -105,6 +105,8 @@ class Destination(models.Model):
     last_outcome_at = models.DateTimeField(null=True, blank=True)
     last_outcome_reason = models.CharField(max_length=64, blank=True, db_default="")
     health_since = models.DateTimeField(null=True, blank=True)
+    # While `last_outcome` is failed: no retry starts before this (docs/adr/0054).
+    retries_from = models.DateTimeField(null=True, blank=True)
 
     objects = DestinationQuerySet.as_manager()
 

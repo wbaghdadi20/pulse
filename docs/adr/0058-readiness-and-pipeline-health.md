@@ -365,6 +365,10 @@ logged at WARNING. `/ready` is unchanged.
   for everyone, not one failing for some. A resolver outage that stops every webhook
   named by host is hidden while one organization's webhook to an IP address still
   sends.
+- A Slack or email destination that is down gets one retry at a time (ADR 0054), about
+  4 in 15 minutes once its delays reach 5 minutes, and `delivering` needs 5 failures. On
+  an installation where only one such destination has work, it can turn `ok` while the
+  outage goes on; new alerts and other destinations still count.
 - A revoked or refused Slack token, and a relay refusing a recipient (or not
   answering once it has one), are seen per delivery only, never by `delivering`.
 - A webhook delivery stuck `sending` past its lease (its process killed, for example

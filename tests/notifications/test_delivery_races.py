@@ -19,7 +19,9 @@ from notifications.models import (
     Delivery,
     DeliveryAttempt,
     DeliveryStatus,
+    Destination,
     DestinationStatus,
+    Observed,
     Reason,
 )
 from notifications.strategies import Outcome
@@ -361,3 +363,92 @@ def test_a_ping_written_while_a_record_holds_the_destination_waits_and_wins(
 
     destination.refresh_from_db()
     assert (destination.last_outcome, destination.last_ping_status_code) == ("ok", 200)
+
+
+# --- a destination that is down (docs/adr/0054) ------------------------------------------
+
+
+def two_due_retries(destination) -> tuple[Delivery, Delivery]:
+    """Both failed once there; the wait they shared has just passed."""
+    first, second = pending(destination), pending(destination, "report:2")
+    now = database_clock()
+    Delivery.objects.filter(pk__in=[first.pk, second.pk]).update(
+        attempts=1, cycle_attempts=1, cycle_started_at=now, next_attempt_at=now
+    )
+    Destination.objects.filter(pk=destination.pk).update(
+        last_outcome=Observed.FAILED,
+        last_outcome_at=now,
+        last_outcome_reason="503",
+        health_since=now,
+        retries_from=now,
+    )
+    for delivery in (first, second):
+        DeliveryAttempt.objects.create(
+            delivery=delivery, number=1, started_at=now, target_shown=""
+        )
+    return first, second
+
+
+def started(org: Organization, delivery: Delivery) -> deliveries.Claimed:
+    claimed = deliveries.claim(org, delivery.pk)
+    assert isinstance(claimed, deliveries.Claimed)
+    return claimed
+
+
+def test_of_two_due_retries_one_is_tried_and_the_other_waits(committed, published):
+    probe, other = two_due_retries(create_destination())
+
+    second = while_the_first_holds(
+        lambda: started(committed, probe),
+        inside(committed, lambda: deliveries.claim(committed, other.pk)),
+    )
+
+    assert second == deliveries.Refused.WAIT_PACING
+
+
+@pytest.mark.parametrize(
+    "outcome, refused",
+    [
+        (
+            Outcome(AttemptOutcome.REJECTED, status_code=503, error="503"),
+            deliveries.Refused.DESTINATION_DOWN,
+        ),
+        (Outcome(AttemptOutcome.SENT, status_code=200), None),
+    ],
+)
+def test_a_claim_during_the_tried_ones_recording_waits_for_what_it_says(
+    committed, published, outcome, refused
+):
+    destination = create_destination()
+    probe, other = two_due_retries(destination)
+    claimed = started(committed, probe)
+
+    second = while_the_first_holds(
+        lambda: deliveries.record(claimed, outcome, 5),
+        inside(committed, lambda: deliveries.claim(committed, other.pk)),
+    )
+
+    if refused is None:
+        assert isinstance(second, deliveries.Claimed)
+        return
+    assert second == refused
+    destination.refresh_from_db()
+    other.refresh_from_db()
+    assert other.next_attempt_at == destination.retries_from
+    assert other.attempts == 1
+
+
+def test_when_the_tried_ones_worker_died_the_next_retry_is_tried(committed, published):
+    probe, other = two_due_retries(create_destination())
+    started(committed, probe)
+    assert deliveries.claim(committed, other.pk) == deliveries.Refused.WAIT_PACING
+    Delivery.objects.filter(pk=probe.pk).update(
+        lease_expires_at=datetime(2000, 1, 1, tzinfo=UTC)
+    )
+
+    late = while_the_first_holds(
+        lambda: started(committed, other),
+        inside(committed, lambda: deliveries.claim(committed, probe.pk)),
+    )
+
+    assert late == deliveries.Refused.WAIT_PACING

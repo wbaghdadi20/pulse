@@ -6,8 +6,9 @@ from typing import Any
 
 import pytest
 from django.core.management import call_command
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 
-from notifications.models import Destination
 from orgs.models import Organization
 from orgs.template import TEMPLATE_SCHEMA
 
@@ -26,9 +27,15 @@ def migrate_back(schema: str) -> None:
     call_command("migrate_schemas", *BEFORE, schema_name=schema, verbosity=0)
 
 
+def destinations() -> Any:
+    """Through the model as it was then: today's has columns of later migrations."""
+    then = MigrationExecutor(connection).loader.project_state(BEFORE).apps
+    return then.get_model("notifications", "Destination").objects
+
+
 def rows(org: Organization) -> dict[str, dict[str, Any]]:
     with org:
-        return {row["name"]: {**row} for row in Destination.objects.values()}
+        return {row["name"]: {**row} for row in destinations().values()}
 
 
 @pytest.fixture
@@ -37,7 +44,7 @@ def written_before(acme, globex) -> list[Organization]:
         migrate_back(org.schema_name)
         with org:
             for name, config in WRITTEN.items():
-                Destination.objects.create(
+                destinations().create(
                     scope="organization", name=name, type="email", config=config
                 )
     migrate_back(TEMPLATE_SCHEMA)
