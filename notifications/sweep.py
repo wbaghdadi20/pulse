@@ -1,17 +1,15 @@
 """The sweep (docs/adr/0062): a delivery whose queue message was lost is queued again.
-It changes no row; the claim decides what each message does: send it, take it over,
-skip it or let it expire."""
+The claim decides what each message does: send it, take it over, skip it or let it
+expire."""
 
 import logging
 import time
 from datetime import datetime, timedelta
 
-from django.db.models import Exists, OuterRef
-
 from core.db import database_clock
 
 from . import deliveries
-from .models import WAITING, Delivery, DeliveryStatus
+from .models import Delivery, DeliveryStatus
 
 log = logging.getLogger(__name__)
 
@@ -24,7 +22,7 @@ SWEEP_TIME_LIMIT_S = 60
 
 
 def sweep() -> int:
-    """In the organization the connection is in: queue the overdue deliveries, then
+    """In the organization the connection is in: queue the overdue deliveries, and
     those whose worker died. How many were queued."""
     started = time.perf_counter()
     now = database_clock()
@@ -49,19 +47,13 @@ def sweep() -> int:
 def overdue_heads(now: datetime) -> list[int]:
     """Pending, due for OVERDUE already, and waiting for no earlier delivery of its
     order: one that waits is queued when the one before it ends."""
-    earlier = Delivery.objects.filter(
-        destination_id=OuterRef("destination_id"),
-        ordering_key=OuterRef("ordering_key"),
-        sequence__lt=OuterRef("sequence"),
-        status__in=WAITING,
-    )
     return list(
         Delivery.objects.filter(
             status=DeliveryStatus.PENDING,
             next_attempt_at__lte=now - OVERDUE,
             notification__content_purged_at__isnull=True,
         )
-        .exclude(Exists(earlier))
+        .exclude(deliveries.behind_an_earlier())
         .order_by("next_attempt_at", "pk")
         .values_list("pk", flat=True)[:BATCH]
     )

@@ -20,7 +20,16 @@ from typing import Any
 
 from django.conf import settings
 from django.db import DatabaseError, IntegrityError, connection, transaction
-from django.db.models import Case, Exists, F, OuterRef, Q, QuerySet, Value, When
+from django.db.models import (
+    Case,
+    Exists,
+    F,
+    OuterRef,
+    Q,
+    QuerySet,
+    Value,
+    When,
+)
 
 from core.db import (
     database_clock,
@@ -33,7 +42,7 @@ from orgs.limits import limits_of
 from orgs.models import Organization
 from orgs.tenancy import on_commit
 
-from . import messages
+from . import marks, messages
 from . import secrets as destination_secrets
 from .messages import Message
 from .models import (
@@ -82,6 +91,9 @@ CLAIM_LOCK_WAIT_MS = 2000
 # A claim refused for pacing, or a busy lock, is tried again this much later.
 AGAIN_IN_S = 2
 HOUR = timedelta(hours=1)
+# Half of what the broker waits (its visibility timeout, an hour) before it gives out a
+# second copy of a message a worker holds. One due later is looked at on the way.
+LONGEST_MESSAGE = timedelta(minutes=30)
 # Retry policy: delays double from the first to the cap, each drawn between half and
 # all of its value; a receiver's Retry-After is waited for up to the most.
 FIRST_DELAY = timedelta(seconds=15)
@@ -94,11 +106,12 @@ _rng = random.Random()
 class Refused(StrEnum):
     GONE = "gone"
     ENDED = "ended"  # already, or by this claim
-    NOT_DUE = "not_due"  # queued again for its time
+    NOT_DUE = "not_due"  # queued again for its time, unless in line
     IN_FLIGHT = "in_flight"
     WAIT_ORDER = "wait_order"  # queued when the delivery before it ends
     WAIT_PACING = "wait_pacing"  # tried again in AGAIN_IN_S
     BUSY = "busy"  # tried again in AGAIN_IN_S
+    NO_ROOM = "no_room"  # in line, woken by `serve_the_line`; its `last_error` too
 
 
 AGAIN = frozenset({Refused.WAIT_PACING, Refused.BUSY})
@@ -203,18 +216,17 @@ def _claim(
     gone = unusable(destination)
     if gone is not None:
         return _end(delivery, DeliveryStatus.SKIPPED, gone)
-    if _waits_for_an_earlier(delivery):
+    if Delivery.objects.filter(behind_an_earlier(), pk=delivery.pk).exists():
         log.info("delivery_waits_for_order: %s", delivery.pk, extra=_about(delivery))
         return Refused.WAIT_ORDER
+    if _must_wait(org, delivery, now):
+        return _join_the_line(delivery, now)
     if _paced(org, delivery, now):
         # Its message comes again in AGAIN_IN_S: the sweep leaves a row due so recently.
         delivery.next_attempt_at = now
         delivery.save(update_fields=["next_attempt_at"])
         log.info("delivery_paced: %s", delivery.pk, extra=_about(delivery))
         return Refused.WAIT_PACING
-    slot = _hourly_slot(org, now)
-    if slot is not None:
-        return _wait_for_a_slot(delivery, slot)
     limit = time_limit_s or attempt_time_limit_s(destination.type)
     return _start(org, delivery, destination, now, lease_for(limit))
 
@@ -242,8 +254,11 @@ def _not_due(delivery: Delivery, now: datetime) -> Refused:
     early, and a worker whose clock is ahead of the database's runs it early by that
     much. Queued again for the time left on the database's clock, at least AGAIN_IN_S
     from now, never for an absolute time the worker may already think past; a repeat
-    finds it in flight, ended or not due."""
-    wait_s = max((delivery.next_attempt_at - now).total_seconds(), AGAIN_IN_S)
+    finds it in flight, ended or not due. One in line is woken when there is room."""
+    if delivery.last_error == Refused.NO_ROOM:
+        return Refused.NOT_DUE
+    left = min(delivery.next_attempt_at - now, LONGEST_MESSAGE)
+    wait_s = max(left.total_seconds(), AGAIN_IN_S)
     log.info(
         "delivery_not_due: %s until %s",
         delivery.pk,
@@ -286,13 +301,17 @@ def unusable(destination: Destination) -> Reason | None:
     return None
 
 
-def _waits_for_an_earlier(delivery: Delivery) -> bool:
-    return Delivery.objects.filter(
-        destination_id=delivery.destination_id,
-        ordering_key=delivery.ordering_key,
-        sequence__lt=delivery.sequence,
-        status__in=WAITING,
-    ).exists()
+def behind_an_earlier() -> Exists:
+    """In a query on deliveries: one earlier in its order (the same destination and
+    ordering key, by sequence) has not ended."""
+    return Exists(
+        Delivery.objects.filter(
+            destination_id=OuterRef("destination_id"),
+            ordering_key=OuterRef("ordering_key"),
+            sequence__lt=OuterRef("sequence"),
+            status__in=WAITING,
+        )
+    )
 
 
 def _paced(org: Organization, delivery: Delivery, now: datetime) -> bool:
@@ -306,32 +325,79 @@ def _paced(org: Organization, delivery: Delivery, now: datetime) -> bool:
     return in_flight.count() >= limits_of(org).concurrent_deliveries
 
 
-def _hourly_slot(org: Organization, now: datetime) -> datetime | None:
-    """When the next attempt fits `deliveries_per_hour`; None when one fits now."""
-    allowed = limits_of(org).deliveries_per_hour
-    started = DeliveryAttempt.objects.filter(started_at__gt=now - HOUR)
-    over = started.count() - allowed
-    if over < 0:
-        return None
-    oldest = started.order_by("started_at").values_list("started_at", flat=True)
-    return oldest[over] + HOUR
-
-
-def _wait_for_a_slot(delivery: Delivery, slot: datetime) -> Refused:
-    started = delivery.cycle_started_at
-    if started is not None and slot >= started + window():
-        return _end(delivery, DeliveryStatus.FAILED, Reason.RATE_LIMITED)
-    delivery.next_attempt_at = slot
-    delivery.last_error = Reason.RATE_LIMITED
-    delivery.save(update_fields=["next_attempt_at", "last_error"])
-    log.info(
-        "delivery_rate_limited: %s until %s",
-        delivery.pk,
-        slot.isoformat(),
-        extra=_about(delivery),
+def without_room(now: datetime) -> QuerySet[Delivery]:
+    return Delivery.objects.filter(
+        status=DeliveryStatus.PENDING,
+        last_error=Refused.NO_ROOM,
+        age_from__gt=now - max_age(),
     )
-    _queue_after_commit([delivery.pk], at=slot)
-    return Refused.NOT_DUE
+
+
+def in_line(now: datetime) -> QuerySet[Delivery]:
+    """Those that wait for room in the hour. Whose time has come has a message on its
+    way; the others have none: `serve_the_line` wakes them. One that waits for an
+    earlier delivery of its order is not in line: it would keep that one from being
+    woken, and its end queues it."""
+    return without_room(now).exclude(behind_an_earlier())
+
+
+def _room(org: Organization, now: datetime) -> int:
+    """How many attempts still fit `deliveries_per_hour`."""
+    started = DeliveryAttempt.objects.filter(started_at__gt=now - HOUR).count()
+    return limits_of(org).deliveries_per_hour - started
+
+
+def _must_wait(org: Organization, delivery: Delivery, now: datetime) -> bool:
+    """The hour is full, or others wait already and none has woken this one."""
+    if _room(org, now) < 1:
+        return True
+    return delivery.last_error != Refused.NO_ROOM and in_line(now).exists()
+
+
+def _join_the_line(delivery: Delivery, now: datetime) -> Refused:
+    delivery.next_attempt_at = min(now + HOUR, delivery.age_from + max_age())
+    delivery.last_error = Refused.NO_ROOM
+    delivery.save(update_fields=["next_attempt_at", "last_error"])
+    on_commit(marks.joined)
+    log.info("delivery_rate_limited: %s", delivery.pk, extra=_about(delivery))
+    return Refused.NO_ROOM
+
+
+def serve_the_line(org: Organization) -> int:
+    """While the hour has room, wake the oldest of those that wait for it: as many as
+    may be sent at once, each to a destination with none under way, so nobody waits
+    behind a slow one. Called when a message is done, and each minute for the room
+    that time makes. The claim still decides. How many were woken."""
+    now = database_clock()
+    line = in_line(now)
+    if not line.exists():
+        return 0
+    with transaction.atomic():
+        sending = Delivery.objects.filter(
+            status=DeliveryStatus.SENDING, lease_expires_at__gt=now
+        )
+        awake = line.filter(next_attempt_at__lte=now)
+        busy = [
+            *sending.values_list("destination_id", flat=True),
+            *awake.values_list("destination_id", flat=True),
+        ]
+        places = limits_of(org).concurrent_deliveries - len(busy)
+        woken: list[int] = []
+        for _ in range(min(places, _room(org, now))):
+            first = (
+                line.filter(next_attempt_at__gt=now)
+                .exclude(destination_id__in=busy)
+                .order_by("age_from", "pk")
+                .select_for_update(no_key=True, skip_locked=True)
+                .first()
+            )
+            if first is None:
+                break
+            busy.append(first.destination_id)
+            woken.append(first.pk)
+        Delivery.objects.filter(pk__in=woken).update(next_attempt_at=now)
+        _queue_after_commit(woken)
+    return len(woken)
 
 
 def _start(
@@ -722,6 +788,8 @@ def queue(ids: Iterable[int], *, at: datetime | None = None) -> int:
     from .tasks import send_delivery  # tasks imports this module: bind at call time
 
     ids = list(ids)
+    if at is not None:
+        at = min(at, database_clock() + LONGEST_MESSAGE)
     limits = _time_limits(ids)
     for n, pk in enumerate(ids):
         try:

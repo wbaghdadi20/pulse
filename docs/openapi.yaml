@@ -13045,8 +13045,10 @@ components:
         error:
           type: string
           readOnly: true
-          description: 'The last attempt''s error: a code or a status, never the receiver''s
-            words, except a relay''s reply to an email with every address replaced.'
+          description: 'The last attempt''s error, or `no_room` when it last waited
+            for the organization''s attempts for the hour: a code or a status, never
+            the receiver''s words, except a relay''s reply to an email with every
+            address replaced.'
         duration_ms:
           type: integer
           readOnly: true
@@ -13382,8 +13384,10 @@ components:
             `skipped`, blank otherwise. Values may be added.'
         error:
           type: string
-          description: 'The last attempt''s error: a code or a status, never the receiver''s
-            words, except a relay''s reply to an email with every address replaced.'
+          description: 'The last attempt''s error, or `no_room` when it last waited
+            for the organization''s attempts for the hour: a code or a status, never
+            the receiver''s words, except a relay''s reply to an email with every
+            address replaced.'
         retried_by:
           type: string
           nullable: true
@@ -13868,8 +13872,10 @@ components:
         last_error:
           type: string
           readOnly: true
-          description: 'The last attempt''s error: a code or a status, never the receiver''s
-            words, except a relay''s reply to an email with every address replaced.'
+          description: 'The last attempt''s error, or `no_room` when it last waited
+            for the organization''s attempts for the hour: a code or a status, never
+            the receiver''s words, except a relay''s reply to an email with every
+            address replaced.'
         created_at:
           type: string
           format: date-time
@@ -13892,8 +13898,10 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: 'While `pending`: when it is tried next. It may be after `retry_until`
-            when the receiver asked to wait longer. null otherwise.'
+          description: 'While `pending`: when it is tried next. It may be after `retry_until`:
+            the receiver asked to wait longer, or the organization''s attempts for
+            the hour are used up. With `last_error` `no_room` it waits its turn for
+            them, and is looked at again by then. null otherwise.'
         retry_until:
           type: string
           format: date-time
@@ -13906,7 +13914,8 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: 'While waiting: when it ends `expired` if it was never claimed.'
+          description: 'While waiting: when it is given up as `expired`, if no attempt
+            starts before.'
         fallback:
           type: boolean
           readOnly: true
@@ -14025,8 +14034,10 @@ components:
         last_error:
           type: string
           readOnly: true
-          description: 'The last attempt''s error: a code or a status, never the receiver''s
-            words, except a relay''s reply to an email with every address replaced.'
+          description: 'The last attempt''s error, or `no_room` when it last waited
+            for the organization''s attempts for the hour: a code or a status, never
+            the receiver''s words, except a relay''s reply to an email with every
+            address replaced.'
         created_at:
           type: string
           format: date-time
@@ -14049,8 +14060,10 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: 'While `pending`: when it is tried next. It may be after `retry_until`
-            when the receiver asked to wait longer. null otherwise.'
+          description: 'While `pending`: when it is tried next. It may be after `retry_until`:
+            the receiver asked to wait longer, or the organization''s attempts for
+            the hour are used up. With `last_error` `no_room` it waits its turn for
+            them, and is looked at again by then. null otherwise.'
         retry_until:
           type: string
           format: date-time
@@ -14063,7 +14076,8 @@ components:
           format: date-time
           nullable: true
           readOnly: true
-          description: 'While waiting: when it ends `expired` if it was never claimed.'
+          description: 'While waiting: when it is given up as `expired`, if no attempt
+            starts before.'
         fallback:
           type: boolean
           readOnly: true

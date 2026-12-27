@@ -2,7 +2,7 @@
 it is in, and switching it. The library ships no type hints."""
 
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
@@ -115,14 +115,18 @@ def request_schema(request: HttpRequest) -> str | None:
     return schema
 
 
-def in_each_organization[T](task: str, work: Callable[[], T]) -> list[T]:
-    """Run `work` in every organization's schema. One failing does not stop the others:
-    it is logged, and the task fails at the end, naming them all."""
+def in_each_organization[T](
+    task: str,
+    work: Callable[[], T],
+    organizations: Iterable[Organization] | None = None,
+) -> list[T]:
+    """Run `work` in every organization's schema, or in these. One failing does not
+    stop the others: it is logged, and the task fails at the end, naming them all."""
     from .services import active_tenants  # services imports this module
 
     results: list[T] = []
     failed: list[str] = []
-    for org in active_tenants():
+    for org in active_tenants() if organizations is None else organizations:
         with logged_as(identity_of(org)):
             try:
                 with org:

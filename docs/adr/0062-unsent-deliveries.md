@@ -125,7 +125,7 @@ the `deliveries` queue; a `pending` delivery 2 minutes past due is taken as lost
 most 1000 rows per organization and run of each kind, the oldest first, as
 constants; an outage ends nothing by itself; `PULSE_DELIVERY_MAX_AGE_HOURS` (48)
 read when it is used; `failed` (tried and refused) and `expired` (never tried in
-time) kept apart.
+time, or not again: ADR 0054, amended 2026-12-27) kept apart.
 
 ### Decision
 
@@ -152,7 +152,9 @@ ends those, and one left waiting is never queued again.
 | Every overdue `pending` row | the simplest query | a delivery waiting behind one in retry would be queued every minute for up to the retry window, each message a claim and a `delivery_waits_for_order` line |
 | **Heads only, plus lost leases** (chosen) | nothing is queued that the claim would refuse for its order; when the head ends, its followers are queued, and if that publish is lost the follower is a head at the next sweep | a NOT EXISTS per row, served by `ix_delivery_destination_order`; 1.2 ms on 10,000 deliveries, index scans only |
 
-**D2. The sweep queues; the claim decides.** The sweep writes no row.
+**D2. The sweep queues; the claim decides.** The sweep writes no row. Those in
+line for a full hour have no message to lose: a run of their own wakes them (ADR 0054,
+amended 2026-12-27).
 
 | Option | Gives | Costs |
 |---|---|---|

@@ -276,6 +276,7 @@ def test_every_task_is_checked():
         "notifications.tasks.ping_destination",
         "notifications.tasks.send_delivery",
         "notifications.tasks.sweep_deliveries",
+        "notifications.tasks.wake_the_lines",
         "orgs.tasks.purge_deleted",
         "orgs.tasks.send_invite_mail",
     ]

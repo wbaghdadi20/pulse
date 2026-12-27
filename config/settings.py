@@ -459,6 +459,8 @@ PULSE_DELIVERY_MAX_AGE_HOURS = env_int("PULSE_DELIVERY_MAX_AGE_HOURS", default=4
 # docs/adr/0058).
 CELERY_TASK_ROUTES = {
     "notifications.tasks.*": {"queue": "deliveries"},
+    # Not behind a backlog of deliveries: nothing else wakes a quiet organization's line.
+    "notifications.tasks.wake_the_lines": {"queue": "scheduler"},
     "monitors.tasks.enqueue_due_checks": {"queue": "scheduler"},
 }
 
@@ -526,6 +528,12 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 10.0,
         # A tick still queued when the next is sent would only repeat it.
         "options": {"expires": 10.0},
+    },
+    "wake-the-lines": {
+        "task": "notifications.tasks.wake_the_lines",
+        "schedule": 60.0,
+        # Gone before the next is sent: a late tick never meets two of them.
+        "options": {"expires": 55.0},
     },
     "sweep-deliveries": {
         "task": "notifications.tasks.sweep_deliveries",

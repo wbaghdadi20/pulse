@@ -84,7 +84,8 @@ services:
       redis:
         condition: service_healthy
 
-  # Beat's tick alone, on its own queue (CELERY_TASK_ROUTES; docs/adr/0058).
+  # Beat's tick and the short wake_the_lines, on their own queue (CELERY_TASK_ROUTES;
+  # docs/adr/0058, 0054).
   scheduler:
     build: .
     command: celery -A config --quiet worker -Q scheduler --concurrency 1

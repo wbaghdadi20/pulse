@@ -364,17 +364,21 @@ _DELIVERY_HELP = {
     "`skipped`, blank otherwise. Values may be added.",
     "attempts": "Every attempt it had, over every cycle.",
     "last_status_code": "The last attempt's HTTP status or SMTP reply code.",
-    "last_error": "The last attempt's error: a code or a status, never the "
+    "last_error": "The last attempt's error, or `no_room` when it last waited for the "
+    "organization's attempts for the hour: a code or a status, never the "
     "receiver's words, except a relay's reply to an email with every address "
     "replaced.",
     "confirmed_by": "Who accepted it, once `sent`: `receiver` (the webhook or "
     "Slack answered 2xx) or `relay` (the mail relay took it; whether the mailbox "
     "got it is never known). null otherwise.",
     "next_attempt_at": "While `pending`: when it is tried next. It may be after "
-    "`retry_until` when the receiver asked to wait longer. null otherwise.",
+    "`retry_until`: the receiver asked to wait longer, or the organization's "
+    "attempts for the hour are used up. With `last_error` `no_room` it waits its "
+    "turn for them, and is looked at again by then. null otherwise.",
     "retry_until": "While waiting and once tried: when its retry window ends; an "
     "attempt failing after that ends it `failed`.",
-    "expires_at": "While waiting: when it ends `expired` if it was never claimed.",
+    "expires_at": "While waiting: when it is given up as `expired`, if no attempt "
+    "starts before.",
     "fallback": "Whether it went to a fallback destination. Always false: fallback "
     "routes are not built yet.",
 }

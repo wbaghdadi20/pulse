@@ -9,11 +9,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 
 from accounts.models import User
 from core.db import database_clock
-from notifications import deliveries, ping, services, sweep, tasks
+from notifications import deliveries, lines, ping, services, sweep, tasks
 from notifications.models import (
     AttemptOutcome,
     Delivery,
@@ -361,3 +361,35 @@ def test_a_ping_written_while_a_record_holds_the_destination_waits_and_wins(
 
     destination.refresh_from_db()
     assert (destination.last_outcome, destination.last_ping_status_code) == ("ok", 200)
+
+
+def test_the_sweep_waits_for_no_row_of_the_line_that_somebody_holds(
+    committed, published
+):
+    """A deletion locks a destination's deliveries by id, the line has another order:
+    waiting for each other, one of the two would be ended."""
+    now, destination = database_clock(), create_destination()
+    held, free = pending(destination, "report:1"), pending(destination, "report:2")
+    soon = now + timedelta(minutes=10)
+    Delivery.objects.update(last_error="no_room", next_attempt_at=soon)
+    swept: list[Any] = []
+
+    def sweeps() -> None:
+        try:
+            swept.append(inside(committed, lambda: lines.keep_the_line(now))())
+        finally:
+            connection.close()
+
+    other = threading.Thread(target=sweeps)
+    with transaction.atomic():
+        deliveries.skip_pending(
+            Delivery.objects.filter(pk=held.pk), Reason.DESTINATION_DELETED
+        )
+        other.start()
+        other.join(timeout=10)
+        assert swept == [None], "the sweep waits for a row"
+
+    held.refresh_from_db()
+    free.refresh_from_db()
+    assert (held.status, held.next_attempt_at) == ("skipped", soon)
+    assert free.next_attempt_at == now + timedelta(hours=1)

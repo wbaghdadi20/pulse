@@ -108,8 +108,8 @@ target: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 | `redis`    | Celery's queue (db 0), status page cache, check locks and rate limit counters (db 1); kept in the `redisdata` volume | not published |
 | `worker`   | Celery worker: runs the checks, the periodic jobs (the hourly roll-up, the nightly clean-ups and the purge) and the mail that is not an alert (invitations, password resets, password and second-factor notices) | no port |
 | `deliveries` | Celery worker on the queue `deliveries`: sends each delivery to its destination (_Alert destinations_) | no port |
-| `scheduler` | Celery worker on the queue `scheduler`: runs the tick, which queues the checks that are due | no port |
-| `beat`     | Celery beat: the clock; sends the tick every 10 s, the delivery sweep every minute and the periodic jobs at their times | no port |
+| `scheduler` | Celery worker on the queue `scheduler`: runs the tick, which queues the checks that are due, and wakes alerts that wait for a full hour | no port |
+| `beat`     | Celery beat: the clock; sends the tick every 10 s, the delivery sweep and `wake_the_lines` every minute and the periodic jobs at their times | no port |
 | `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
 | `mailpit`  | catches every mail Pulse sends ([docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail)); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
 | `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
@@ -1364,13 +1364,16 @@ holds back another.
   waited for, up to 60 minutes. The body of an answer is never read.
 - **Order and pace.** One incident's notifications reach a destination in order:
   its ending waits for its opening. One delivery at a time per destination, two at
-  a time per organization, 600 attempts an hour per organization.
+  a time per organization, 600 attempts an hour per organization. Past the 600 a
+  delivery waits for its turn, the oldest first, even after its retry window
+  ended: late, not given up. A newer one goes first when the older one's destination
+  is still busy with another. An attempt that fails after the window ends it.
 - **Not sent.** A delivery older than `PULSE_DELIVERY_MAX_AGE_HOURS` is `expired`; one
   whose destination was deleted or switched off is `skipped`; one whose URL now
   resolves to a private address, or whose secrets no configured key opens, fails
   with nothing sent. DEBUGGING.md, _An alert did not reach a destination_, reads
   why. `failed` means it was tried and refused, or tried until its window ended;
-  `expired` means it was never tried in time.
+  `expired` means it waited past its age limit: never tried, or not again in time.
 - **Unsent deliveries.** Every minute, the `deliveries` container sweeps each
   organization. It queues again the deliveries whose queue message was lost: one
   `pending` for 2 minutes past its time, or `sending` with a lease that ran out (its
@@ -1415,9 +1418,9 @@ The owner and admins read it; a member gets `403`, and so does every API key
   it; whether the mailbox got it is never known, and bounces and read receipts are
   not seen); while waiting, `next_attempt_at` (the next try), `retry_until` (the
   end of the retry window, once tried) and `expires_at` (when it is given up if
-  never claimed). `next_attempt_at` can be after `retry_until`: a receiver's
-  `Retry-After` past the window is waited for once. `fallback` is always `false`
-  until fallback routes exist. `monitor_id` names the monitor it is about, still
+  no attempt starts before). `next_attempt_at` can be after `retry_until`: a
+  receiver's `Retry-After` past the window is waited for once, and the hourly limit
+  until it has room. `fallback` is always `false` until fallback routes exist. `monitor_id` names the monitor it is about, still
   once a purge removed the monitor; `content_purged_at` says when that purge
   removed what it said.
 - **Sending one again.** `POST /t/<slug>/deliveries/<id>/retry/` sends a `failed` or
@@ -2461,7 +2464,8 @@ beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), 
 
 - **beat** is the clock. It never runs tasks; it puts one message on the queue
   every 10 seconds. Run exactly one: two beats queue everything twice.
-- **scheduler** runs the tick alone, on the queue `scheduler`, one at a time: a
+- **scheduler** runs the tick on the queue `scheduler`, one at a time, and once a minute
+  the short run that wakes alerts waiting for a full hour (`wake_the_lines`): a
   stopped `scheduler` and a stopped `worker` fail different signals
   ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)). Its log has the
   `queued N checks` line of every tick.

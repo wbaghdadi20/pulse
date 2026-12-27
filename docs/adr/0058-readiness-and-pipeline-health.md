@@ -382,6 +382,9 @@ logged at WARNING. `/ready` is unchanged.
   `queued N checks` lines in `scheduler`'s log against their times): the claim needs
   splitting before a second tick container would help, since two would claim the same
   organizations in turn.
+- `lines_left` in `scheduler`'s log run after run (ADR 0054: the run that wakes those in
+  line for a full hour shares this queue, about 2 s a minute at most): it needs a
+  container of its own.
 - `scheduler`'s memory under a tick passes 200m of its 256m default.
 - Monitors go stale on status pages while `checking` stays `ok`, or `run_check`
   messages expire unrun (the worker's log): then a signal for the queue's backlog,

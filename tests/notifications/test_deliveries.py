@@ -934,7 +934,7 @@ def test_an_organization_sends_two_at_once_and_others_are_not_held_up(
         assert theirs.status == DeliveryStatus.SENT
 
 
-def test_past_the_hourly_limit_a_delivery_waits_for_a_slot(
+def test_past_the_hourly_limit_a_delivery_waits_for_room(
     acme, general, clock, send, monkeypatch, receiver
 ):
     monkeypatch.setattr(limits, "limits_of", lambda org: Limits(deliveries_per_hour=2))
@@ -951,9 +951,58 @@ def test_past_the_hourly_limit_a_delivery_waits_for_a_slot(
     assert (third.status, third.attempts, third.last_error) == (
         DeliveryStatus.PENDING,
         0,
-        "rate_limited",
+        "no_room",
     )
-    assert third.next_attempt_at == START + timedelta(hours=1)
+
+
+@pytest.fixture
+def two_an_hour(monkeypatch):
+    monkeypatch.setattr(
+        deliveries, "limits_of", lambda org: Limits(deliveries_per_hour=2)
+    )
+
+
+def a_retry_that_waits_past_its_window(general, oncall, receiver, clock, send):
+    """Refused once, then the hour is full until 30 minutes after its window ends."""
+    receiver.answer(GENERAL, httpx.Response(503), httpx.Response(200))
+    delivery = only(notify([general]))
+    send(delivery)
+    send(only(notify([oncall], dedup_key="report:8")))
+    due(delivery, clock)
+    send(delivery)
+    return delivery
+
+
+def test_a_retry_waits_for_room_past_its_window_and_is_sent(
+    general, oncall, receiver, clock, send, two_an_hour
+):
+    delivery = a_retry_that_waits_past_its_window(
+        general, oncall, receiver, clock, send
+    )
+
+    assert (delivery.status, delivery.last_error) == ("pending", "no_room")
+    due(delivery, clock)
+    send(delivery)
+
+    assert (delivery.status, delivery.attempts) == (DeliveryStatus.SENT, 2)
+
+
+def test_a_retry_refused_after_its_wait_past_its_window_ends(
+    general, oncall, receiver, clock, send, two_an_hour
+):
+    delivery = a_retry_that_waits_past_its_window(
+        general, oncall, receiver, clock, send
+    )
+    receiver.answer(GENERAL, httpx.Response(503))
+
+    due(delivery, clock)
+    send(delivery)
+
+    assert (delivery.status, delivery.reason, delivery.attempts) == (
+        DeliveryStatus.FAILED,
+        Reason.RETRY_WINDOW_ENDED,
+        2,
+    )
 
 
 def test_a_message_for_a_delivery_already_ended_or_in_flight_does_nothing(

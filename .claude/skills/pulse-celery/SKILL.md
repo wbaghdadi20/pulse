@@ -65,7 +65,8 @@ and no retry (ADR 0061); one whose schema the purge drops while it runs stops at
 5. README "Scheduled checks and alerts" or docs/OPERATIONS.md "Data retention" says what it does and how to run it by hand.
 
 Queues (`CELERY_TASK_ROUTES`): the tick, `monitors.tasks.enqueue_due_checks`, goes to `scheduler`, taken only by the
-`scheduler` container (one process; ADR 0058); `notifications.tasks.*` to `deliveries` (ADR 0054), the sweep
+`scheduler` container (one process; ADR 0058), with the short `wake_the_lines` (every 60 s, `expires` 55 s, about
+2 s at most; ADR 0054); the other `notifications.tasks.*` to `deliveries` (ADR 0054), the sweep
 `sweep_deliveries` included (every 60 s, `expires` 60 s: it runs only while that queue is short, ADR 0062); every other task
 to the default queue, which `worker` takes. A
 message's queue follows its own task's route, never the queue of the task that sent it. A task on a new queue needs
@@ -105,6 +106,8 @@ without end (ADR 0045, D8). `SoftTimeLimitExceeded` is a reason to retry, as in 
 (timeouts: its writer may be the worker's main process). The tick sets the first before it publishes; the
   `task_postrun` and `task_failure` receivers for `run_check` (`monitors/tasks.py` `a_check_ended`) set the second and
   delete the first. `/ready/pipeline`'s `checking` reads them (ADR 0058).
+  So are `line:{schema}`, `lines:visited:{schema}`, `lines:running` and `lines:round` (`notifications/marks.py`, ADR 0054), in the `ratelimit`
+  cache: one run reads the mark of every organization.
 - Locks (ADR 0008): `monitors.locks.acquire(key, ttl_s)` and `release(key, token)`, which deletes only its own token.
   The TTL outlives the task's hard limit. Locks are for one-at-a-time across processes; rules between rows belong to
   the database.

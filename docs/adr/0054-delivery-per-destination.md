@@ -124,13 +124,13 @@ again 2 s later):
 6. The destination deleted or inactive: `skipped` with that reason.
 7. A delivery to the same destination with the same ordering key and a lower
    sequence still `pending` or `sending`: wait; it is queued when that one ends.
-8. Pacing: another delivery to this destination in flight, or
+8. `deliveries_per_hour` (600) attempts started in the last hour, or others in line for
+   room: it joins the line (`last_error` `no_room`), past its retry window too
+   (amended 2026-12-27, _The hourly limit delays, it never ends a delivery_).
+9. Pacing: another delivery to this destination in flight, or
    `concurrent_deliveries` (2) of the organization's: queued again in 2 s, not an
    attempt; its `next_attempt_at` set to the claim's time, so the sweep sees a
    message on its way ([ADR 0062](0062-unsent-deliveries.md) D9).
-9. `deliveries_per_hour` (600) attempts started in the last hour: due when the
-   oldest leaves the hour (`last_error` `rate_limited`), or `failed`
-   (`rate_limited`) if that is past its retry window.
 10. Otherwise `sending`, a new lease token, `attempts` and `cycle_attempts` up by
     one, the cycle's start set if unset, and the attempt row inserted.
 
@@ -195,6 +195,114 @@ retry is capped at the window's end, so the last attempt falls on it: a receiver
 refusing for the whole window ends at 30 minutes, not up to 35. A system check
 refuses a window longer than the age limit (`pulse.E036`).
 
+### The hourly limit delays, it never ends a delivery
+
+Amended 2026-12-27. Until then a delivery whose next place in the hour fell after its retry window
+ended `failed` (`rate_limited`). When many monitors go down together and their
+receiver is down too, the retries use the hour's 600 attempts within minutes, every
+next place is then about an hour after the outage, past every window, and the alerts
+were given up although the receiver had come back. Run through the delivery code on a
+pinned clock, one receiver answering 503 and then 200, 100 deliveries at once:
+
+| The receiver is back after | Ended `rate_limited` before | Now |
+|---|---|---|
+| 7 min | 81 of 100 | all sent, the last after 60 min; 681 attempts |
+| 12 min | 100 of 100 | all sent, the last after 60 min; 700 attempts |
+
+| Option | Gives | Costs |
+|---|---|---|
+| End it at once, as before | nothing late | alerts lost by a limit of Pulse's own, with the receiver well again |
+| **Wait for a place, past the window too (chosen)** | nothing is given up without a last try | an alert can come an hour late, more when the hour stays full; it says how late it is |
+| Leave the limit out for retries | no wait | a failing receiver gets attempts without a bound |
+
+What still ends a waiting delivery: once it gets its place after its window, that
+attempt is its last, sent or `failed`; if it never gets one, its age limit
+(`PULSE_DELIVERY_MAX_AGE_HOURS`, `expired`), read at every claim before the hour.
+`rate_limited` stays a reason: rows ended that way are kept, and the previous release
+writes it.
+
+Those that wait stand in one line for each organization. Before, all came due at the
+next free place: every one woke for it, one got it, and the claims grew with the square
+of their number, on the organization's lock and in the queue every organization shares.
+
+| Option | Gives | Costs |
+|---|---|---|
+| All wake at the next free place, as before | no rule | the figures below |
+| Each is promised a place, an hour after an attempt made or promised | no job looks for places | a promise goes stale: when those ahead end unsent (their destination deleted), the ones behind wait hours beside an empty hour, or expire; one that comes a few ms early loses its place |
+| The sweep alone wakes the oldest | least code | an hour used up within a minute comes free within a minute: 600 woken together claim every 2 s for pacing, or a few a minute take hours |
+| **A line: each message that is done wakes the next, a run each minute wakes the first (chosen)** | nothing is stored that can go stale; at most `concurrent_deliveries` are awake | a place that time frees waits up to a minute for the run; one or two more queries for each message |
+
+- **In line**: `pending`, `last_error` `no_room`, and no message. No column. A delivery
+  joins when it finds the hour full, or others in line, so none is passed.
+- **Woken**: the oldest first, one for each destination with none under way, while the
+  hour has room and fewer than `concurrent_deliveries` are being sent or woken. A new
+  alert therefore goes at once when those ahead wait for a slow receiver. The claim
+  still decides.
+- **When**: after each message, and once a minute, by `wake_the_lines` (below).
+- **Behind an earlier one**: an ending whose opening was sent again by hand is not in
+  line until that opening ends. It would hold the place its opening needs, and a lost
+  message would leave the two waiting for each other.
+- `next_attempt_at` of one in line is only when it is looked at again at the latest. The
+  run moves it on, so it never looks overdue; it is at most an hour ahead, so a
+  release that does not know the line sends it by its own rule. At its age limit it ends
+  `expired`.
+
+**What sees the room that time makes.** In an organization whose hour is full nothing is
+sent, so no message ends there to wake the next.
+
+| Option | Gives | Costs |
+|---|---|---|
+| The sweep, on the queue `deliveries` | no new task | while other organizations keep that queue over a minute deep, the sweep's message expires (ADR 0062) and the line stands still. Run: 0 attempts of a full line in about 330 s |
+| A queue and a container of its own | waits for nobody | one more container for a run of milliseconds |
+| **`wake_the_lines` on the queue `scheduler` (chosen)** | the queue is short: only the tick is on it | that queue times everybody's checks, so the run must be short |
+
+So that it stays short and safe there:
+
+- **It visits only organizations that may have a line.** Redis holds a mark for one
+  found empty; a delivery that joins the line replaces the mark when it commits. No mark
+  means "not known", so what Redis loses costs one more look. A mark lives an hour: one
+  that a failed write left wrong costs at most that.
+- **It stops after 2 s** (`lines_left` in the log), and the next run goes on with those it
+  left: nobody is visited again before everyone was. A visit is written down before it is
+  made, so a run that is killed (hard limit 10 s) goes on with the others.
+- **Two runs never overlap**: a key in Redis that lives a little longer than the hard
+  limit. The message expires before the next one is sent.
+
+Measured with the real `beat` and `scheduler` on a laptop. `beat` sends both messages at
+the same moment, so once a minute the tick waits for the whole run (3 runs each; the first
+finds no marks). "All": every organization has a full hour and 5 in line.
+
+| Organizations | With a line | The tick starts late by: first run, then | The tick itself takes |
+|---|---|---|---|
+| 100 | none | 0.3 s, 0.02 s | 0.3 s |
+| 100 | 10 | 0.3 s, 0.1 s | 0.2 s |
+| 100 | all | 0.8 s, 0.9 s | 0.2 s |
+| 1,000 | none | 2.0 s, 0.4 s, 0.02 s | 2.1 to 2.6 s |
+| 1,000 | 10 | 1.9 s, 0.1 s | 1.9 to 2.5 s |
+| 1,000 | all | 2.0 s each | 2.2 s |
+
+So the 2 s are no more than what the tick itself takes to reach its last organization at
+1,000, and with it stay below the 10 s after which a tick is dropped. With all 1,000
+waiting, a run reaches about 200, and each organization is visited every 5 minutes.
+
+Run through the delivery code on a pinned clock, messages 5 to 50 ms late, all sent in
+order:
+
+| Waiting | Claims before | Now |
+|---|---|---|
+| 60 (60 an hour) | 1,890 | 120 |
+| 150 (600 an hour) | 11,475 | 300 |
+| 1,000 (600 an hour) | about 500,000, calculated | 2,000 |
+| 1,000, the hour used up within a minute | not run | 2,000 |
+
+With 1,000 waiting in one organization, a second organization's 18 new deliveries started
+after 10 s at the median before (6 had not started when the 40 s ended), and after
+0.007 s now, 0.02 s at most: 4 processes on a laptop, the real claims, an in-memory
+queue. Waking one costs 11 ms with 1,000 in line and 25 ms with 10,000.
+
+No message is queued for longer than 30 minutes: the broker gives out a second copy of
+one held for an hour. One due later (a `Retry-After`) is looked at on the way.
+
 ### Which answers end at once (webhook)
 
 2xx sent. A redirect (`redirect_refused`, never followed), 400, 405, 410, 413, 415
@@ -246,7 +354,10 @@ takes only the destination, `FOR NO KEY UPDATE`. A manual retry (amended
 order (destination and ordering key) `FOR NO KEY UPDATE` in id order, and no claim
 lock: a claim of the same order waits for it, or it for the claim. `change_destination` and
 `delete_destination` take the destination (`FOR NO KEY UPDATE`), then update its
-deliveries. `FOR SHARE` conflicts with `FOR NO KEY UPDATE`, so a claim and a
+deliveries. The line's two writers, waking the next and the run's move of
+`next_attempt_at`, take many delivery rows and no destination, in the line's order and
+not by id: with `SKIP LOCKED`, so they wait for nobody and cannot deadlock; a row left
+out is taken by the next one. `FOR SHARE` conflicts with `FOR NO KEY UPDATE`, so a claim and a
 destination change wait for each other: no attempt starts after a switch-off or a
 deletion commits. One claimed first reads its row once more right before the
 request (amended 2026-12-16, with ADR 0059): still `sending` with its lease token, the lease not passed on the
@@ -451,6 +562,8 @@ release drops the three columns and the stub (the contract half).
 - An organization sends at most 2 deliveries at once, one per destination: a burst
   to many destinations is sent in turn, each claim refused for pacing tried again
   2 s later.
+- Retries to a receiver that is down use up the hour, so a new outage waits too, a
+  working receiver's as well.
 - Order holds within one ordering key and destination only.
 - "Sent" means the receiver or relay accepted it; a later bounce is not seen.
 - An ending can reach a receiver that did not keep its opening (an attempt it
@@ -477,6 +590,8 @@ release drops the three columns and the stub (the contract half).
   longer window, or one per destination.
 - `deliveries` is measured as a bottleneck (queue depth, claims refused for pacing,
   claim lock waits): more processes, or pacing per destination only.
+- `delivery_rate_limited` lines in an organization whose receiver is failing: its
+  retries hold back other alerts, and need a rule of their own.
 - A customer needs more than 2 deliveries of one organization at once: raise
   `concurrent_deliveries` for it once limits are stored per organization.
 - `rate_limited` email attempts of several organizations in one minute, or
