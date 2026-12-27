@@ -221,7 +221,7 @@ since the upgrade their access back.**
 **A receiver written for v0.2.0 refuses everything v0.3.0 sends until it has a new secret.** Whoever runs one makes
 these changes; the first two steps come before the upgrade.
 
-1. **Before: teach it the new requests, and keep the old check.** A request with a `webhook-id` header is v0.3.0's:
+1. **Before: teach it the new requests, and keep the old check.** A request with an `X-Pulse-Timestamp` header is v0.3.0's:
    check it with the new secret only. One without is v0.2.0's: check it with `PULSE_WEBHOOK_SECRET` only.
    [The signature](#the-signature) has both in one function, and what to drop repeats by. The other changes to accept
    are listed below.
@@ -279,10 +279,11 @@ What changed in a request:
 | | v0.2.0 | v0.3.0 |
 | --- | --- | --- |
 | Sent to | `PULSE_WEBHOOK_URL`, for every organization | each webhook destination of the organization |
-| Signed with | `PULSE_WEBHOOK_SECRET` | the destination's own secret ([The signature](#the-signature)) |
-| `webhook-id` header | none | the delivery's id, the same on every attempt. It is not signed: drop a repeat by `organization_id` and `alert_id` as before, which are, and a repeated `ping` by its `delivery_id` |
+| Signed with | `PULSE_WEBHOOK_SECRET` | the destination's own secret |
+| What is signed | the body: `X-Pulse-Signature: <hex>` | the time and the body: `X-Pulse-Signature: v1=<hex>`, over the new header `X-Pulse-Timestamp`, a dot and the body ([The signature](#the-signature)) |
+| Drop a repeat by | `organization_id` and `alert_id` | the body's `delivery_id`, the same on every attempt; the new `webhook-id` header says it too, unsigned |
 | `event` | `incident.opened`, `incident.resolved` | also `incident.closed` (the monitor was deleted: end the alert as for `incident.resolved`; `downtime_seconds` is null) and `ping` (a test: answer 2xx and do nothing) |
-| Fields of an incident's event | | two more, `closed_reason` and `incident_state`; none is gone or renamed |
+| Fields of an incident's event | | more: `version` (1), `event_id`, `occurred_at`, `delivery_id`, `attempt`, `fallback`, `closed_reason` and `incident_state`; none is gone or renamed |
 | An `incident.opened` sent again after the incident ended | `resolved_at` and `downtime_seconds` were filled in | both stay null; `incident_state` says `resolved` or `closed` |
 | Fields of a `ping` | | `version`, `event`, `delivery_id`, `organization_id`, `organization`, `destination_id`, `sent_at`: no monitor and no incident |
 | Answers 400, 405, 410, 413, 415, 422 and redirects | sent again, 5 attempts in all | final: never sent again by itself. Answer 503 for "not now" |
@@ -293,34 +294,46 @@ Accept fields and `event` values you do not know: more may be added. Every field
 
 #### The signature
 
-`X-Pulse-Signature` is still the hex HMAC-SHA256 of the raw body; only the key is new. The key is the destination's
-whole `secret` as answered, `whsec_` included: do not decode it. In Python, a receiver that takes both releases during
-the upgrade:
+The HMAC-SHA256 is now of `X-Pulse-Timestamp`, a dot and the raw body, and a request more than 5 minutes old is refused,
+so a captured one cannot be sent again later. The key is the destination's whole `secret` as answered, `whsec_` included:
+do not decode it. Why, and every id: [README → Receiving alerts](../../README.md#receiving-alerts). In Python, a receiver
+that takes both releases during the upgrade:
 
 ```python
 import hashlib
 import hmac
 import json
+import time
+
+WINDOW_S = 300
 
 
 def received(headers, raw_body, old_secret, new_secret, organization_id):
     """The alert and the id to drop its repeats by; an exception for a request to refuse
     with 401. A secret you do not have: None. `organization_id`: whose secret the new
     one is."""
-    is_new = "webhook-id" in headers
+    timestamp = headers.get("X-Pulse-Timestamp")
+    is_new = timestamp is not None
     secret = new_secret if is_new else old_secret
     if not secret:
         raise ValueError("no secret to check it with")
-    expected = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
-    given = headers.get("X-Pulse-Signature", "")
-    if not hmac.compare_digest(expected.encode(), given.encode()):
+    signed = timestamp.encode() + b"." + raw_body if is_new else raw_body
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    if is_new:
+        expected = f"v1={expected}"
+    given = headers.get("X-Pulse-Signature", "").split(",")
+    if not any(
+        hmac.compare_digest(expected.encode(), g.strip().encode()) for g in given
+    ):
         raise ValueError("bad signature")
+    if is_new and abs(time.time() - int(timestamp)) > WINDOW_S:
+        raise ValueError("stale timestamp")
     alert = json.loads(raw_body)
     if is_new and alert["organization_id"] != organization_id:
         raise ValueError("another organization's alert")
-    if "alert_id" in alert:
-        return alert, f"{alert['organization_id']}/{alert['alert_id']}"
-    return alert, alert["delivery_id"]
+    if is_new:
+        return alert, alert["delivery_id"]
+    return alert, f"{alert['organization_id']}/{alert['alert_id']}"
 ```
 
 `headers` ignores the case of names, as every web framework's do; `raw_body` is the bytes received, before any parsing.

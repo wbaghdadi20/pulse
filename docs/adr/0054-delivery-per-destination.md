@@ -309,8 +309,8 @@ ignored.
 
 Receivers may see a repeat: a worker killed after sending and before recording, a
 lease taken over, a manual retry later (ADR 0063: a new cycle on the same row).
-Every repeat carries the same `webhook-id`;
-receivers drop repeats by it (README).
+Every repeat carries the same `webhook-id`, and a webhook's body the same value, signed,
+as `delivery_id`: receivers drop repeats by that (README).
 
 ## Slack and email
 
@@ -483,7 +483,7 @@ Repeats are dropped by the body's `delivery_id`. It equals `webhook-id`, but tha
 is not signed: inside the window, a captured request under another `webhook-id` would
 pass a receiver that reads only the header.
 
-**The change breaks receivers of releases up to 0.3**, which compare the whole header with
+**The change breaks receivers written for v0.2.0**, which compare the whole header with
 the body's digest.
 
 | Option | Gives | Costs |
