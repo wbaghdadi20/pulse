@@ -139,7 +139,8 @@ and ADR 0054's "Lock order" says so.
 
 `notifications.tasks.ping_destination(destination_id, ping_id)` on the `deliveries`
 queue, with the hard time limit of the destination's type. It reads the destination
-again and skips one deleted or inactive since; it sends through the same strategy as
+again and skips one deleted or inactive since (once, at its start: a switch-off right
+after can still let the test out, which carries no incident data); it sends through the same strategy as
 a delivery (the same address checks, signature, timeout and mail limits) and writes
 `last_ping_*` and the health in one short transaction under the destination's lock.
 
