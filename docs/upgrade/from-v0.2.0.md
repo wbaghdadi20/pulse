@@ -47,8 +47,8 @@ since the upgrade their access back.**
   or an answer only as fast as its client reads, lets a few such clients stop the API, v0.2.0's too. nginx is right by
   default; what any proxy must do: [DEPLOY.md → TLS in front of Pulse](../DEPLOY.md#tls-in-front-of-pulse). The shipped
   proxy does it.
-- **The shipped proxy limits what passes**: a body over 64 KiB is a 413, which only a monitor's very long `assertions`
-  reached; and its own errors are JSON. It speaks HTTP/1.1 only: browsers and usual clients follow by themselves, a client
+- **The shipped proxy refuses a body over 64 KiB itself**, with the `413` the API now gives too
+  ([below](#application-and-api)); and its own errors are JSON. It speaks HTTP/1.1 only: browsers and usual clients follow by themselves, a client
   set to HTTP/2 only fails.
 - **`PULSE_PROXY_MEMORY` is now `384m`** by default, `128m` before; an existing `.env` keeps its own value: change it. It is
   a limit, not a reservation (about 53 MB in ordinary use). Limit the connections of one address in the firewall in front

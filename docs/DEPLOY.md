@@ -205,7 +205,7 @@ What the proxy must do:
   request reaches it only once its whole body has arrived, and an answer is taken from it at
   once, however slowly its client reads. nginx does both unless `proxy_request_buffering` or
   `proxy_buffering` is `off`; Caddy does neither until told to (`deploy/Caddyfile`);
-- refuse a body over 64 KiB (the API's largest documented one is 29 KB), and give up on a client
+- refuse a body over 64 KiB, as the API does (the longest it takes is 40 KB), and give up on a client
   that takes more than 30 seconds to send a body, or 2 minutes to read an answer;
 - limit the connections of one client address and, over HTTP/2, the requests of one connection
   (nginx: `limit_conn`, `http2_max_concurrent_streams`);

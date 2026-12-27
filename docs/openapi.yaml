@@ -112,9 +112,9 @@ info:
 
     ## Errors
 
-    Every error answer is JSON. The proxy in front of Pulse can add its own: `413` to a
-    body over 64 KiB, which no valid request reaches, `502` while Pulse is down, and `503`
-    for `/docs`, `/schema` and `/static/` while Pulse is busy, each with a `detail` from
+    Every error answer is JSON. The proxy in front of Pulse can add its own: the `413`
+    below, before Pulse sees the request, `502` while Pulse is down, and `503` for
+    `/docs`, `/schema` and `/static/` while Pulse is busy, each with a `detail` from
     the proxy Pulse ships. It closes the connection of a client that
     takes over 30 seconds to send a body, or stops reading an answer for 15.
 
