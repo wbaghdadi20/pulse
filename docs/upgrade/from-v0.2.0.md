@@ -4,7 +4,8 @@
 
 **One new required variable, `PULSE_SECRETS_KEY`, and two to remove; alerts no longer go to `PULSE_WEBHOOK_URL`;
 the API is not backward-compatible with v0.2.0 for an installation that sends mail. No planned stop: migrate
-first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one)).**
+first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one)). A rollback gives people removed
+since the upgrade their access back.**
 
 ### Configuration
 
@@ -272,6 +273,94 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 - **Rolling back to v0.2.0 keeps the new tables and columns**, and v0.2.0 ignores them. What v0.2.0 then does
   with soft-deleted monitors, deleted organizations, emptied destinations and slug holds, and why none of those
   migrations is unapplied, is in [README → Rolling back](../../README.md#rolling-back).
+- **Before a rollback to v0.2.0, list who was removed.** v0.2.0 does not know that a
+  membership ended: after a rollback, and for the moments both releases run during an
+  upgrade, a removed person is a member again. A deactivated account stays closed: its
+  password is gone too. Print them, on the host, from Pulse's checkout:
+
+  ```bash
+  deploy/release compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<'SQL'
+  SELECT o.slug, u.email, u.is_active, m.user_id, m.id, m.role, m.removed_at, back.role AS back_as
+  FROM memberships m
+  JOIN users u ON u.id = m.user_id
+  JOIN organizations o ON o.id = m.organization_id
+  LEFT JOIN memberships back ON back.user_id = m.user_id
+    AND back.organization_id = m.organization_id AND back.removed_at IS NULL
+  WHERE m.removed_at IS NOT NULL
+  ORDER BY o.slug, u.email;
+  SQL
+  ```
+
+  Each has the access of `role` again, also who came back with another role
+  (`back_as`), but for the deactivated (`is_active` is `f`), who cannot log in.
+  v0.2.0 cannot remove them, so keep the time it runs short.
+
+  **Where `back_as` is `owner`, act before the rollback**: v0.2.0 reads that person's old
+  role, so nobody there could do what only an owner may. They transfer the ownership
+  first (`POST /t/<slug>/ownership/`) to an admin who is not on the list. With no such
+  admin, the organization has no owner's access until v0.3.0 runs again.
+
+  **While v0.2.0 runs, each organization's owner makes every `admin` on the list a
+  member**: `PATCH /t/<slug>/members/<id>/` with `{"role": "member"}`, `<id>` from the
+  list. They then read, and change nothing. Never transfer the ownership to one of them.
+- **Once v0.3.0 runs again after a rollback, clear what is left from it.** The
+  people removed before are out again, but what they made, and what was given to them,
+  stays: an invite or an API key they made works, a monitor may have them as contact and
+  a team as a member. Removing them again answers 404 and clears nothing. List it, with
+  the time v0.2.0 started, in UTC, in the first line:
+
+  ```bash
+  deploy/release compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<'SQL'
+  \set since '<YYYY-MM-DD HH:MM>'
+  SELECT format($$
+    SELECT %1$L AS organization, u.email, 'is the contact' AS what, 'monitor' AS type, c.id, m.id AS membership_id
+      FROM %2$I.monitors c JOIN memberships m ON m.id = c.contact_id JOIN users u ON u.id = m.user_id
+      WHERE m.removed_at IS NOT NULL
+    UNION ALL
+    SELECT %1$L, u.email, 'is in', 'team', t.team_id, m.id
+      FROM %2$I.team_members t JOIN memberships m ON m.id = t.membership_id JOIN users u ON u.id = m.user_id
+      WHERE m.removed_at IS NOT NULL
+    UNION ALL
+    SELECT %1$L, u.email, 'made', 'invite', i.id, NULL
+      FROM invites i JOIN users u ON u.id = i.created_by_id
+      WHERE i.organization_id = %4$s AND i.created_at >= %3$L AND EXISTS (
+        SELECT FROM memberships m
+        WHERE m.user_id = u.id AND m.organization_id = i.organization_id AND m.removed_at < i.created_at)
+    UNION ALL
+    SELECT %1$L, u.email, 'made', 'api_key', k.id, m.id
+      FROM %2$I.api_keys k JOIN memberships m ON m.id = k.created_by_id JOIN users u ON u.id = m.user_id
+      WHERE k.created_at >= %3$L AND m.removed_at < k.created_at
+    $$, slug, schema_name, :'since' || ' UTC', id)
+  FROM organizations WHERE purged_at IS NULL AND schema_name <> 'public' ORDER BY slug \gexec
+  SQL
+  ```
+
+  It prints one table per organization. The `made` lines are the invites and API keys
+  these people made since then; for one who came back, their own work too. The owner or
+  an admin of the organization clears each:
+
+  | Line | What clears it |
+  | --- | --- |
+  | `is the contact` | `DELETE /t/<slug>/monitors/<id>/contact/`, or `PUT` with the new contact. A 404: the monitor is deleted. Restore it (`POST /t/<slug>/monitors/<id>/restore/`), clear the contact, then delete it again (`DELETE /t/<slug>/monitors/<id>/`) |
+  | `is in` | `DELETE /t/<slug>/teams/<id>/members/<membership_id>/` |
+  | `made`, `invite` | `DELETE /t/<slug>/invites/<id>/`. A 404: it was used, revoked or has expired. Look in `GET /t/<slug>/members/` for someone they invited (`invited_by`) who should not be there |
+  | `made`, `api_key` | `DELETE /t/<slug>/api-keys/<id>/` |
+
+  Run it again: no `is the contact` and no `is in` is left. The `made` lines stay.
+
+  **The list cannot show a monitor or a team they created, changed or deleted**: v0.2.0
+  has no audit log. Ask each organization's owner to look through theirs. What v0.2.0 logs
+  with who did it is a change of a role, an invite, an API key, a team's people or a
+  monitor's contact, and a team's deletion. Those lines go with the `api` container, so
+  keep them before you upgrade again:
+
+  ```bash
+  deploy/release compose logs --no-log-prefix api | grep '"action":' > rollback-changes.log
+  ```
+
+  `actor_id` is the `user_id` of the first list; for a contact, `actor_membership_id` is its `id`.
+- **`make restore-tenant` refuses a dump made before the upgrade**: its shared tables
+  differ. `make restore` takes it whole.
 
 ## Deprecated
 

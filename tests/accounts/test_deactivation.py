@@ -147,7 +147,7 @@ def test_a_password_checked_just_before_opens_no_session(carol, owners):
 
 
 def test_the_previous_release_opens_it_to_nobody_either(carol, owners, mail_on):
-    """v0.3.0 does not read is_active: to it, every account is active."""
+    """It does not read is_active: to it, every account is active."""
     assert log_in(PASSWORD).status_code == 200
     deactivate()
     User.objects.filter(pk=carol.pk).update(is_active=True)
