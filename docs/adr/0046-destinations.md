@@ -151,7 +151,8 @@ allow every name made of its letters.
   The migration adds a table only, so the previous release runs on it (ADR 0041).
 - **Credentials** (`notifications/secrets.py`): a JSON object, `{"url", "secret"}`
   for a webhook and `{"url"}` for Slack, sealed as one token; email has none. A
-  webhook's signing secret is `whsec_` and 32 random bytes in URL-safe base64.
+  webhook's signing secret is `whsec_` and 32 random bytes in base64 (URL-safe and
+  without padding until [ADR 0074](0074-standard-webhooks.md)).
 - **Re-encryption** (`manage.py reencrypt_secrets`, `make reencrypt-secrets`):
   public first, for shared models, then every organization oldest first, whatever
   its state. Batches of 500 rows, each its own transaction, under

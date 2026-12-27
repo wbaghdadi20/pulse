@@ -1,12 +1,12 @@
-import hashlib
-import hmac
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest import mock
 
 import httpx
 import pytest
+from standardwebhooks import Webhook, WebhookVerificationError
 
 from core import outbound
 from notifications import deliveries, services, sweep, tasks
@@ -101,11 +101,16 @@ def secret_of(destination: Destination) -> str:
 
 
 def verifies(request: httpx.Request, secret: str) -> bool:
-    """As a receiver checks it, written apart from notifications.signing: any `v1`
-    value matches over the timestamp, a dot and the raw body."""
-    signed = request.headers["X-Pulse-Timestamp"].encode() + b"." + request.content
-    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
-    return f"v1={expected}" in request.headers["X-Pulse-Signature"].split(",")
+    """As a receiver checks it, with the Standard Webhooks reference library, on a
+    clock that shows the request's own time."""
+    sent_at = datetime.fromtimestamp(int(request.headers["webhook-timestamp"]), UTC)
+    with mock.patch("standardwebhooks.webhooks.datetime", wraps=datetime) as clock:
+        clock.now.return_value = sent_at
+        try:
+            Webhook(secret).verify(request.content, dict(request.headers))
+        except WebhookVerificationError:
+            return False
+    return True
 
 
 def notify(destinations: list[Destination], **fields: Any):

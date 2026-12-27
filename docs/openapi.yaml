@@ -10789,7 +10789,7 @@ paths:
                       since: '2026-12-14T09:00:01Z'
                       observed_at: '2026-12-14T09:40:12Z'
                       reason: null
-                    secret: whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+                    secret: whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=
                   summary: A webhook
                 ASlackChannel:
                   value:
@@ -15920,8 +15920,9 @@ components:
           type: string
           nullable: true
           readOnly: true
-          description: 'Webhook only, null otherwise: the key of the `X-Pulse-Signature`
-            HMAC. Pulse keeps it sealed and never shows it again: store it now.'
+          description: 'Webhook only, null otherwise: the secret its requests are
+            signed with, as a Standard Webhooks library takes it. Pulse keeps it sealed
+            and never shows it again: store it now.'
       required:
       - created_at
       - health

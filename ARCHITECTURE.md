@@ -1825,14 +1825,14 @@ sequenceDiagram
     R->>D: send_delivery(delivery_id), in the header's schema
     D->>DB: claim: lease, attempt row (ADR 0054)
     Note over D: render the message from the incident as it is now
-    D->>C: POST, its time and body signed, webhook-id = delivery_id
+    D->>C: POST, its id, time and body signed, webhook-id = delivery_id
     D->>DB: record the attempt: sent, retried later or failed
 ```
 
 Delivery is at least once: every attempt of one delivery carries the same
-`webhook-id`, and receivers drop repeats by the body's `delivery_id`, which is equal and signed (README, _Receiving alerts_). A webhook's
-attempt is signed over its own time and its body, so a retry an hour later passes the
-receiver's window and a captured request does not (ADR 0054, "Signed time and version"). The
+`webhook-id`, and receivers drop repeats by it (README, _Receiving alerts_). A webhook's
+attempt is signed over its id, its own time and its body, as Standard Webhooks says, so a
+retry an hour later passes the receiver's window and a captured request does not (ADR 0074). The
 claim, the lease, the retries and the order per destination are ADR 0054's and
 the state machine "Delivery (ADR 0054)" below. `orgs.tenancy.on_commit` notes the schema the alert
 was written in and queues from there once the transaction commits, whichever
@@ -2911,6 +2911,7 @@ table after them lists every record.
 | [0064](docs/adr/0064-documentation-by-audience.md) | Accepted, built in steps: the README is a front page of at most 15 KB with a map of the docs by reader; every other section has one home by its reader (`docs/guide/`, `docs/API.md`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`, `docs/BACKUPS.md`, `docs/HEALTH.md`, `docs/DEPLOY.md`, `docs/DEVELOPMENT.md`, `docs/RELEASES.md`), moved unchanged once its facts are right; the README keeps a _Moved sections_ table for good, for the names released code prints |
 | [0065](docs/adr/0065-reports-by-time.md) | Accepted, built in six parts. Part 1: when each monitor was monitored and at which interval, in `monitor_interval_periods`, written by a trigger on `monitors` after an INSERT, a change of `interval_s` or `deleted_at`, and a DELETE, so the previous release is covered; it starts at the migration, with nothing stored about earlier time; restoring an organization ends the open periods at its deletion and opens new ones. Part 2: the time each check stands for (until the next one, at most its interval and a grace), in milliseconds per hour on `check_hours`, written by the roll-up; v0.2.0's hours measured again from their raw checks after a rollback, the others estimated from their counts and marked (`time_estimated`), 31 days a run. Uptime, coverage, the status page and the report are shares of that time (0055 and 0047 counted checks and hours). The interval changes inside one past hour are folded into one row (`folded_hours`), so a read costs what its hours cost, whatever the number of changes; Postgres's JIT is off. Part 3: the UTC day each availability target applies from, in `monitor_target_versions` and `team_target_versions`, written by the services in the transaction that changes the target: the next day, or a monitor's creation day; the last change of a day wins, and the target in force set again cancels it; the report gives each stretch of days with one target its own verdict (`targets`), none on estimated time. Part 4: each stored day keeps the coverage line it was stored with (`check_days.coverage_line`), and a period requires their mean, each day weighing its eligible time. Part 5: the report is three routes, the organization, its teams and its monitors, the last two in pages of 40 at most, every sum made by Postgres, so its memory and its answer are bounded whatever the organization has. Part 6: a report has half a second in any process, and an organization a second in each five; then it needs one of the places "check now" uses, one for each organization, for 20 s at most |
 | [0071](docs/adr/0071-addresses-no-allow-list-opens.md) | Accepted, built: the operator's two lists of private hosts open the private ranges only, less the clouds' own services in them, and never Pulse's own Postgres or Redis, refused by name and by address, their addresses looked up when a list is about to open one; loopback, link-local and the rest stay refused whatever is listed |
+| [0074](docs/adr/0074-standard-webhooks.md) | Proposed, built: a webhook is signed as Standard Webhooks says (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64>` over the id, the time and the body), so receivers check it with a ready-made library; secrets in standard base64, the earlier URL-safe ones still signing; the signature before it goes without a notice period, in v0.3.0 only |
 
 0031 is the parked roles branch's (`feat/roles`), which 0035 replaces; it is
 not on this branch. 0041 (releases that stay compatible) comes with its own pull

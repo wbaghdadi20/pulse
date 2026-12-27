@@ -236,7 +236,8 @@ proved yet: the first pull request after v0.2.0 is tagged does (Known limits).
    shape, authentication or order of answers; a changed alert webhook payload.
 3. **Deprecation is a minimum, not a date.** At least 90 days and one release
    between the release that deprecates and the one that removes; removal is
-   decided from measured use, never automatic. A deprecated operation is marked with
+   decided from measured use, never automatic. One exception is proposed: v0.3.0's
+   webhook signature, without notice ([ADR 0074](0074-standard-webhooks.md)). A deprecated operation is marked with
    `core.deprecation.deprecated(since=..., link=...)`: `deprecated: true` in the
    schema and, on its answers below 400, `Deprecation: @<seconds>` and
    `Link: <link>; rel="deprecation"`. Once removal is decided, `sunset=` (at least

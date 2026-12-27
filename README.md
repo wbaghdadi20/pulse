@@ -1302,7 +1302,7 @@ alerted.
   destination receives every alert, as a new URL does.
 - **A webhook.** `POST /t/<slug>/destinations/` with
   `{"name": "On-call", "type": "webhook", "url": "https://hooks.example.com/T0/abc"}`.
-  The answer (201) holds `secret`, `whsec_` and 43 characters, this once: the
+  The answer (201) holds `secret`, `whsec_` and 44 characters, this once: the
   receiver checks each alert's signature with it. Afterwards the URL shows as
   `https://hooks.example.com/…`, so name two webhooks of one host apart; the full
   URL and the secret are kept encrypted ([docs/CONFIGURATION.md, _The secrets key_](docs/CONFIGURATION.md#the-secrets-key)).
@@ -1372,10 +1372,13 @@ sent and retried on its own by the `deliveries` container
 holds back another.
 
 - **What a webhook receives.** A `POST` of the JSON body, with `Content-Type:
-  application/json`, `webhook-id: <the delivery's id>`, `X-Pulse-Timestamp: <unix
-  seconds>`, the attempt's time, and `X-Pulse-Signature: v1=<hex>`, the HMAC-SHA256
-  of `<timestamp>.<raw body>` with the destination's secret. Every attempt is
-  signed again with its own time. How to check it: _Receiving alerts_.
+  application/json` and the three headers of
+  [Standard Webhooks](https://www.standardwebhooks.com/)
+  ([ADR 0074](docs/adr/0074-standard-webhooks.md)): `webhook-id: <the delivery's id>`,
+  `webhook-timestamp: <unix seconds>`, the attempt's time, and `webhook-signature:
+  v1,<base64>`, the HMAC-SHA256 of `<id>.<timestamp>.<raw body>` with the
+  destination's secret. Every attempt is signed again with its own time. How to check
+  it: _Receiving alerts_.
 - **What Slack receives.** `{"text": "<the line>"}` at the destination's URL,
   with `&`, `<` and `>` escaped, so a monitor named `<!channel>` notifies nobody,
   and with no link: a dot inside a word (a full-width or ideographic one too) shows
@@ -2608,26 +2611,51 @@ hold is over ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), 
 
 #### Receiving alerts
 
-For whoever writes a webhook's receiver. Check each request before you act on it:
+For whoever writes a webhook's receiver. Pulse signs its requests as
+[Standard Webhooks](https://www.standardwebhooks.com/) says, so check each one with a
+library of that name before you act on it: there is one for Python, JavaScript, Go,
+Java, Ruby, PHP, C#, Rust and Elixir
+([the list](https://github.com/standard-webhooks/standard-webhooks/tree/main/libraries)).
+Give it the destination's secret as you got it, `whsec_` included, and the raw bytes of
+the body, before any parsing.
 
-1. Read `X-Pulse-Timestamp` and `X-Pulse-Signature`.
-2. Compute the HMAC-SHA256, with the destination's secret, of the timestamp as it
-   came, a dot, and the raw bytes of the body, before any parsing.
-3. Compare it, in constant time, with each `v1=` value of the signature header: a
-   comma-separated list, one value today. Accept if any matches, and ignore values
-   that do not start with `v1=`.
-4. Refuse a timestamp more than 5 minutes from your clock, in either direction.
-   Keep the clock synchronized (NTP). A genuine request can be 65 s old when it
-   leaves Pulse, so never use less than that plus your clock's error
-   ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Signed time and version_).
-5. Drop a repeat by the body's `delivery_id`, which is also the `webhook-id` header.
-   Trust the body's: the header is not signed. Answer a repeat 200. Remember the id
-   together with the alert, only once it is stored: if you remember it first and then
-   fail to store the alert, you drop Pulse's retry and the alert is lost.
-
-Steps 1 to 4 in Python (`headers` ignores case, as every web framework's do):
+In Python (`pip install standardwebhooks`):
 
 ```python
+from standardwebhooks import Webhook
+
+
+def received(headers, raw_body, secret):
+    """The alert, or WebhookVerificationError for a request to refuse with 401."""
+    return Webhook(secret).verify(raw_body, dict(headers))
+```
+
+In JavaScript (`npm install standardwebhooks`):
+
+```javascript
+import { Webhook } from "standardwebhooks";
+
+// The alert, or a WebhookVerificationError for a request to refuse with 401.
+export function received(headers, rawBody, secret) {
+  return new Webhook(secret).verify(rawBody, headers);
+}
+```
+
+`headers` is a plain object, as Node's `req.headers` is. A fetch `Headers` (Next.js, Workers,
+Deno) is not: pass `Object.fromEntries(headers)`, or every request is refused.
+
+The library refuses a body, an id or a time that is not the one Pulse signed, and a time
+more than 5 minutes from your clock, in either direction: keep the clock synchronized
+(NTP). It does not drop repeats. That part is yours: remember the `webhook-id` header,
+which is signed and is also the body's `delivery_id`, together with the alert, only once
+it is stored, and answer a repeat 200. If you remember it first and then fail to store
+the alert, you drop Pulse's retry and the alert is lost.
+
+**Without a library**, the same check in Python (`headers` ignores case, as every web
+framework's do):
+
+```python
+import base64
 import hashlib
 import hmac
 import json
@@ -2638,19 +2666,28 @@ WINDOW_S = 300
 
 def received(headers, raw_body, secret):
     """The alert, or ValueError for a request Pulse did not sign or signed too long ago."""
-    timestamp = headers.get("X-Pulse-Timestamp", "")
-    signatures = headers.get("X-Pulse-Signature", "").split(",")
-    signed = timestamp.encode() + b"." + raw_body
-    expected = "v1=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    key = base64.b64decode(secret.removeprefix("whsec_"), validate=True)
+    if not key:
+        raise ValueError("no secret")
+    timestamp = headers.get("webhook-timestamp", "")
+    signed = f"{headers.get('webhook-id', '')}.{timestamp}.".encode() + raw_body
+    digest = hmac.new(key, signed, hashlib.sha256).digest()
+    expected = b"v1," + base64.b64encode(digest)
     if not any(
-        hmac.compare_digest(expected.encode(), given.strip().encode())
-        for given in signatures
+        hmac.compare_digest(expected, given.encode())
+        for given in headers.get("webhook-signature", "").split(" ")
     ):
         raise ValueError("bad signature")
     if abs(time.time() - int(timestamp)) > WINDOW_S:
         raise ValueError("stale timestamp")
     return json.loads(raw_body)
 ```
+
+The key is what the text after `whsec_` decodes to, not the text itself. The signature
+header is a list separated by spaces, one value today: accept if any matches, compare in
+constant time, and ignore values that do not start with `v1,`. A genuine request can be
+65 s old when it leaves Pulse, so never use a window shorter than that plus your clock's
+error ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Signed time and version_).
 
 **The window and the ids do different jobs.** The window stops someone who captured
 a request from sending it again later. The ids stop Pulse's own repeats, which are
@@ -2663,7 +2700,7 @@ harm, keep the ids for good.
 
 | Field | Names | Use it to |
 | ----- | ----- | --------- |
-| `delivery_id` | one event for one destination: the same on every attempt | drop repeats |
+| `delivery_id`, also the `webhook-id` header | one event for one destination: the same on every attempt | drop repeats |
 | `event_id` | the event: the same at every destination told of it | match one event received by two of your destinations |
 | `attempt` | this request of the delivery, from 1 | see that it was tried before |
 | `organization_id` | the organization, for good | tell organizations apart |
@@ -2675,7 +2712,7 @@ that names another.
 
 **`occurred_at` and `fallback`.** `occurred_at` is when the event happened, not when it
 was sent: when the incident opened or ended, the same on every attempt; in a `ping`,
-the time of the test. The time a request was sent is `X-Pulse-Timestamp`. `fallback`,
+the time of the test. The time a request was sent is `webhook-timestamp`. `fallback`,
 in an alert, is always `false` today: it is there for alerts sent by a fallback route,
 which Pulse does not have yet.
 

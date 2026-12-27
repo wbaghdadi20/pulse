@@ -229,7 +229,7 @@ destinations_create = extend_schema(
             "A webhook",
             response_only=True,
             status_codes=[201],
-            value={**WEBHOOK, "secret": "whsec_" + "x" * 43},
+            value={**WEBHOOK, "secret": "whsec_" + "x" * 43 + "="},
         ),
         OpenApiExample(
             "A Slack channel",

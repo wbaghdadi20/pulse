@@ -77,7 +77,7 @@ smoke() {
 }
 
 # One catcher for the whole drill: alerts of every phase land in its inboxes. Releases
-# before 0.3 sign the body alone.
+# before the Standard Webhooks format sign the body alone.
 docker build --quiet --tag compat-catcher "$here/../catcher" >/dev/null
 docker run --detach --name compat-catcher --network "$network" --network-alias catcher --publish 127.0.0.1:8001:8001 \
   --env CATCHER_DATA=/tmp/catcher.json --env CATCHER_BODY_SIGNATURES=1 compat-catcher \

@@ -1,19 +1,34 @@
-"""How a webhook's request is signed: the time together with the body, so a receiver
-can refuse a captured request sent again later. Why: docs/adr/0054."""
+"""How a webhook's request is signed: in the Standard Webhooks format, so a receiver can
+check it with a library of that name, and refuse a captured request sent again later.
+Why: docs/adr/0074."""
 
+import base64
 import hashlib
 import hmac
+from collections.abc import Iterable
 from datetime import datetime
 
-TIMESTAMP_HEADER = "X-Pulse-Timestamp"
-SIGNATURE_HEADER = "X-Pulse-Signature"
+from .secrets import signing_key
+
+ID_HEADER = "webhook-id"
+TIMESTAMP_HEADER = "webhook-timestamp"
+SIGNATURE_HEADER = "webhook-signature"
 
 
-def signed_headers(secret: str, body: bytes, signed_at: datetime) -> dict[str, str]:
-    """`v1` is the hex HMAC-SHA256 of `<unix seconds>.<body>`. The signature header is
-    a comma-separated list: a receiver accepts any `v1` value that matches."""
+def signed_headers(
+    secrets: Iterable[str], message_id: str, body: bytes, signed_at: datetime
+) -> dict[str, str]:
+    """A signature per secret, separated by spaces: a receiver accepts any that matches.
+    Neither the id nor the time may hold a dot, which separates what is signed."""
     timestamp = str(int(signed_at.timestamp()))
-    digest = hmac.new(
-        secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256
-    ).hexdigest()
-    return {TIMESTAMP_HEADER: timestamp, SIGNATURE_HEADER: f"v1={digest}"}
+    signed = f"{message_id}.{timestamp}.".encode() + body
+    return {
+        ID_HEADER: message_id,
+        TIMESTAMP_HEADER: timestamp,
+        SIGNATURE_HEADER: " ".join(_signature(secret, signed) for secret in secrets),
+    }
+
+
+def _signature(secret: str, signed: bytes) -> str:
+    digest = hmac.new(signing_key(secret), signed, hashlib.sha256).digest()
+    return f"v1,{base64.b64encode(digest).decode()}"

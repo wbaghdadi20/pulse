@@ -169,8 +169,9 @@ lookup.
 ## 8. Redis and Celery (ADRs 0005, 0006, 0008, 0021)
 
 Redis reachable only inside the stack; tasks carry their schema and a message naming an unknown one fails; locks
-released only by their owner; alerts are deliveries to each destination, a webhook's signed (`X-Pulse-Signature: v1=`,
-HMAC-SHA256 of `X-Pulse-Timestamp`, a dot and the body with the destination's own secret), claimed under a lease, delivered at least once (ADR 0054).
+released only by their owner; alerts are deliveries to each destination, a webhook's signed as Standard Webhooks says
+(`webhook-signature: v1,`, HMAC-SHA256 of the id, the time and the body with the destination's own secret, ADR 0074),
+claimed under a lease, delivered at least once (ADR 0054).
 
 - **Held by**: `tests/orgs/test_task_schemas.py`, `tests/monitors/test_locks.py`, `test_alerts.py`,
   `tests/notifications/test_deliveries.py` (the claim, the lease, the retries), `test_webhook.py`, `tests/config/test_celery_call.py`.

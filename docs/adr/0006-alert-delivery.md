@@ -113,6 +113,8 @@ changes:
   `PULSE_WEBHOOK_URL` go (the columns stay in the table one release).
 - Two workers can no longer both send one alert: a delivery is claimed under a
   lease before each attempt, so the race in "Consequences" is closed.
+- Since [ADR 0074](0074-standard-webhooks.md) the signature covers the id and the time
+  too, not the body alone.
 - Still at least once: a worker killed after the receiver stored the alert, and
   before the result was recorded, sends it again. Receivers drop a repeat by its
   `webhook-id` (the `delivery_id`), which replaces the `(organization_id,
