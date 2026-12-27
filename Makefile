@@ -114,7 +114,7 @@ define pulse_stopped
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help up down verify-release deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset deactivate-user send-test-email logs psql explain status rollup purge purge-dry-run restore-organization hold-slug slug-holds \
+.PHONY: help up down verify-release deploy-check deployed migrate preflight releases migrate-orgs-back seed test openapi release-check end-sessions reencrypt-secrets check-secrets operator-log create-organization resend-owner-invite drop-unclaimed-organization recovery-proof recovery-proof-end mfa-reset deactivate-user send-test-email logs psql explain status rollup purge purge-dry-run restore-organization hold-slug slug-holds without-destination \
 	backup backups backup-export backup-import \
 	backup-offsite-init backups-offsite backup-offsite-fetch backup-offsite-check backup-offsite-unlock \
 	restore-check restore restore-undo restore-done \
@@ -272,6 +272,9 @@ hold-slug: ## Hold an organization's slug for ever, whatever its state, so that 
 
 slug-holds: ## Every slug held and not released, with its organization's state and until when; reads only
 	$(STACK) exec api python manage.py slug_holds
+
+without-destination: ## The organizations with no active destination, whose alerts reach nobody; reads only
+	$(STACK) exec api python manage.py without_destination
 
 backup: ## One dump of the whole database now, into the backups volume
 	$(BACKUP) dump
