@@ -183,8 +183,9 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
     )
     routed = serializers.BooleanField(
         read_only=True,
-        help_text="Whether an enabled route sends it alerts. `false`: it gets its "
-        "tests and no alert, until a route names it (`POST /t/<slug>/routes/`).",
+        help_text="Whether an enabled route names it. `false`: it gets its tests and "
+        "no alert, until one does (`POST /t/<slug>/routes/`). `true` says nothing of "
+        "that route's filters, nor of `status`.",
     )
     health = DestinationHealthSerializer(
         source="*",

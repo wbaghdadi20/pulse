@@ -221,7 +221,7 @@ An opening reads its routes in one query and its monitor's tags in another.
 
 | Option for a route to a purged destination | Gives | Costs |
 | --- | --- | --- |
-| **Leave it enabled** (chosen) | the opening goes to the backup the day after the purge as the day before: the route matches, its destination is not usable | an enabled route to a destination that is gone; what lists routes must show that it cannot be used |
+| **Leave it enabled** (chosen) | the opening goes to the backup the day after the purge as the day before: the route matches, its destination is not usable | an enabled route to a destination that is gone; the API shows it with `destination.usable` false |
 | Disable it | an admin sees what stopped | the reason turns from `destination_not_usable` to `no_matching_route` that night, and the backup stops with it |
 | Disable it, and match it all the same for that reason | both | one reason with two meanings: a route that lost its monitor must never match |
 

@@ -27,9 +27,15 @@ class ChoiceOrNullField(serializers.ChoiceField):
 class RouteDestinationSerializer(serializers.ModelSerializer[Destination]):
     """Where a route sends."""
 
+    usable = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether it can be sent to: active and not deleted. false: this "
+        "route sends nothing until it is, or until it names another one.",
+    )
+
     class Meta:
         model = Destination
-        fields = ["id", "name"]
+        fields = ["id", "name", "usable"]
         read_only_fields: list[Any] = fields
 
 

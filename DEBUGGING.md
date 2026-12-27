@@ -792,7 +792,8 @@ SELECT a.id, a.kind, a.incident_id, a.notification_id, count(d.id) AS deliveries
 
 One line per alert, newest first, with how many deliveries its notification has.
 `deliveries` 0 on an `opened`: no route sent it to a usable destination, so nobody was
-told. The line `alert_not_routed` has the reason, `GET /t/<slug>/` a warning while no
+told. The line `alert_not_routed` has the reason (`destination_not_usable`: a route
+matched, and its `destination.usable` is `false`), `GET /t/<slug>/` a warning while no
 route takes everything, and `GET /t/<slug>/routes/` lists them (README, _Alert routes_). 0 on a `resolved` or `closed`:
 no destination was told its opening, as for an incident open across the upgrade
 to destinations. `notification_id` empty: an alert of the previous release, which

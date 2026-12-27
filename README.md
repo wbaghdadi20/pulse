@@ -1365,7 +1365,8 @@ exists.
   disabled with `disabled_reason` `target_purged`, never widened. To enable it, send
   `monitor_id` in the same request, a monitor's id or `null` for every monitor.
 - **When its destination is deleted or purged**, a route stays as it is and sends
-  nothing. Give it another `destination_id`, or delete it: a purged destination that
+  nothing: its `destination.usable` is `false`, as while the destination is switched
+  off. Give it another `destination_id`, or delete it: a purged destination that
   nothing else names is then removed for good the next night.
 - At most 200 (`max_organization_routes`), then `409` `limit_reached`. Every change is
   in the audit log.

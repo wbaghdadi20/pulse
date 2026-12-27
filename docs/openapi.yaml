@@ -7387,6 +7387,7 @@ paths:
                       destination:
                         id: 6
                         name: general
+                        usable: true
                       monitor_id: null
                       contact_id: null
                       incident_kind: null
@@ -7400,6 +7401,7 @@ paths:
                       destination:
                         id: 7
                         name: On-call
+                        usable: true
                       monitor_id: null
                       contact_id: null
                       incident_kind: null
@@ -7413,6 +7415,7 @@ paths:
                       destination:
                         id: 6
                         name: general
+                        usable: true
                       monitor_id: null
                       contact_id: null
                       incident_kind: null
@@ -7595,6 +7598,7 @@ paths:
                     destination:
                       id: 7
                       name: On-call
+                      usable: true
                     monitor_id: null
                     contact_id: null
                     incident_kind: null
@@ -7794,6 +7798,7 @@ paths:
                     destination:
                       id: 7
                       name: On-call
+                      usable: true
                     monitor_id: null
                     contact_id: null
                     incident_kind: null
@@ -7974,6 +7979,7 @@ paths:
                     destination:
                       id: 7
                       name: On-call
+                      usable: true
                     monitor_id: null
                     contact_id: null
                     incident_kind: null
@@ -14476,8 +14482,9 @@ components:
         routed:
           type: boolean
           readOnly: true
-          description: 'Whether an enabled route sends it alerts. `false`: it gets
-            its tests and no alert, until a route names it (`POST /t/<slug>/routes/`).'
+          description: 'Whether an enabled route names it. `false`: it gets its tests
+            and no alert, until one does (`POST /t/<slug>/routes/`). `true` says nothing
+            of that route''s filters, nor of `status`.'
         last_ping:
           allOf:
           - $ref: '#/components/schemas/DestinationPing'
@@ -15234,8 +15241,9 @@ components:
         routed:
           type: boolean
           readOnly: true
-          description: 'Whether an enabled route sends it alerts. `false`: it gets
-            its tests and no alert, until a route names it (`POST /t/<slug>/routes/`).'
+          description: 'Whether an enabled route names it. `false`: it gets its tests
+            and no alert, until one does (`POST /t/<slug>/routes/`). `true` says nothing
+            of that route''s filters, nor of `status`.'
         last_ping:
           allOf:
           - $ref: '#/components/schemas/DestinationPing'
@@ -16625,8 +16633,9 @@ components:
         routed:
           type: boolean
           readOnly: true
-          description: 'Whether an enabled route sends it alerts. `false`: it gets
-            its tests and no alert, until a route names it (`POST /t/<slug>/routes/`).'
+          description: 'Whether an enabled route names it. `false`: it gets its tests
+            and no alert, until one does (`POST /t/<slug>/routes/`). `true` says nothing
+            of that route''s filters, nor of `status`.'
         last_ping:
           allOf:
           - $ref: '#/components/schemas/DestinationPing'
@@ -17974,9 +17983,15 @@ components:
         name:
           type: string
           readOnly: true
+        usable:
+          type: boolean
+          readOnly: true
+          description: 'Whether it can be sent to: active and not deleted. false:
+            this route sends nothing until it is, or until it names another one.'
       required:
       - id
       - name
+      - usable
     RoutePage:
       type: object
       description: A page of routes, by id.

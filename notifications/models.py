@@ -191,6 +191,11 @@ class Destination(models.Model):
     def __str__(self) -> str:
         return f"destination {self.pk} ({self.type})"
 
+    @property
+    def usable(self) -> bool:
+        """Of one row, what DestinationQuerySet.usable() asks of many."""
+        return self.deleted_at is None and self.status == DestinationStatus.ACTIVE
+
 
 # --- what is sent, and each try (docs/adr/0054) ----------------------------------
 

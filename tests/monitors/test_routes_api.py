@@ -129,7 +129,7 @@ def test_a_route_without_filters_takes_everything_and_is_a_default(admin, genera
     assert response.json() == {
         "id": route.pk,
         "layer": "organization",
-        "destination": {"id": general.pk, "name": "general"},
+        "destination": {"id": general.pk, "name": "general", "usable": True},
         "monitor_id": None,
         "contact_id": None,
         "incident_kind": None,
@@ -172,7 +172,11 @@ def test_a_change_sets_what_is_sent_and_keeps_the_rest(admin, general, monitor):
 
     assert response.status_code == 200
     shown = response.json()
-    assert shown["destination"] == {"id": pager.pk, "name": "pager"}
+    assert shown["destination"] == {
+        "id": pager.pk,
+        "name": "pager",
+        "usable": True,
+    }
     assert (shown["monitor_id"], shown["min_severity"]) == (None, "warning")
     assert admin.get(f"/routes/{route.pk}/").json() == shown
 
@@ -456,6 +460,29 @@ def test_other_changes_leave_it_disabled_with_its_reason(admin, lost_its_monitor
     shown = change(admin, lost_its_monitor, min_severity="warning").json()
 
     assert (shown["enabled"], shown["disabled_reason"]) == (False, "target_purged")
+
+
+@pytest.mark.parametrize("why", ["inactive", "deleted", "purged"])
+def test_a_route_says_that_its_destination_cannot_be_used(admin, general, why):
+    route = create_route(general)
+    if why == "inactive":
+        admin.patch(
+            f"/destinations/{general.pk}/", {"status": "inactive"}, format="json"
+        )
+    else:
+        admin.delete(f"/destinations/{general.pk}/?confirm=true")
+    if why == "purged":
+        assert isinstance(destination_purge.purge(past_purge_after(general).pk), Purged)
+
+    shown = admin.get(f"/routes/{route.pk}/").json()
+
+    assert shown["destination"] == {
+        "id": general.pk,
+        "name": "general",
+        "usable": False,
+    }
+    assert (shown["enabled"], shown["is_default"]) == (True, False)
+    assert admin.get("/routes/").json()["results"] == [shown]
 
 
 def test_a_route_to_a_purged_destination_is_changed_like_any_other(admin, general):

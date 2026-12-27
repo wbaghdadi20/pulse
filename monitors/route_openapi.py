@@ -51,7 +51,7 @@ REFUSED_NAMES = {
 EVERYTHING = {
     "id": 12,
     "layer": "organization",
-    "destination": {"id": 6, "name": "general"},
+    "destination": {"id": 6, "name": "general", "usable": True},
     "monitor_id": None,
     "contact_id": None,
     "incident_kind": None,
@@ -64,7 +64,7 @@ EVERYTHING = {
 ON_CALL = {
     **EVERYTHING,
     "id": 13,
-    "destination": {"id": 7, "name": "On-call"},
+    "destination": {"id": 7, "name": "On-call", "usable": True},
     "min_severity": "critical",
     "is_default": False,
 }
