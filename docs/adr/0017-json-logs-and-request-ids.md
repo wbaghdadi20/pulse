@@ -1,6 +1,6 @@
 # 17. JSON logs on stdout, and one id that follows a request into the worker
 
-- Status: accepted, amended 2026-11-24 (Tenancy, "Background work per tenant"), 2026-11-27 and 2026-12-25 (below)
+- Status: accepted, amended 2026-11-24 (Tenancy, "Background work per tenant"), 2026-11-27, 2026-12-25 and 2026-12-27 (below)
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -152,3 +152,33 @@ Known limits:
 
 When to revisit: a deadlock or a refused write that Pulse's own log cannot explain; or acksession runs a managed
 Postgres, when `make deploy-check` could read these settings and warn.
+
+## Amended 2026-12-27: how much of the log is kept
+
+"Stdout, where Docker collects it" left the end to Docker, and its usual default driver, `json-file`, has none. Three
+lines a check, 1.5 KB on disk, are 440 MB a day for 100 monitors every 30 s: with nothing else growing, a 40 GB disk is
+full in three months, and a full disk stops every check. A log is deleted only with its container, at an upgrade.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Leave it to the host, and say so in docs/DEPLOY.md | the host's own driver is never overruled | a host that skips the line fills its disk |
+| `json-file` with `max-size` and `max-file` in `compose.yaml` | agents can read the files | the options are refused by other drivers, and the container with them: a host that ships its logs has to edit `compose.yaml` |
+| **`${PULSE_LOG_DRIVER:-local}`, no options** (chosen) | a limit on every host by default, and one line in `.env` for any other driver | the default overrules the host's own driver: a host that ships its logs must name it, once |
+
+- 100 MB a container is Docker's own default for `local` (5 files of 20 MB), which Docker recommends over `json-file`
+  to avoid filling disks. Measured with 150 MB of Pulse's lines: the newest 92 MB stayed readable; 80 MB is the least,
+  just after the oldest file is deleted.
+- Options belong to the host: Docker adds those of its `daemon.json` to a container that names the same driver (tried
+  with `json-file`), and none otherwise.
+- `docker compose logs`, with `--since` and `-f`, reads `local` as before, so every command of the runbooks stands. With
+  a driver that sends lines away it reads the copy Docker keeps (tried with `syslog`).
+- A driver the host does not offer stops the container from starting (tried: `journald`), so docs/OPERATIONS.md has the
+  operator try it first.
+- Compose recreates every container once when this arrives or the driver changes, Postgres and Redis too: 7 s for
+  those two, their volumes kept, nothing recreated the next time.
+
+Known limits: the size is per container, not a number of days, and cannot be set without the host's `daemon.json`. The
+separate `shop` project and the load test's own stacks, for development only, keep the host's default.
+
+When to revisit: an incident whose lines were already gone; or a log store is chosen, whose driver then becomes this
+installation's.
