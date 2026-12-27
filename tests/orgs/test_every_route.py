@@ -111,13 +111,15 @@ class Case:
     `docs`: the API's documentation, whose examples are in acme's names; it holds
     no data, so instead of no other organization's secrets every caller gets the
     same bytes. `unenrolled`: on a public route, what a caller without a second
-    factor gets when it differs (the member and other, owners, have one)."""
+    factor gets when it differs (the member and other, owners, have one). `query`:
+    sent with the request."""
 
     member: int
     body: dict[str, Any] | None = None
     public: bool = False
     docs: bool = False
     unenrolled: int | None = None
+    query: str = ""
 
 
 TENANT_CASES: dict[tuple[str, str], Case] = {
@@ -225,7 +227,7 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("destination-detail", "head"): Case(200),
     ("destination-detail", "options"): Case(200),
     ("destination-detail", "patch"): Case(200, {"name": "renamed"}),
-    ("destination-detail", "delete"): Case(204),
+    ("destination-detail", "delete"): Case(204, query="?confirm=true"),
     ("destination-restore", "post"): Case(200),
     ("destination-restore", "options"): Case(200),
     ("destination-ping", "post"): Case(202),
@@ -752,10 +754,11 @@ def problems_with(
     ]
     for name, method in sorted(allowed & set(cases)):
         case = cases[name, method]
+        path = paths[name] + case.query
         first_body: bytes | None = None
         for caller in callers:
             response = call(
-                caller.client, method, paths[name], filled(case.body, caller, rows)
+                caller.client, method, path, filled(case.body, caller, rows)
             )
             gets = f"{name} {method.upper()} as {caller.name}"
             expected = expected_by(caller, case, name, method, slug)
@@ -770,7 +773,7 @@ def problems_with(
             elif expected == 401 and method != "head" and response.json() != INVALID:
                 problems.append(f"{gets}: {response.json()}, not {INVALID}")
             elif expected == 404 and slug:
-                nowhere = paths[name].replace(f"/t/{slug}/", "/t/nosuch/", 1)
+                nowhere = path.replace(f"/t/{slug}/", "/t/nosuch/", 1)
                 unknown = call(
                     caller.client, method, nowhere, filled(case.body, caller, rows)
                 )

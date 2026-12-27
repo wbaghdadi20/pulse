@@ -24,8 +24,8 @@ from .serializers import (
     DestinationCreateSerializer,
     DestinationPageSerializer,
     DestinationSerializer,
+    NeedsConfirmSerializer,
     NewDestinationSerializer,
-    OpenIncidentsSerializer,
 )
 
 TAGS = ["destinations"]
@@ -88,11 +88,26 @@ OPEN_INCIDENTS = {
     "detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.",
     "code": "open_incidents",
     "count": 2,
+    "routes": 1,
+    "fallback_routes": 0,
 }
 OPEN_INCIDENTS_TEXT = (
     "`open_incidents`: the destination was told of incidents that have not ended, "
     "and the change would send their end elsewhere or nowhere; `count` says how "
     "many. Send the request again with `?confirm=true` to go ahead."
+)
+IN_USE = {
+    "detail": "3 routes send alerts to this destination. Send ?confirm=true to go "
+    "ahead.",
+    "code": "destination_in_use",
+    "count": 0,
+    "routes": 3,
+    "fallback_routes": 1,
+}
+IN_USE_TEXT = (
+    "`destination_in_use`: no incident is open, and enabled routes send to it "
+    "(`routes`, `fallback_routes` of them fallback): what they match may then reach "
+    "nobody. They stay, and send to it again once it is restored."
 )
 BAD_CONFIRM = {"confirm": ["Must be a valid boolean."]}
 BAD_AFTER = {"after": ["Must be the id of the last row seen, or 0 to start."]}
@@ -355,7 +370,7 @@ destinations_update = extend_schema(
         409: OpenApiResponse(
             PolymorphicProxySerializer(
                 component_name="DestinationChangeConflict",
-                serializers=[openapi.ErrorSerializer, OpenIncidentsSerializer],
+                serializers=[openapi.ErrorSerializer, NeedsConfirmSerializer],
                 resource_type_field_name=None,
             ),
             "A live destination of the organization has this name, or a new URL was "
@@ -396,8 +411,9 @@ destinations_destroy = extend_schema(
         "It stops receiving anything and can be restored until `purge_after`, "
         "`PULSE_GRACE_DAYS` later; its deliveries not yet sent are skipped, and "
         "restoring it brings none back. Needs a recent password, asked before the "
-        "lookup. Order of answers: 403 `reauth_required`, then 400 for `confirm`, "
-        f"then 404, then 409 `open_incidents`. No body. {FOR_OWNER_AND_ADMINS}"
+        "lookup. Order of answers: 403 `reauth_required`, then 404, then 400 for "
+        "`confirm`, then 409 `open_incidents`, then 409 `destination_in_use`, both "
+        f"only without `?confirm=true`. No body. {FOR_OWNER_AND_ADMINS}"
     ),
     tags=TAGS,
     parameters=[*TENANT_PARAMETERS, ID, ConfirmSerializer],
@@ -409,9 +425,9 @@ destinations_destroy = extend_schema(
         ),
         403: ROLE_KEY_OR_REAUTH,
         409: OpenApiResponse(
-            OpenIncidentsSerializer,
-            OPEN_INCIDENTS_TEXT,
-            openapi.examples(open_incidents=OPEN_INCIDENTS),
+            NeedsConfirmSerializer,
+            f"{OPEN_INCIDENTS_TEXT} {IN_USE_TEXT}",
+            openapi.examples(open_incidents=OPEN_INCIDENTS, destination_in_use=IN_USE),
         ),
         **openapi.TENANT_TOKEN_ERRORS,
         404: NOT_FOUND,

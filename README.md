@@ -1293,11 +1293,14 @@ not alerted. At most 40 live ones (`max_organization_destinations` in
   changes: delete it and make another. While the destination has open incidents
   (it was told one opened and not yet that it ended), a new `url` or `to` also
   needs `?confirm=true`: without it the answer is `409`
-  `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2}`,
+  `{"detail": "This destination has 2 open incidents. Send ?confirm=true to go ahead.", "code": "open_incidents", "count": 2, "routes": 1, "fallback_routes": 0}`,
   since their endings would go to the new address. Setting `status` to
   `inactive` skips what it was still to be sent; `active` again sends none of it.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
-  `?confirm=true` while it has open incidents (the same `409`); what it was still
+  `?confirm=true` while it has open incidents (the same `409`) or an enabled route
+  names it: without it, `409` `destination_in_use`, with how many do (`routes`, and
+  `fallback_routes` of them), since what they match may then reach nobody. In an
+  emergency set `status` to `inactive` instead: that is never refused. What it was still
   to be sent is skipped, and a restore brings none of it back. A deleted destination is listed at `GET /t/<slug>/destinations/deleted/`
   with its `purge_after`, 30 days later (`PULSE_GRACE_DAYS`), and
   `POST /t/<slug>/destinations/<id>/restore/` brings it back as it was, with its
@@ -3928,7 +3931,9 @@ Upgrading to the release that brought alert routes changes nobody's alerts: each
 destination there is gets a route without filters, an inactive or a deleted one too.
 **A destination made after the upgrade gets no alert until a route names it**, unless it
 is the organization's only live one: a script that makes destinations also calls
-`POST /t/<slug>/routes/`. An organization that already has more than 40 destinations
+`POST /t/<slug>/routes/`. **Deleting a destination that an enabled route names answers
+`409` `destination_in_use`**, and after the upgrade each one there is has a route: a
+script that deletes destinations sends `?confirm=true`, which v0.3.0 accepts too. An organization that already has more than 40 destinations
 keeps them all, and can add or restore none until it has fewer.
 
 Rolling back the release that brought alert routes (`notifications` 0010, `monitors`

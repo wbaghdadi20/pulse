@@ -12045,8 +12045,9 @@ paths:
         schema:
           type: boolean
           default: false
-        description: '`true` to go ahead while the destination has open incidents;
-          without it, 409 `open_incidents`.'
+        description: '`true` to go ahead while the destination has open incidents,
+          or to delete one an enabled route names; without it, 409 `open_incidents`
+          or `destination_in_use`.'
       tags:
       - destinations
       requestBody:
@@ -12248,6 +12249,8 @@ paths:
                       to go ahead.
                     code: open_incidents
                     count: 2
+                    routes: 1
+                    fallback_routes: 0
                   summary: open incidents
           description: 'A live destination of the organization has this name, or a
             new URL was sent for a webhook whose sealed URL no configured key opens:
@@ -12320,9 +12323,10 @@ paths:
       description: 'It stops receiving anything and can be restored until `purge_after`,
         `PULSE_GRACE_DAYS` later; its deliveries not yet sent are skipped, and restoring
         it brings none back. Needs a recent password, asked before the lookup. Order
-        of answers: 403 `reauth_required`, then 400 for `confirm`, then 404, then
-        409 `open_incidents`. No body. For the owner and admins; the role is checked
-        before any lookup or body. An API key gets 403 `key_not_allowed`.'
+        of answers: 403 `reauth_required`, then 404, then 400 for `confirm`, then
+        409 `open_incidents`, then 409 `destination_in_use`, both only without `?confirm=true`.
+        No body. For the owner and admins; the role is checked before any lookup or
+        body. An API key gets 403 `key_not_allowed`.'
       summary: Delete a destination
       parameters:
       - in: path
@@ -12355,8 +12359,9 @@ paths:
         schema:
           type: boolean
           default: false
-        description: '`true` to go ahead while the destination has open incidents;
-          without it, 409 `open_incidents`.'
+        description: '`true` to go ahead while the destination has open incidents,
+          or to delete one an enabled route names; without it, 409 `open_incidents`
+          or `destination_in_use`.'
       tags:
       - destinations
       security:
@@ -12461,7 +12466,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OpenIncidents'
+                $ref: '#/components/schemas/NeedsConfirm'
               examples:
                 OpenIncidents:
                   value:
@@ -12469,11 +12474,24 @@ paths:
                       to go ahead.
                     code: open_incidents
                     count: 2
+                    routes: 1
+                    fallback_routes: 0
                   summary: open incidents
+                DestinationInUse:
+                  value:
+                    detail: 3 routes send alerts to this destination. Send ?confirm=true
+                      to go ahead.
+                    code: destination_in_use
+                    count: 0
+                    routes: 3
+                    fallback_routes: 1
+                  summary: destination in use
           description: '`open_incidents`: the destination was told of incidents that
             have not ended, and the change would send their end elsewhere or nowhere;
             `count` says how many. Send the request again with `?confirm=true` to
-            go ahead.'
+            go ahead. `destination_in_use`: no incident is open, and enabled routes
+            send to it (`routes`, `fallback_routes` of them fallback): what they match
+            may then reach nobody. They stay, and send to it again once it is restored.'
         '429':
           headers:
             Retry-After:
@@ -15247,7 +15265,7 @@ components:
     DestinationChangeConflict:
       anyOf:
       - $ref: '#/components/schemas/Error'
-      - $ref: '#/components/schemas/OpenIncidents'
+      - $ref: '#/components/schemas/NeedsConfirm'
     DestinationCreateRequest:
       type: object
       properties:
@@ -16478,6 +16496,31 @@ components:
             null for organization level, in no team.
       required:
       - team_id
+    NeedsConfirm:
+      type: object
+      description: The 409 of a change that goes ahead only with `?confirm=true`.
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+          description: '`open_incidents` or `destination_in_use`.'
+        count:
+          type: integer
+          description: The incidents this destination was told of and not yet told
+            the end of; 0 with `destination_in_use`.
+        routes:
+          type: integer
+          description: The enabled routes that send to this destination.
+        fallback_routes:
+          type: integer
+          description: How many of `routes` are fallback routes.
+      required:
+      - code
+      - count
+      - detail
+      - fallback_routes
+      - routes
     NewApiKey:
       type: object
       description: 'The key just made, and the key itself: shown in this answer only.'
@@ -16679,23 +16722,6 @@ components:
       required:
       - email
       - role
-    OpenIncidents:
-      type: object
-      description: The 409 of a destination with open incidents.
-      properties:
-        detail:
-          type: string
-        code:
-          type: string
-          description: '`open_incidents`.'
-        count:
-          type: integer
-          description: The incidents this destination was told of and not yet told
-            the end of.
-      required:
-      - code
-      - count
-      - detail
     Organization:
       type: object
       description: |-

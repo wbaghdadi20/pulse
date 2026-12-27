@@ -92,7 +92,7 @@ def test_change_after_a_concurrent_delete_is_404(admin):
     row = create_destination("On-call")
 
     answer = while_the_first_holds(
-        lambda: services.delete_destination(admin.actor, row.pk),
+        lambda: services.delete_destination(admin.actor, row.pk, confirm=True),
         lambda: admin.client.patch(
             f"/destinations/{row.pk}/", {"name": "Pager"}, format="json"
         ),
@@ -107,7 +107,7 @@ def test_a_second_delete_waits_and_finds_it_gone(admin):
     row = create_destination("On-call")
 
     answer = while_the_first_holds(
-        lambda: services.delete_destination(admin.actor, row.pk),
+        lambda: services.delete_destination(admin.actor, row.pk, confirm=True),
         lambda: admin.client.delete(f"/destinations/{row.pk}/"),
     )
 

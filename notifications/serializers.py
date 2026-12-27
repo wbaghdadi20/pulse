@@ -268,23 +268,31 @@ class DeletedDestinationPageSerializer(serializers.Serializer[Any]):
 
 
 class ConfirmSerializer(serializers.Serializer[Any]):
-    """The query of a change that would cut a destination off its open incidents."""
+    """The query of a change that would cut a destination off its open incidents, or
+    of a deletion that routes would notice."""
 
     confirm = serializers.BooleanField(
         default=False,
-        help_text="`true` to go ahead while the destination has open incidents; "
-        "without it, 409 `open_incidents`.",
+        help_text="`true` to go ahead while the destination has open incidents, or "
+        "to delete one an enabled route names; without it, 409 `open_incidents` or "
+        "`destination_in_use`.",
     )
 
 
-class OpenIncidentsSerializer(serializers.Serializer[Any]):
-    """The 409 of a destination with open incidents."""
+class NeedsConfirmSerializer(serializers.Serializer[Any]):
+    """The 409 of a change that goes ahead only with `?confirm=true`."""
 
     detail = serializers.CharField()
-    code = serializers.CharField(help_text="`open_incidents`.")
+    code = serializers.CharField(help_text="`open_incidents` or `destination_in_use`.")
     count = serializers.IntegerField(
         help_text="The incidents this destination was told of and not yet told the "
-        "end of.",
+        "end of; 0 with `destination_in_use`.",
+    )
+    routes = serializers.IntegerField(
+        help_text="The enabled routes that send to this destination."
+    )
+    fallback_routes = serializers.IntegerField(
+        help_text="How many of `routes` are fallback routes."
     )
 
 

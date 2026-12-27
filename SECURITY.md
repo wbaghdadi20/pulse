@@ -1802,7 +1802,9 @@ row's lock, so one switched off meanwhile is not revived without it
 (`tests/notifications/test_destination_races.py`). While the destination has open
 incidents, a new URL or address and a delete also need `?confirm=true` (409
 `open_incidents` otherwise), since its endings would go to the new address or
-nowhere.
+nowhere. So does deleting one that an enabled route names (409 `destination_in_use`).
+Both answers hold counts only, after the role's `403` and the `404`. Switching a
+destination off never asks: it is the way to stop a leaked URL at once.
 
 The delivery log ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
 shows where each attempt went as the destination shows it: a webhook's scheme and

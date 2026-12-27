@@ -288,6 +288,7 @@ class OrganizationUse:
     body: dict[str, Any] | Callable[[Rows], dict[str, Any]] | None = None
     path: Callable[[Rows], dict[str, Any]] = field(default=lambda rows: {})
     on_erp: bool = False
+    query: str = ""
 
     def body_for(self, rows: Rows) -> dict[str, Any] | None:
         return self.body(rows) if callable(self.body) else self.body
@@ -465,6 +466,7 @@ ORGANIZATION_USES = [
         frozenset({C.MANAGE_DESTINATIONS}),
         204,
         path=lambda rows: {"pk": rows.destination},
+        query="?confirm=true",
     ),
     OrganizationUse(
         "destination-restore",
@@ -717,7 +719,7 @@ def test_each_use_of_each_organization_route_answers_by_the_role_table(rows):
         for caller, client in rows.clients.items():
             with transaction.atomic():
                 response = getattr(client, use.method)(
-                    reverse(use.route, kwargs=use.path(rows)),
+                    reverse(use.route, kwargs=use.path(rows)) + use.query,
                     use.body_for(rows),
                     format="json",
                 )
@@ -814,7 +816,7 @@ def test_every_organization_route_an_owner_or_admin_may_use_needs_it_too(rows):
                 continue
             with transaction.atomic():
                 response = getattr(client, use.method)(
-                    reverse(use.route, kwargs=use.path(rows)),
+                    reverse(use.route, kwargs=use.path(rows)) + use.query,
                     use.body_for(rows),
                     format="json",
                 )

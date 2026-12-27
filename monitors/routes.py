@@ -14,6 +14,7 @@ from django.db import transaction
 from django.db.models import (
     BooleanField,
     Case,
+    Count,
     Exists,
     OuterRef,
     Q,
@@ -27,6 +28,7 @@ from audit.actions import Action as Audited
 from audit.recording import Acting, Target
 from core.db import delete_at_once
 from notifications.models import Destination, DestinationStatus, Scope
+from notifications.router import RouteCounts
 from orgs import members, policy
 from orgs.limits import require_below
 from orgs.models import Organization
@@ -270,6 +272,16 @@ def destinations_named() -> QuerySet[Any]:
 def destinations_routed() -> QuerySet[Any]:
     """The ids of the destinations an enabled route sends to."""
     return AlertRoute.objects.filter(enabled=True).values("destination_id")
+
+
+def routes_to(destination: Destination) -> RouteCounts:
+    enabled = AlertRoute.objects.filter(destination=destination, enabled=True)
+    return RouteCounts(
+        **enabled.aggregate(
+            routes=Count("pk"),
+            fallback_routes=Count("pk", filter=Q(is_fallback=True)),
+        )
+    )
 
 
 def lock_routes_to(destination: Destination) -> None:

@@ -552,7 +552,7 @@ def test_a_restored_destination_and_a_deleted_one_say_it_too(admin, general):
     unrouted = create_destination("on-call", routed=False)
     create_route(general)
     for destination in (general, unrouted):
-        admin.delete(f"/destinations/{destination.pk}/")
+        admin.delete(f"/destinations/{destination.pk}/?confirm=true")
 
     deleted = admin.get("/destinations/deleted/").json()["results"]
     restored = [
@@ -621,7 +621,7 @@ def test_after_the_upgrade_the_same_destinations_hear_until_a_route_changes(
 
 def test_the_next_one_after_all_were_deleted_is_a_first_one_again(admin):
     first = add_destination(admin, "general")
-    assert admin.delete(f"/destinations/{first['id']}/").status_code == 204
+    assert admin.delete(f"/destinations/{first['id']}/?confirm=true").status_code == 204
     assert warnings_of(admin) == [NO_DEFAULT]
 
     second = add_destination(admin, "pager")
@@ -637,7 +637,7 @@ def test_the_last_default_goes_like_any_other_and_the_monitor_is_still_checked(
 ):
     first = add_destination(admin, "general")
 
-    assert admin.delete(f"/destinations/{first['id']}/").status_code == 204
+    assert admin.delete(f"/destinations/{first['id']}/?confirm=true").status_code == 204
 
     assert warnings_of(admin) == [NO_DEFAULT]
     incident = incident_rules.open_incident_for(monitor)

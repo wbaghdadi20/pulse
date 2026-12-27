@@ -121,6 +121,34 @@ another organization's.
 | **Lock what is named** (chosen) | a deleted row is seen, not only one that is gone; nothing to map from a database error | one short lock each |
 | Check the foreign keys at each statement | no lock | a destination deleted (its row stays) a moment before would be accepted |
 
+### Deleting a destination that routes name
+
+An enabled route that names a destination says that somebody counts on it. Its deletion
+answers `409` `destination_in_use` unless the request has `?confirm=true`; while an
+incident is open, `open_incidents` comes first, as before. Both carry `count` (open
+incidents), `routes` (enabled ones) and `fallback_routes` (of those).
+
+| Request without `?confirm=true` | Answer |
+| --- | --- |
+| New address, open incidents | `409` `open_incidents` |
+| New address, only routes | goes ahead: nobody loses an alert, and it asks for a recent password already |
+| Delete, open incidents | `409` `open_incidents` |
+| Delete, none open, an enabled route names it | `409` `destination_in_use` |
+| Switch off | goes ahead: the way to stop a leaked URL at once. The warning shows the effect |
+
+| Option for a deletion | Gives | Costs |
+| --- | --- | --- |
+| **Ask for a confirmation** (chosen) | nobody loses an alert without being told how many routes stop | a script that deletes destinations must send `?confirm=true`, said in the upgrade notes |
+| Refuse until the routes are gone | no route to nothing | the default route makes every deletion two requests, and a restore brings no route back |
+| Say nothing | as before | an on-call receiver goes, and the first outage shows it |
+
+The routes are counted under the destination's lock, which a new route shares, so one
+made meanwhile is either counted or refused. One enabled in that very moment may be
+missed: the deletion then goes ahead unasked, and the route sends nothing until the
+destination is restored.
+
+### Enabling a route that lost its monitor
+
 A route that a purge disabled is enabled only by a request that says `monitor_id` again,
 `null` for every monitor on purpose: its filter is gone, and enabling it as it is would
 send every monitor's alerts there.

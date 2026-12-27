@@ -203,13 +203,31 @@ def test_a_route_waits_for_its_destinations_deletion_and_is_refused(scene: Scene
     destination = Destination.objects.get()
 
     answer = while_the_first_holds(
-        lambda: notifications.delete_destination(actor, destination.pk),
+        lambda: notifications.delete_destination(actor, destination.pk, confirm=True),
         lambda: client.post(
             "/routes/", {"destination_id": destination.pk}, format="json"
         ),
     )
 
     assert (answer.status_code, list(answer.json())) == (400, ["destination_id"])
+
+
+def test_a_deletion_waits_for_a_new_route_and_counts_it(scene: Scene):  # noqa: F811
+    actor, client = owner_of(scene)
+    destination = create_destination("erp", routed=False)
+
+    answer = while_the_first_holds(
+        lambda: routes.create_route(actor, {"destination_id": destination.pk}),
+        lambda: client.delete(f"/destinations/{destination.pk}/"),
+    )
+
+    assert (answer.status_code, answer.json()["code"], answer.json()["routes"]) == (
+        409,
+        "destination_in_use",
+        1,
+    )
+    destination.refresh_from_db()
+    assert destination.deleted_at is None
 
 
 @pytest.mark.parametrize("purge_first", [True, False], ids=["purge", "change"])

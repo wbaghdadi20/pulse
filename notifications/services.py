@@ -34,6 +34,7 @@ from . import deliveries, ping
 from . import secrets as destination_secrets
 from .errors import (
     CredentialsUnreadable,
+    DestinationInUse,
     DestinationNameTaken,
     DestinationNotFound,
     OpenIncidents,
@@ -232,13 +233,16 @@ def change_destination(
 
 def delete_destination(actor: Actor, pk: int, *, confirm: bool = False) -> None:
     """Restorable for PULSE_GRACE_DAYS, on the database's clock. While it has open
-    incidents, only with `confirm`. Its pending deliveries are skipped; restoring it
+    incidents or an enabled route names it, only with `confirm`. Its pending deliveries are skipped; restoring it
     brings none back."""
     policy.require(actor, Action.MANAGE_DESTINATIONS)
     with transaction.atomic():
         row = _locked(_alive(), pk)
         if not confirm:
             _refuse_while_open(row)
+            named_by = router().routes_to(row)
+            if named_by.routes:
+                raise DestinationInUse(named_by)
         row.deleted_at = database_clock()
         row.purge_after = row.deleted_at + timedelta(days=settings.PULSE_GRACE_DAYS)
         row.save(update_fields=["deleted_at", "purge_after"])
@@ -297,7 +301,7 @@ def _locked(found: QuerySet[Destination], pk: int) -> Destination:
 def _refuse_while_open(row: Destination) -> None:
     count = deliveries.open_count(row)
     if count:
-        raise OpenIncidents(count)
+        raise OpenIncidents(count, router().routes_to(row))
 
 
 def _opened_or_none(row: Destination) -> dict[str, Any] | None:

@@ -267,7 +267,8 @@ incident ended. Deleting it, or setting it `inactive`, skips its pending deliver
 in the same transaction (`destination_deleted`, `destination_inactive`), endings
 included; restoring or reactivating it brings none back. `ConflictError` gains an
 optional `code` and values, added to the body by the one error mapping; every other
-409 is unchanged.
+409 is unchanged. Since alert routes, a deletion that an enabled route would notice asks
+the same, `destination_in_use` ([ADR 0070](0070-alert-routes.md)).
 
 ### A deleted organization
 

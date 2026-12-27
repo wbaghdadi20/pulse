@@ -569,7 +569,7 @@ def test_delete_needs_a_recent_password_even_for_an_unknown_id(stale_admin, admi
 
     unknown = stale_admin.delete("/destinations/999999/")
     known = stale_admin.delete(f"/destinations/{made['id']}/")
-    done = admin.delete(f"/destinations/{made['id']}/")
+    done = admin.delete(f"/destinations/{made['id']}/?confirm=true")
 
     assert (unknown.status_code, unknown.json()) == (403, REAUTH_REQUIRED)
     assert (known.status_code, known.json()) == (403, REAUTH_REQUIRED)
@@ -586,7 +586,7 @@ def test_a_deleted_destination_waits_its_grace_period_and_comes_back_as_it_was(
     admin.patch(f"/destinations/{made['id']}/", {"status": "inactive"}, format="json")
     place = f"/destinations/{made['id']}/"
 
-    assert admin.delete(place).status_code == 204
+    assert admin.delete(place + "?confirm=true").status_code == 204
 
     assert admin.get("/destinations/").json()["results"] == []
     assert admin.get(place).status_code == 404
@@ -624,7 +624,7 @@ def test_past_purge_after_it_cannot_be_restored_though_no_purge_ran(admin):
 def test_a_grace_days_change_keeps_the_purge_after_already_stored(admin, settings):
     settings.PULSE_GRACE_DAYS = 7
     made = create(admin, url=WEBHOOK_URL).json()
-    admin.delete(f"/destinations/{made['id']}/")
+    admin.delete(f"/destinations/{made['id']}/?confirm=true")
     gone = Destination.objects.get(pk=made["id"])
     assert gone.deleted_at is not None
     kept = gone.deleted_at + timedelta(days=7)
@@ -644,7 +644,7 @@ def test_a_name_is_taken_while_live_and_free_once_deleted(admin, globex):
     assert taken.json() == {"detail": 'A destination named "On-call" exists.'}
     with globex:
         create_destination("On-call")
-    assert admin.delete(f"/destinations/{first['id']}/").status_code == 204
+    assert admin.delete(f"/destinations/{first['id']}/?confirm=true").status_code == 204
     second = create(admin, url=WEBHOOK_URL)
     assert second.status_code == 201
 
@@ -680,7 +680,7 @@ def test_each_change_writes_one_entry_with_only_what_changed(admin):
     place = f"/destinations/{made['id']}/"
     admin.patch(place, {"name": "Pager"}, format="json")
     admin.patch(place, {"url": "https://hooks.example.com/new"}, format="json")
-    admin.delete(place)
+    admin.delete(place + "?confirm=true")
     admin.post(f"{place}restore/")
 
     created, renamed, moved, deleted, restored = entries()
@@ -761,7 +761,7 @@ def test_a_new_url_for_a_webhook_no_key_opens_is_a_409_and_changes_nothing(
     after = Destination.objects.get(pk=made["id"])
     assert after.credentials_ciphertext == before.credentials_ciphertext
     assert renamed.status_code == 200
-    assert admin.delete(f"/destinations/{made['id']}/").status_code == 204
+    assert admin.delete(f"/destinations/{made['id']}/?confirm=true").status_code == 204
 
 
 def test_a_slack_url_no_key_opens_is_replaced_by_a_new_one(admin, settings):
@@ -815,7 +815,7 @@ def test_a_fingerprint_a_row_still_holds_is_not_recorded(admin):
 
     admin.patch(place, {"url": WEBHOOK_URL}, format="json")
     assert len(entries()) == 1
-    admin.delete(place)
+    admin.delete(place + "?confirm=true")
 
     assert entries()[-1].changes["config"] == {
         "before": {"url": "https://hooks.example.com/…"}

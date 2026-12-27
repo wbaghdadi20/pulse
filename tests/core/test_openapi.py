@@ -398,6 +398,8 @@ CODED_CONFLICTS = {"me_mfa_destroy", "destinations_ping", "deliveries_retry"}
 # Their 409 names the organization's limit reached; or that, or a name taken.
 LIMITED = {"api_keys_create", "routes_create"}
 LIMITED_OR_TAKEN = {"destinations_create", "destinations_restore"}
+# What a change that asks for ?confirm=true would cut off.
+NEEDS_CONFIRM = {"detail", "code", "count", "routes", "fallback_routes"}
 # Their 401 says what to do next with a `code`; /login's only for a second factor.
 CODED_401 = {"login_mfa"}
 
@@ -421,13 +423,13 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
                 assert shapes == [{"detail"}, {"detail", "code", "limit", "value"}]
             elif status == "409" and operation["operationId"] == "destinations_destroy":
-                assert set(body["properties"]) == {"detail", "code", "count"}, where
+                assert set(body["properties"]) == NEEDS_CONFIRM, where
             elif (
                 status == "409"
                 and operation["operationId"] == "destinations_partial_update"
             ):
                 shapes = [set(resolve(schema, s)["properties"]) for s in body["anyOf"]]
-                assert shapes == [{"detail"}, {"detail", "code", "count"}], where
+                assert shapes == [{"detail"}, NEEDS_CONFIRM], where
             elif status == "409" and operation["operationId"] in CODED_CONFLICTS:
                 assert set(body["properties"]) == {"detail", "code"}, where
             elif status == "401" and operation["operationId"] in CODED_401:
