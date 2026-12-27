@@ -3,9 +3,9 @@ transaction, record its result only while the lease is still ours. One machine f
 every type of destination; only the strategy's `send` differs.
 
 Locks, in this order (docs/adr/0054): the organization's claim lock (advisory), the
-destination row (FOR SHARE to claim and to retry by hand; FOR NO KEY UPDATE to
-record, which writes its health, docs/adr/0063), then delivery rows, then attempt
-rows. Every time is compared on the database's clock.
+destination row (FOR SHARE to claim, to end one unsent and to retry by hand; FOR NO
+KEY UPDATE to record, which writes its health, docs/adr/0063), then delivery rows,
+then attempt rows. Every time is compared on the database's clock.
 """
 
 import logging
@@ -430,7 +430,7 @@ def _first_of_its_order(delivery: Delivery) -> uuid.UUID | None:
 def attempt(claimed: Claimed) -> tuple[Outcome, int] | None:
     """One try, outside any transaction: no row lock waits on a receiver. Returns the
     outcome and how long it took, in milliseconds; None when the claim no longer
-    holds right before the request, which then is not made and nothing is recorded."""
+    holds right before the request, which then is not made (`_end_unsent`)."""
     started = time.perf_counter()
     outcome = _send(claimed)
     if outcome is None:
@@ -448,12 +448,7 @@ def _send(claimed: Claimed) -> Outcome | None:
     except Exception as exc:
         return _send_failed(claimed, exc)
     if not still_holds(claimed):
-        log.info(
-            "delivery_not_sent_claim_lost: %s attempt %s",
-            claimed.delivery.pk,
-            claimed.number,
-            extra=_about(claimed.delivery) | {"attempt": claimed.number},
-        )
+        _end_unsent(claimed)
         return None
     try:
         return send_with(
@@ -471,8 +466,8 @@ def _send(claimed: Claimed) -> Outcome | None:
 def still_holds(claimed: Claimed) -> bool:
     """Read right before the request: the delivery is still this attempt's, under a
     lease the database's clock has not passed, its notification not stripped by a
-    purge and its destination not deleted. A worker that pauses after this read can
-    still send once (docs/adr/0054, 0059)."""
+    purge and its destination neither deleted nor switched off. A worker that pauses
+    after this read can still send once (docs/adr/0054, 0059)."""
     return Delivery.objects.filter(
         pk=claimed.delivery.pk,
         status=DeliveryStatus.SENDING,
@@ -480,7 +475,45 @@ def still_holds(claimed: Claimed) -> bool:
         lease_expires_at__gt=database_clock(),
         notification__content_purged_at__isnull=True,
         destination__deleted_at__isnull=True,
+        destination__status=DestinationStatus.ACTIVE,
     ).exists()
+
+
+def _end_unsent(claimed: Claimed) -> None:
+    """No request was made. A delivery still this attempt's whose destination was
+    deleted or switched off ends skipped, and the attempt is not counted. Any other is
+    left as it is, for the claim that comes once the lease has passed."""
+    with transaction.atomic():
+        gone = unusable(_destination_for_share(claimed.destination.pk))
+        delivery = _still_sending(claimed)
+        if delivery is not None and gone is not None:
+            DeliveryAttempt.objects.filter(
+                delivery=delivery, number=claimed.number
+            ).delete()
+            delivery.attempts -= 1
+            delivery.cycle_attempts -= 1
+            delivery.save(update_fields=["attempts", "cycle_attempts"])
+            _end(delivery, DeliveryStatus.SKIPPED, gone)
+            return
+    log.info(
+        "delivery_not_sent_claim_lost: %s attempt %s",
+        claimed.delivery.pk,
+        claimed.number,
+        extra=_about(claimed.delivery) | {"attempt": claimed.number},
+    )
+
+
+def _still_sending(claimed: Claimed) -> Delivery | None:
+    """The delivery, locked, while it is under this attempt's lease token."""
+    return (
+        Delivery.objects.select_for_update(no_key=True)
+        .filter(
+            pk=claimed.delivery.pk,
+            status=DeliveryStatus.SENDING,
+            lease_token=claimed.token,
+        )
+        .first()
+    )
 
 
 def _send_failed(claimed: Claimed, exc: Exception) -> Outcome:
@@ -544,15 +577,7 @@ def record(
     is still this attempt's. None when it was taken over meanwhile: nothing changes."""
     with transaction.atomic():
         destination = destination_for_update(claimed.destination.pk)
-        delivery = (
-            Delivery.objects.select_for_update(no_key=True)
-            .filter(
-                pk=claimed.delivery.pk,
-                status=DeliveryStatus.SENDING,
-                lease_token=claimed.token,
-            )
-            .first()
-        )
+        delivery = _still_sending(claimed)
         now = database_clock()
         if delivery is None or not _finish_attempt(claimed, outcome, duration_ms, now):
             log.info(
@@ -827,7 +852,7 @@ def open_count(destination: Destination) -> int:
 def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
     """Called with the destination (or what the deliveries belong to) locked: every
     pending one ends skipped. One being sent is left to its worker, which sends it
-    only if its destination is still there right before the request."""
+    only if its destination is still there and switched on right before the request."""
     skipped = list(
         deliveries.select_for_update(no_key=True)
         .filter(status=DeliveryStatus.PENDING)

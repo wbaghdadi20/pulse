@@ -11054,10 +11054,11 @@ paths:
         every alert. A webhook keeps its secret. `status` `inactive` stops everything
         going to it, as after a leaked URL: its deliveries not yet sent are skipped.
         Switching it back to `active` needs a recent password too, and sends none
-        of them. The type cannot change. Order of answers: 404, then 409 for a URL
-        no key opens, then 400, then 403 `reauth_required`, then 409 `open_incidents`
-        for a new URL or address. For the owner and admins; the role is checked before
-        any lookup or body. An API key gets 403 `key_not_allowed`.'
+        of them, except one that was `sending` at the switch-off, if it is active
+        again before the worker has finished with it. The type cannot change. Order
+        of answers: 404, then 409 for a URL no key opens, then 400, then 403 `reauth_required`,
+        then 409 `open_incidents` for a new URL or address. For the owner and admins;
+        the role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.'
       summary: Change a destination
       parameters:
       - in: path

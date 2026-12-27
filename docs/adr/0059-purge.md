@@ -387,9 +387,11 @@ after locking its deliveries:
   a row still `sending` with its token, and an attempt still open;
 - right before the request, the worker reads once more (`deliveries.still_holds`):
   still `sending` with its token, the lease not passed on the database's clock,
-  the notification not stripped, the destination not deleted. If not, nothing is
-  sent and nothing recorded, as for a lost lease; the lease runs out and the next
-  claim or the sweep ends it.
+  the notification not stripped, the destination neither deleted nor switched off
+  ([ADR 0054](0054-delivery-per-destination.md), "Lock order"). If not, nothing is
+  sent. For a destination, the worker then ends the delivery itself; otherwise
+  nothing is recorded, as for a lost lease: the lease runs out and the next claim
+  ends it.
 
 In practice a purge rarely ends anything: a deletion already skips pending
 openings, and an unsent "closed" expires after `PULSE_DELIVERY_MAX_AGE_HOURS`

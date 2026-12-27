@@ -2466,8 +2466,9 @@ under the monitor's row lock: at most one of them applies. A monitor someone hol
 destination's purge strips its own deliveries and never a notification, which
 other destinations share; the two steps leave the same rows in either order. A worker
 reads its delivery once more right before the request (`deliveries.still_holds`):
-a stripped notification, a deleted destination or a lease that passed sends
-nothing.
+a stripped notification, a destination deleted or switched off, or a lease that
+passed sends nothing. For a destination, the worker ends the delivery `skipped` at
+once; the others wait for the lease and the next claim.
 
 ## State machines
 
@@ -2583,7 +2584,7 @@ stateDiagram-v2
     sending --> sent: 2xx
     sending --> pending: temporary failure within the window, or the lease taken over
     sending --> failed: a final answer, a blocked address, unreadable credentials, or the window ended
-    sending --> skipped: temporary failure, the destination deleted or switched off meanwhile
+    sending --> skipped: the destination deleted or switched off before the request, or by a temporary failure
     failed --> pending: sent again by hand (POST .../retry/), a new cycle
     expired --> pending: sent again by hand, aged from then
     sent --> [*]
@@ -3030,7 +3031,7 @@ request.
 | A destination is tested at creation only | a new URL is not tested by itself | when an admin asks for it (ADR 0063) |
 | Deliveries are kept with no retention of their own | the log grows with every alert until its organization is purged; a monitor's purge strips its deliveries and keeps them (ADR 0059) | the deliveries' retention (ADR 0063) |
 | A purged monitor's delivery history is stripped, not anonymous | its ids and times stay, joinable to its daily figures and audit entries; a destination's display name stays while deliveries reference it | accepted: ADR 0059, "Delivery history after a purge" |
-| A worker can still send once after its last read | between the check right before the request and the request itself, a paused worker can send a delivery whose lease passed or whose monitor was purged meanwhile; Pulse holds no transaction across a network call | accepted: ADRs 0054, 0059 |
+| A worker can still send once after its last read | between the check right before the request and the request itself, a paused worker can send a delivery whose lease passed, whose monitor was purged or whose destination was deleted or switched off meanwhile; Pulse holds no transaction across a network call | accepted: ADRs 0054, 0059 |
 | An invite mail lost by a killed worker or a broker outage stays `queued` | the person gets nothing until someone resends | a sweep that requeues old `queued` invites (ADR 0050) |
 | An invite's `sent` means the relay took it | bounces are not seen | bounce handling (ADR 0050) |
 
