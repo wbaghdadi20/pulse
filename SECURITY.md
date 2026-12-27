@@ -809,6 +809,10 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   holds only on Docker Engine 28.3.3 or later, and nothing but the proxy may join
   Pulse's networks (docs/DEPLOY.md, _TLS in front of Pulse_).
 - `/health`, `/ready`, `/ready/pipeline` and `/t/<slug>/status` are not limited.
+- What one request's body costs is limited too: 64 KiB, in UTF-8 only, at most 100
+  levels deep ([ADR 0028](docs/adr/0028-api-documentation.md)). Some charsets take a
+  time that grows with the square of the size, and making text of a nested value one
+  that grows with the square of its depth.
 - `/password-reset` (only while mail is on) counts the address against
   `PULSE_AUTH_RATE_LIMIT_PER_MINUTE` in a scope of its own, then the email, 3 an
   hour, known or not (an HMAC of the email names the counter, as for wrong

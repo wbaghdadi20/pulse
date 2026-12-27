@@ -136,6 +136,13 @@ class ListInEveryWrite(serializers.ListField):
             self.fail("required")
         return super().validate_empty_values(data)
 
+    def to_internal_value(self, data: Any) -> list[Any]:
+        """DRF counts the items after it has checked each: a second for a long list."""
+        limit = self.max_length
+        if limit is not None and isinstance(data, list) and len(data) > limit:
+            self.fail("max_length", max_length=limit)
+        return super().to_internal_value(data)
+
 
 class ExpectedStatusSerializer(serializers.Serializer[Monitor]):
     """The statuses a passing check answers."""
