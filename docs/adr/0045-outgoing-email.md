@@ -226,9 +226,10 @@ container's host name, and goes into the log line.
 - A Django major changes the SMTP backend's `open`, `close` or `send_messages`.
 - An `orgs` module needs `core.mail` at import time (D4): move the limit lookup
   behind a function `orgs` owns, or pass the limit in.
-- One organization's burst holds back another's mail in practice (`rate_limited`
-  rows of several organizations in one minute): a share of the minute per
-  organization.
+- One organization's burst holds back another's mail in practice
+  (`delivery_rate_limited` lines of several organizations in one minute, none of which
+  has used up its own hour): a share of
+  the minute per organization.
 - Mail volume nears `PULSE_EMAIL_MAX_PER_MINUTE`'s ceiling of 10,000: the lock is
   then the bottleneck; count in Redis with Postgres as the record.
 

@@ -58,9 +58,9 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   until it has one, its alerts go nowhere. An alert v0.2.0 made and had not sent yet goes to the destinations
   the organization has when the new version picks it up. An incident open across the upgrade gets no ending:
   its opening went to the old receiver, and no destination was told. An organization's deliveries make at most 600
-  attempts an hour, retries included; past that an alert waits for its turn, late and not given up. Undo: the
-  previous version, whose alerts go to `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next
-  upgrade.
+  attempts an hour, retries included, and send at most 100 mails an hour, invites included; past either an alert
+  waits for its turn, late and not given up. Undo: the previous version, whose alerts go to `PULSE_WEBHOOK_URL`
+  again; deliveries still pending wait until the next upgrade.
 - **Owners and admins must set up a second factor before they change anything**
   ([ADR 0056](../adr/0056-mfa.md)). From the upgrade, every owner and admin can read and set up a second factor
   only: every change, and the member list, invites, keys and destinations, answer 403

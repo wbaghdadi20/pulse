@@ -683,7 +683,8 @@ SELECT result, reply_code, count(*) FROM outgoing_mail WHERE created_at > now() 
 ```
 
 Many `rate_limited`: `PULSE_EMAIL_MAX_PER_MINUTE`, or one organization's 100 an
-hour (add `organization_id` to the query). `mail held back: the limits' lock was
+hour (add `organization_id` to the query). Alerts waiting for that hour leave no row
+here: they are `pending` in the organization's `deliveries`. `mail held back: the limits' lock was
 busy` in the log: other messages held the reservation lock 2 s; nothing was
 recorded. A `sending` row more than a few minutes old: a worker was killed while
 the relay talked, or reached its hard time limit; it counts like a sent message
@@ -797,7 +798,7 @@ it sent itself to `PULSE_WEBHOOK_URL`.
 | What it shows | What happened | What to do |
 | --- | --- | --- |
 | `pending`, `attempts` 0, `next_attempt_at` long past | its queue message was lost (the broker was down at the commit, or Redis was emptied) | the sweep queues it within a minute of being 2 minutes overdue (ADR 0062). Still there after 3 minutes: `deliveries` or `beat` is stopped, or the queue is more than a minute deep; look for `deliveries_swept`, below |
-| `pending`, `last_error` `no_room` | the organization's `deliveries_per_hour` was reached, or others already wait for it | nothing: it waits in line, the oldest first, past its retry window too, until `PULSE_DELIVERY_MAX_AGE_HOURS`. It has no queue message; the one before it wakes it, or `wake_the_lines` within a minute of the hour having room (ADR 0054); an ending behind its opening waits for that one. Still there though the hour has room: `beat`, `scheduler` or `deliveries` is stopped, or `scheduler` logs `lines_left` run after run. `next_attempt_at` is when it is looked at again at the latest |
+| `pending`, `last_error` `no_room` | the organization's `deliveries_per_hour` was reached, or for a mail its `emails_per_hour` or the installation's `PULSE_EMAIL_MAX_PER_MINUTE`, or others already wait; also a mail that one of these stopped while sending: that was no attempt, and `outgoing_mail` has it as `rate_limited` | nothing: it waits in line, the oldest first, past its retry window too, until `PULSE_DELIVERY_MAX_AGE_HOURS`. It has no queue message; the one before it wakes it, or `wake_the_lines` within a minute of there being room (ADR 0054); an ending behind its opening waits for that one. Still there though every limit has room: `beat`, `scheduler` or `deliveries` is stopped, or `scheduler` logs `lines_left` run after run. `next_attempt_at` is when it is looked at again at the latest |
 | `failed`, `rate_limited` | written by an earlier version, which gave up a delivery whose place in the hour fell after its retry window | send it again by hand if it is still worth telling (below) |
 | `pending`, attempts with `error` `timeout`, `connection_refused`, `name_not_resolved` or a 5xx | the receiver is down or slow; retried within `PULSE_DELIVERY_RETRY_MINUTES` | the receiver; `next_attempt_at` is the next try |
 | `sending`, `lease_expires_at` long past | the worker died during the attempt (killed at the hard limit, out of memory, stopped), or Postgres was unreachable when it recorded the result (an error from `send_delivery` in `docker compose logs deliveries`) | the sweep queues it within a minute of `lease_expires_at`, and the claim takes it over (an attempt `lease_lost`, then a new one; ADR 0062). Still there after 2 minutes: as the row above. `docker compose logs deliveries` around `lease_expires_at` says why it died |

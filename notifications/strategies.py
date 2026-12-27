@@ -78,6 +78,8 @@ class Outcome:
     status_code: int | None = None
     error: str = ""
     retry_after: timedelta | None = None
+    # Stopped by a limit of Pulse's own: no attempt, and no word about the receiver.
+    never_left: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,11 @@ class Strategy(Protocol):
         ...
 
     def shown(self, config: Mapping[str, str]) -> dict[str, str]: ...
+
+    def room(self, organization: Organization, now: datetime) -> int | None:
+        """How many more fit the limits this type has of its own; None for a type
+        without one."""
+        ...
 
     def send(
         self,
@@ -137,6 +144,9 @@ class Webhook:
 
     def shown(self, config: Mapping[str, str]) -> dict[str, str]:
         return {"url": config["url"]}
+
+    def room(self, organization: Organization, now: datetime) -> int | None:
+        return None
 
     def send(
         self,
@@ -280,6 +290,9 @@ class Slack:
     def shown(self, config: Mapping[str, str]) -> dict[str, str]:
         return {"url": config["url"]}
 
+    def room(self, organization: Organization, now: datetime) -> int | None:
+        return None
+
     def send(
         self,
         destination: Destination,
@@ -366,6 +379,9 @@ class Email:
     def shown(self, config: Mapping[str, str]) -> dict[str, str]:
         return {"to": config["to"]}
 
+    def room(self, organization: Organization, now: datetime) -> int | None:
+        return mail.room_for(organization, now)
+
     def send(
         self,
         destination: Destination,
@@ -404,9 +420,11 @@ class Email:
                 status_code=exc.code,
                 error="recipient_refused" if exc.at_recipient else "relay_refused",
             )
-        except mail.MailRateLimited as exc:
+        except mail.MailRateLimited:
+            return Outcome(AttemptOutcome.ERROR, error="rate_limited", never_left=True)
+        except mail.MailLimitsBusy:
             return Outcome(
-                AttemptOutcome.ERROR, error="rate_limited", retry_after=exc.retry_after
+                AttemptOutcome.ERROR, error="relay_unavailable", never_left=True
             )
         except mail.MailUnavailable as exc:
             return unanswered(

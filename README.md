@@ -1368,6 +1368,8 @@ holds back another.
   delivery waits for its turn, the oldest first, even after its retry window
   ended: late, not given up. A newer one goes first when the older one's destination
   is still busy with another. An attempt that fails after the window ends it.
+  Mail waits in the same way for the organization's 100 mails an hour, which invites
+  use too, and for the installation's 60 a minute.
 - **Not sent.** A delivery older than `PULSE_DELIVERY_MAX_AGE_HOURS` is `expired`; one
   whose destination was deleted or switched off is `skipped`; one whose URL now
   resolves to a private address, or whose secrets no configured key opens, fails

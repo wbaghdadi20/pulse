@@ -2581,7 +2581,7 @@ stateDiagram-v2
     pending --> expired: claimed past PULSE_DELIVERY_MAX_AGE_HOURS, also when the sweep queues it
     pending --> skipped: destination deleted or switched off
     sending --> sent: 2xx
-    sending --> pending: temporary failure within the window, or the lease taken over
+    sending --> pending: temporary failure within the window, a mail limit of Pulse's own reached, or the lease taken over
     sending --> failed: a final answer, a blocked address, unreadable credentials, or the window ended
     sending --> skipped: temporary failure, the destination deleted or switched off meanwhile
     failed --> pending: sent again by hand (POST .../retry/), a new cycle
@@ -2987,7 +2987,7 @@ request.
 | A message's timeout bounds each read from the relay, not the conversation | a relay, or anyone on the path before STARTTLS, that sends reply lines just inside the timeout holds a sending task until its hard time limit (ADR 0045) | accepted: the calling task's hard time limit is the bound; a task that sends sizes it as a whole-attempt deadline |
 | A message the relay accepted is sent again if recording that fails and its caller retries | a mailbox can get the same mail twice when Postgres fails at that moment | accepted: at least once (ADR 0045) |
 | A worker killed between reserving a message and recording its outcome leaves a `sending` row | it counts like a sent message inside each window (a minute, an hour), and reads as unknown until it is deleted, 30 days on | accepted (ADR 0045); DEBUGGING.md, _Mail is not arriving_, finds them |
-| One organization can fill the installation's mail minute | its 100 an hour is above the installation's 60 a minute, so its burst of alert mail holds back every organization's mail for up to a minute | accepted: ADR 0054; `rate_limited` attempts of several organizations in one minute: a share per organization |
+| One organization can fill the installation's mail minute | its 100 an hour is above the installation's 60 a minute, so its burst of alert mail holds back other mail; alerts of the others get the minute's last place and take turns, account mail waits for the next minute with room | accepted: ADR 0054; `delivery_rate_limited` lines of several organizations in one minute, none of which has used up its own hour: a share per organization |
 | `sent` means the relay accepted the message | bounces and complaints after that stay in the relay's dashboards | until bounces must reach Pulse: a provider's HTTP API (ADR 0045, _When to revisit_) |
 | Every message's reservation takes one advisory lock | messages are reserved one at a time across the installation | until volume nears the 10,000 a minute `PULSE_EMAIL_MAX_PER_MINUTE` allows (ADR 0045) |
 | The operator's test message is neither limited nor recorded | `make send-test-email` run in a loop is not counted | accepted: it is the operator's tool (ADR 0045) |

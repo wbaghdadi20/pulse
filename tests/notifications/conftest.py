@@ -5,8 +5,10 @@ from typing import Any
 
 import httpx
 import pytest
+from django.db.models.signals import pre_save
 
-from core import outbound
+from core import mail, outbound
+from core.models import OutgoingMail
 from notifications import deliveries, lines, services, sweep, tasks
 from notifications.models import Delivery, DeliveryStatus, Destination
 from tests.conftest import FakeTransport, create_destination
@@ -46,6 +48,19 @@ def clock(monkeypatch) -> Clock:
     monkeypatch.setattr(lines, "database_clock", pinned)
     deliveries._rng.seed(33)
     return pinned
+
+
+@pytest.fixture
+def mails_on_the_clock(monkeypatch, clock) -> Iterator[None]:
+    monkeypatch.setattr(mail, "database_clock", clock)
+
+    def on_the_clock(instance: OutgoingMail, **kwargs: Any) -> None:
+        if not isinstance(vars(instance)["created_at"], datetime):
+            instance.created_at = clock.now
+
+    pre_save.connect(on_the_clock, sender=OutgoingMail)
+    yield
+    pre_save.disconnect(on_the_clock, sender=OutgoingMail)
 
 
 Answer = httpx.Response | Exception | Callable[[httpx.Request], httpx.Response]

@@ -19,7 +19,7 @@ import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
 
@@ -29,7 +29,7 @@ from django.core.mail import EmailMessage, mailers, make_msgid
 from django.core.mail.backends.smtp import EmailBackend
 from django.core.validators import validate_email
 from django.db import OperationalError, connection, transaction
-from django.db.models import QuerySet
+from django.db.models import OuterRef, QuerySet, Subquery
 from django.utils import timezone
 
 from core.db import (
@@ -119,6 +119,10 @@ class MailUnavailable(MailError):
 
 class AtRecipient(Exception):
     """What smtplib or the socket raised once the relay had the recipient."""
+
+
+class MailLimitsBusy(MailUnavailable):
+    """The relay was not asked: the limits' lock was not granted in time."""
 
 
 class MailRateLimited(MailError):
@@ -293,7 +297,7 @@ def reserve(
         if not lock_not_granted(exc):
             raise
         log.warning("mail held back: the limits' lock was busy", extra={"kind": kind})
-        raise MailUnavailable("the mail limits' lock was busy") from exc
+        raise MailLimitsBusy("the mail limits' lock was busy") from exc
     if wait is not None:
         log.warning(
             "mail held back: over a limit",
@@ -329,17 +333,52 @@ def wait_for_a_slot(
     return max(full) if full else None
 
 
+def room_for(organization: Organization, now: datetime) -> int:
+    """How many of the organization's messages fit both limits."""
+    own = OutgoingMail.objects.filter(organization=organization)
+    hour = limits_of(organization).emails_per_hour - counted_in(own, HOUR, now).count()
+    everyones = counted_in(OutgoingMail.objects.all(), MINUTE, now)
+    return min(hour, settings.PULSE_EMAIL_MAX_PER_MINUTE - everyones.count())
+
+
+def longest_unserved_first(organizations: list[Organization]) -> list[Organization]:
+    """By their last mail, so that the installation's minute reaches each organization
+    in turn, whatever its age."""
+    latest = (
+        OutgoingMail.objects.filter(organization=OuterRef("pk"))
+        .exclude(result=MailResult.RATE_LIMITED)
+        .order_by("-created_at")
+        .values("created_at")[:1]
+    )
+    last = dict(
+        Organization.objects.filter(pk__in=[org.pk for org in organizations])
+        .annotate(last_mail=Subquery(latest))
+        .values_list("pk", "last_mail")
+    )
+    never = datetime.min.replace(tzinfo=UTC)
+    return sorted(organizations, key=lambda org: last.get(org.pk) or never)
+
+
+def counted_in(
+    rows: QuerySet[OutgoingMail], window: timedelta, now: datetime
+) -> QuerySet[OutgoingMail]:
+    """Messages held back never count: retrying callers cannot keep a limit closed."""
+    return rows.filter(created_at__gt=now - window).exclude(
+        result=MailResult.RATE_LIMITED
+    )
+
+
 def wait_in(
     rows: QuerySet[OutgoingMail], limit: int, window: timedelta, now: datetime
 ) -> timedelta | None:
-    """Messages held back never count: retrying callers cannot keep a limit closed.
-    Full, it has room again when its limit-th newest message leaves the window."""
+    """Full, it has room again when its limit-th newest message leaves the window."""
     if limit < 1:
         return window
-    counted = rows.filter(created_at__gt=now - window).exclude(
-        result=MailResult.RATE_LIMITED
+    newest = (
+        counted_in(rows, window, now)
+        .order_by("-created_at")
+        .values_list("created_at", flat=True)
     )
-    newest = counted.order_by("-created_at").values_list("created_at", flat=True)
     for edge in newest[limit - 1 : limit]:
         return max(edge + window - now, timedelta(seconds=1))
     return None

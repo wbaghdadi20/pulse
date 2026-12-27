@@ -13046,9 +13046,9 @@ components:
           type: string
           readOnly: true
           description: 'The last attempt''s error, or `no_room` when it last waited
-            for the organization''s attempts for the hour: a code or a status, never
-            the receiver''s words, except a relay''s reply to an email with every
-            address replaced.'
+            for the organization''s attempts for the hour or a limit on mail: a code
+            or a status, never the receiver''s words, except a relay''s reply to an
+            email with every address replaced.'
         duration_ms:
           type: integer
           readOnly: true
@@ -13385,9 +13385,9 @@ components:
         error:
           type: string
           description: 'The last attempt''s error, or `no_room` when it last waited
-            for the organization''s attempts for the hour: a code or a status, never
-            the receiver''s words, except a relay''s reply to an email with every
-            address replaced.'
+            for the organization''s attempts for the hour or a limit on mail: a code
+            or a status, never the receiver''s words, except a relay''s reply to an
+            email with every address replaced.'
         retried_by:
           type: string
           nullable: true
@@ -13873,9 +13873,9 @@ components:
           type: string
           readOnly: true
           description: 'The last attempt''s error, or `no_room` when it last waited
-            for the organization''s attempts for the hour: a code or a status, never
-            the receiver''s words, except a relay''s reply to an email with every
-            address replaced.'
+            for the organization''s attempts for the hour or a limit on mail: a code
+            or a status, never the receiver''s words, except a relay''s reply to an
+            email with every address replaced.'
         created_at:
           type: string
           format: date-time
@@ -13900,8 +13900,8 @@ components:
           readOnly: true
           description: 'While `pending`: when it is tried next. It may be after `retry_until`:
             the receiver asked to wait longer, or the organization''s attempts for
-            the hour are used up. With `last_error` `no_room` it waits its turn for
-            them, and is looked at again by then. null otherwise.'
+            the hour, or a limit on mail, are used up. With `last_error` `no_room`
+            it waits its turn for them, and is looked at again by then. null otherwise.'
         retry_until:
           type: string
           format: date-time
@@ -14035,9 +14035,9 @@ components:
           type: string
           readOnly: true
           description: 'The last attempt''s error, or `no_room` when it last waited
-            for the organization''s attempts for the hour: a code or a status, never
-            the receiver''s words, except a relay''s reply to an email with every
-            address replaced.'
+            for the organization''s attempts for the hour or a limit on mail: a code
+            or a status, never the receiver''s words, except a relay''s reply to an
+            email with every address replaced.'
         created_at:
           type: string
           format: date-time
@@ -14062,8 +14062,8 @@ components:
           readOnly: true
           description: 'While `pending`: when it is tried next. It may be after `retry_until`:
             the receiver asked to wait longer, or the organization''s attempts for
-            the hour are used up. With `last_error` `no_room` it waits its turn for
-            them, and is looked at again by then. null otherwise.'
+            the hour, or a limit on mail, are used up. With `last_error` `no_room`
+            it waits its turn for them, and is looked at again by then. null otherwise.'
         retry_until:
           type: string
           format: date-time

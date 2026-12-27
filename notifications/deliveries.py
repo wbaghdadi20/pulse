@@ -12,7 +12,8 @@ import logging
 import random
 import time
 import uuid
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -219,7 +220,7 @@ def _claim(
     if Delivery.objects.filter(behind_an_earlier(), pk=delivery.pk).exists():
         log.info("delivery_waits_for_order: %s", delivery.pk, extra=_about(delivery))
         return Refused.WAIT_ORDER
-    if _must_wait(org, delivery, now):
+    if _must_wait(org, delivery, destination, now):
         return _join_the_line(delivery, now)
     if _paced(org, delivery, now):
         # Its message comes again in AGAIN_IN_S: the sweep leaves a row due so recently.
@@ -347,53 +348,101 @@ def _room(org: Organization, now: datetime) -> int:
     return limits_of(org).deliveries_per_hour - started
 
 
-def _must_wait(org: Organization, delivery: Delivery, now: datetime) -> bool:
-    """The hour is full, or others wait already and none has woken this one."""
+def _type_rooms(
+    org: Organization, now: datetime, under_way: Iterable[str]
+) -> dict[str, int]:
+    """What is left of each type's own limits. One under way takes a place there: it
+    may not be counted yet."""
+    taken = Counter(under_way)
+    rooms = {type_: s.room(org, now) for type_, s in STRATEGIES.items()}
+    return {t: room - taken[t] for t, room in rooms.items() if room is not None}
+
+
+def _full(rooms: Mapping[str, int], *, leave: int = 0) -> set[str]:
+    """Those of these types that wait are passed over, and hold back no other type."""
+    return {type_ for type_, room in rooms.items() if room <= leave}
+
+
+def _must_wait(
+    org: Organization, delivery: Delivery, destination: Destination, now: datetime
+) -> bool:
+    """A limit it counts in is used up, or others wait already and none has woken it."""
     if _room(org, now) < 1:
         return True
-    return delivery.last_error != Refused.NO_ROOM and in_line(now).exists()
+    line = in_line(now)
+    woken = delivery.last_error == Refused.NO_ROOM
+    if STRATEGIES[destination.type].room(org, now) is None and (
+        woken or not line.exists()
+    ):
+        return False
+    types = _sending(now).values_list("destination__type", flat=True)
+    full = _full(_type_rooms(org, now, types))
+    if destination.type in full:
+        return True
+    return not woken and line.exclude(destination__type__in=full).exists()
+
+
+def _sending(now: datetime) -> QuerySet[Delivery]:
+    return Delivery.objects.filter(
+        status=DeliveryStatus.SENDING, lease_expires_at__gt=now
+    )
 
 
 def _join_the_line(delivery: Delivery, now: datetime) -> Refused:
+    delivery.status = DeliveryStatus.PENDING
     delivery.next_attempt_at = min(now + HOUR, delivery.age_from + max_age())
     delivery.last_error = Refused.NO_ROOM
-    delivery.save(update_fields=["next_attempt_at", "last_error"])
+    delivery.lease_token = delivery.lease_expires_at = None
+    delivery.save(
+        update_fields=[
+            "status",
+            "next_attempt_at",
+            "lease_token",
+            "lease_expires_at",
+            "last_error",
+        ]
+    )
     on_commit(marks.joined)
     log.info("delivery_rate_limited: %s", delivery.pk, extra=_about(delivery))
     return Refused.NO_ROOM
 
 
-def serve_the_line(org: Organization) -> int:
+def serve_the_line(org: Organization, *, in_turn: bool = False) -> int:
     """While the hour has room, wake the oldest of those that wait for it: as many as
     may be sent at once, each to a destination with none under way, so nobody waits
-    behind a slow one. Called when a message is done, and each minute for the room
-    that time makes. The claim still decides. How many were woken."""
+    behind a slow one, and none of a type whose own limits are full. Called when a message
+    is done, and each minute for the room that time makes, `in_turn`: only that run goes
+    from organization to organization, so the others leave it the last place of a limit
+    that all share. The claim still decides. How many were woken."""
     now = database_clock()
     line = in_line(now)
     if not line.exists():
         return 0
     with transaction.atomic():
-        sending = Delivery.objects.filter(
-            status=DeliveryStatus.SENDING, lease_expires_at__gt=now
-        )
-        awake = line.filter(next_attempt_at__lte=now)
-        busy = [
-            *sending.values_list("destination_id", flat=True),
-            *awake.values_list("destination_id", flat=True),
+        under_way = [
+            row
+            for rows in (_sending(now), line.filter(next_attempt_at__lte=now))
+            for row in rows.values_list("destination_id", "destination__type")
         ]
+        busy = [destination_id for destination_id, _ in under_way]
         places = limits_of(org).concurrent_deliveries - len(busy)
+        rooms = _type_rooms(org, now, [type_ for _, type_ in under_way])
         woken: list[int] = []
         for _ in range(min(places, _room(org, now))):
             first = (
                 line.filter(next_attempt_at__gt=now)
                 .exclude(destination_id__in=busy)
+                .exclude(destination__type__in=_full(rooms, leave=0 if in_turn else 1))
+                .select_related("destination")
                 .order_by("age_from", "pk")
-                .select_for_update(no_key=True, skip_locked=True)
+                .select_for_update(no_key=True, skip_locked=True, of=("self",))
                 .first()
             )
             if first is None:
                 break
             busy.append(first.destination_id)
+            if first.destination.type in rooms:
+                rooms[first.destination.type] -= 1
             woken.append(first.pk)
         Delivery.objects.filter(pk__in=woken).update(next_attempt_at=now)
         _queue_after_commit(woken)
@@ -594,6 +643,9 @@ def record(
             .first()
         )
         now = database_clock()
+        if delivery is not None and outcome.never_left:
+            _take_back(delivery, destination, now)
+            return DeliveryStatus(delivery.status)
         if delivery is None or not _finish_attempt(claimed, outcome, duration_ms, now):
             log.info(
                 "delivery_late_result_ignored: %s attempt %s",
@@ -607,6 +659,22 @@ def record(
         delivery.last_error = outcome.error
         _next_state(delivery, destination, outcome, now)
         return DeliveryStatus(delivery.status)
+
+
+def _take_back(delivery: Delivery, destination: Destination, now: datetime) -> None:
+    """Pulse's own limit stopped it before it left, so there was no attempt: nobody was
+    told, nobody failed to answer, and the hour's place is free."""
+    delivery.attempt_rows.filter(number=delivery.attempts).delete()
+    delivery.attempts -= 1
+    delivery.cycle_attempts -= 1
+    if not delivery.cycle_attempts:
+        delivery.cycle_started_at = None
+    delivery.save(update_fields=["attempts", "cycle_attempts", "cycle_started_at"])
+    gone = unusable(destination)
+    if gone is None:
+        _join_the_line(delivery, now)
+    else:
+        _end(delivery, DeliveryStatus.SKIPPED, gone)
 
 
 def destination_for_update(pk: int) -> Destination:
@@ -657,7 +725,10 @@ def _finish_attempt(
 
 
 def _next_state(
-    delivery: Delivery, destination: Destination, outcome: Outcome, now: datetime
+    delivery: Delivery,
+    destination: Destination,
+    outcome: Outcome,
+    now: datetime,
 ) -> None:
     if outcome.result == AttemptOutcome.SENT:
         delivery.sent_at = now

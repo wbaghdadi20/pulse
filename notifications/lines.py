@@ -12,6 +12,7 @@ from django.db import transaction
 from django.db.models import DateTimeField, ExpressionWrapper, F, Value
 from django.db.models.functions import Least
 
+from core import mail
 from core.db import database_clock
 from orgs import lookup
 from orgs.models import Organization
@@ -39,9 +40,10 @@ def wake_all() -> int:
 
 
 def _due() -> Iterator[Organization]:
-    """Those a run before this one left come first."""
+    """Those a run before this one left come first, then who waits longest for a mail:
+    the installation's minute is one for all."""
     started = time.monotonic()
-    waiting = marks.may_wait(active_tenants())
+    waiting = mail.longest_unserved_first(marks.may_wait(active_tenants()))
     visits = marks.Visits(waiting)
     for n, org in enumerate(visits.those_left_first()):
         if n and time.monotonic() - started > RUN_FOR_S:
@@ -62,7 +64,7 @@ def wake() -> int:
             return 0
     keep_the_line(now)
     org = lookup.serving(current_schema())
-    return deliveries.serve_the_line(org) if org else 0
+    return deliveries.serve_the_line(org, in_turn=True) if org else 0
 
 
 def keep_the_line(now: datetime) -> None:

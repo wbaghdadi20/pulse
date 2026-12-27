@@ -126,7 +126,9 @@ again 2 s later):
    sequence still `pending` or `sending`: wait; it is queued when that one ends.
 8. `deliveries_per_hour` (600) attempts started in the last hour, or others in line for
    room: it joins the line (`last_error` `no_room`), past its retry window too
-   (amended 2026-12-27, _The hourly limit delays, it never ends a delivery_).
+   (amended 2026-12-27, _The hourly limit delays, it never ends a delivery_). A mail
+   waits here for `emails_per_hour` (100) and `PULSE_EMAIL_MAX_PER_MINUTE` (60) in the
+   same line.
 9. Pacing: another delivery to this destination in flight, or
    `concurrent_deliveries` (2) of the organization's: queued again in 2 s, not an
    attempt; its `next_attempt_at` set to the claim's time, so the sweep sees a
@@ -172,6 +174,9 @@ while it is unfinished. A result that comes after a takeover changes nothing
 - temporary, and the destination is now deleted or inactive: `skipped`;
 - temporary, within the window: `pending`, due per the policy below, queued with
   that time;
+- refused by Pulse's own mail limits, the organization's hour or the installation's
+  minute: `pending`, in line again (_The mail limits delay too_), past the window too;
+  the attempt keeps its number, starts no window and lengthens no later delay;
 - temporary, past the window: `failed`, `receiver_auth_refused` when the last
   answer was 401 or 403, else `retry_window_ended`.
 
@@ -302,6 +307,96 @@ queue. Waking one costs 11 ms with 1,000 in line and 25 ms with 10,000.
 
 No message is queued for longer than 30 minutes: the broker gives out a second copy of
 one held for an hour. One due later (a `Retry-After`) is looked at on the way.
+
+### The mail limits delay too
+
+Amended 2026-12-27. `emails_per_hour` (100, ADR 0045) was met only by sending: a mail
+over it was an attempt refused `rate_limited`, waited up to an hour for a slot, and if
+others had taken that slot its retry window was over and it ended `failed`
+(`retry_window_ended`), with nothing broken anywhere. Run through the delivery code on
+a pinned clock, alerts to one mailbox at once, one a second:
+
+| Alerts | Before: lost, attempts, mails recorded as held back | Now: lost, attempts, held back | Last sent now |
+|---|---|---|---|
+| 200 | 0, 300, 100 | 0, 200, 0 | after 1 h |
+| 300 | 100, 500, 300 | 0, 300, 0 | after 2 h |
+
+| Option | Gives | Costs |
+|---|---|---|
+| A refusal by this limit does not end the delivery, and nothing else changes | one condition | every wait is an attempt and a row in `outgoing_mail`, and uses the hour's 600 attempts that other alerts need |
+| **The claim reads the limit first and the mail stands in the same line; one that Pulse stops while sending goes back there, and was no attempt (chosen)** | a waiting mail writes no row and uses no attempt; its retry window starts with its first real try | one more indexed count for each claim |
+
+The installation's minute (60) is read in the same place, so a full minute ends no alert
+either. Before, one that found it full at every try for 30 minutes ended `failed`.
+
+**The installation's minute reaches every organization in turn.** Without a rule the
+oldest organizations took it every minute, or an organization with other alerts on the
+way took each place as it came free, and a newer one waited behind their whole backlog.
+Two rules:
+
+- `wake_the_lines` goes to the organizations by their last mail, the longest ago first;
+- a message that is done wakes its organization's next mail only while that leaves a
+  place in both limits: the last one is for that run.
+
+Options: (a) a share per organization: a setting, and a count of who waits in every
+schema; (b) the run alone wakes mail: two mails a minute and organization at most; (c)
+an organization that has sent in this minute leaves the last place: two of its mails at
+once still take it. Run through the delivery code on a pinned clock, the newer
+organization's five mails behind 200 of an older one:
+
+| Limit a minute | The last of the five sent after | The older one also sending other alerts |
+|---|---|---|
+| 1 | 22 min | 14 min |
+| 2 (without the rules, in the queue's order: 204 min) | 10 min | 8 min |
+| 3 | 8 min | 6 min |
+| 6 | 4 min | 6 min |
+
+Every organization with two mailboxes and 40 alerts each but the newest, which has five
+mails; until all have their first five:
+
+| Organizations | Limit a minute | Without the rules | With them |
+|---|---|---|---|
+| 5 | 6 | 36 min | 8 min |
+| 30 | 10 | 15 of 30 not after 45 min | 22 min |
+| 30 | 60 | 12 min | 7 min |
+
+The cost: the run comes a minute after the last one, just before the mails that one woke
+leave the minute, so while several organizations wait a full minute carries about half
+its limit. A run wakes up to two mails in each organization, so from about 30 waiting
+organizations with two mailboxes each a turn takes longer than one run at the default 60
+(calculated).
+
+**One that Pulse stops while sending was no attempt.** The limits are counted under
+their lock right before the relay is asked, so a mail can be claimed with room and find
+none: two organizations woken for one place, or an invitation in between. The record then
+takes the attempt back: its row, its count, and with a first try the start of the window.
+It goes back in line. Nobody counts as told by it, the mailbox is not shown failing, and
+the hour's 600 keep the place. The same when the limits' lock is busy. Kept as an attempt,
+an alert nobody was ever sent would count as told, and its ending would be sent.
+
+While either is full, the mails in line are passed over: they hold back no
+webhook or Slack message, in line or new, and take none of the places to send. Run on
+the same terms, 50 to 300 ms between a claim and its mail, all sent in order:
+
+| Waiting mails, 100 an hour | Claims before | Now | A webhook that comes behind them, the 600 used up too |
+|---|---|---|---|
+| 60 | 1,890 | 120 | not run |
+| 150 | 11,475 | 300 | not run |
+| 300 | not run | not run | sent within a minute |
+| 1,000, the last sent after 10 h | about 500,000, calculated | 2,000 | sent within a minute |
+
+Other mail (invites, resets, other organizations') takes from the same limits under a
+lock of `core.mail`'s own, so a
+place seen at the claim can be gone when the mail is sent. That attempt is refused and
+the delivery is in line again, where its age keeps its turn. The attempt keeps its row
+and its number in the cycle, but nothing left Pulse, so it does not start the retry
+window. A mail the relay had answered before keeps its window, and is tried once after
+it. `core.mail` refuses (`MailRateLimited`) before it opens a connection, so an answer
+of the relay's, a rate limit included, cannot be taken for it: that one is retried
+within the window as before. The age limit ends a mail that never gets a place.
+
+A test of a destination past the hour still fails at once, and invites keep their own
+retries (ADRs 0045, 0063).
 
 ### Which answers end at once (webhook)
 
@@ -447,7 +542,8 @@ refusal before the relay has the recipient, at the greeting, HELO, AUTH or MAIL 
 `core.mail`); a temporary refusal from RCPT on (`recipient_refused`, with its code);
 no relay (`relay_unavailable`), or no answer once it has the recipient
 (`recipient_unanswered`); and mail turned off (`mail_off`: the operator may turn it on
-within the window). A mail limit (`rate_limited`) waits for its slot. The step tells
+within the window). One that Pulse's own limits stop was no attempt: it goes back in
+line (_The mail limits delay too_). The step tells
 the relay's failures from the recipient's, which `/ready/pipeline` needs (ADR 0058).
 
 **The installation's mail minute** (ADR 0045 left this to email destinations).
@@ -456,7 +552,7 @@ and account mail (resets, invites) count in it together.
 
 | Option | Gives | Costs |
 |---|---|---|
-| (a) One shared minute (chosen, as built) | No new setting or count; the whole minute serves whoever needs it; the relay's rate is never passed | One organization's burst (up to its hour, 100) can hold every other mail, a password reset included, for one or two minutes; each waits its slot within its own schedule |
+| (a) One shared minute (chosen), alerts in turn (_The mail limits delay too_) | No new setting; no part of the minute is kept from whoever needs it; the relay's rate is never passed | A burst of alerts can hold account mail, a password reset included, for as long as alerts of many organizations keep the minute full; each waits its slot within its own schedule |
 | (b) Separate budgets, alert and account mail each with a part of the minute | A reset or invite never waits on alerts | One more setting the operator must split to stay under the relay's rate; each part idles while the other waits |
 | (c) Account mail first: a few slots of the minute kept for it | Resets keep moving in an alert storm, the minute still shared otherwise | One more count under the mail lock; alerts wait more often |
 | (d) A share of the minute per organization | One organization cannot hold the others' alerts | One more count under the mail lock; a quiet installation's minute goes unused while one organization waits |
@@ -544,9 +640,8 @@ release drops the three columns and the stub (the contract half).
 
 - At least once: a receiver may get a repeat, and Slack shows one twice; a mail
   repeat has the same `Message-ID`, which most clients, not all, show once.
-- One organization's burst of alert mail can fill the installation's minute:
-  every other organization's mail, password resets included, waits for the next
-  one.
+- One organization's burst of alert mail can fill the installation's minute, but for
+  one place: the sweep gives it to the other organizations in turn; account mail has no turn of its own.
 - Resolved by [ADR 0062](0062-unsent-deliveries.md): a lost queue message
   (broker down at the commit, Redis emptied) no longer leaves its delivery
   `pending`: the sweep queues it about 2 minutes after it was due.
@@ -594,7 +689,8 @@ release drops the three columns and the stub (the contract half).
   retries hold back other alerts, and need a rule of their own.
 - A customer needs more than 2 deliveries of one organization at once: raise
   `concurrent_deliveries` for it once limits are stored per organization.
-- `rate_limited` email attempts of several organizations in one minute, or
+- `delivery_rate_limited` lines of several organizations in one minute, none of which
+  has used up its own hour, or
   password resets waiting on alert mail (`password reset not mailed` lines): account
   mail first (c), or a share of the minute per organization (d).
 - A paging channel is needed (one more strategy), or the delivery log,

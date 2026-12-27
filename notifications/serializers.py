@@ -365,7 +365,7 @@ _DELIVERY_HELP = {
     "attempts": "Every attempt it had, over every cycle.",
     "last_status_code": "The last attempt's HTTP status or SMTP reply code.",
     "last_error": "The last attempt's error, or `no_room` when it last waited for the "
-    "organization's attempts for the hour: a code or a status, never the "
+    "organization's attempts for the hour or a limit on mail: a code or a status, never the "
     "receiver's words, except a relay's reply to an email with every address "
     "replaced.",
     "confirmed_by": "Who accepted it, once `sent`: `receiver` (the webhook or "
@@ -373,7 +373,7 @@ _DELIVERY_HELP = {
     "got it is never known). null otherwise.",
     "next_attempt_at": "While `pending`: when it is tried next. It may be after "
     "`retry_until`: the receiver asked to wait longer, or the organization's "
-    "attempts for the hour are used up. With `last_error` `no_room` it waits its "
+    "attempts for the hour, or a limit on mail, are used up. With `last_error` `no_room` it waits its "
     "turn for them, and is looked at again by then. null otherwise.",
     "retry_until": "While waiting and once tried: when its retry window ends; an "
     "attempt failing after that ends it `failed`.",
