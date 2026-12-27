@@ -1294,8 +1294,9 @@ leaked as little as possible and ended at once:
   written at most once a minute: the key in a leaked file is found by its
   characters, and whether it is still used by its `last_used_at`.
 - **What it did**: every log line of a request made with a key carries
-  `api_key_id` and `api_key_prefix`, the line of each change it made among them,
-  so the operator can list its requests and changes.
+  `api_key_id` and `api_key_prefix`, so the operator can list its requests. Its
+  changes are audit entries in Postgres too, by `key:` and its 8 characters. What it
+  only read is in `api`'s log alone, which others can push out (_What is still open_).
 - **What it can take**: its role, never people or keys, and 120 requests a minute
   of its own and its organization's 600, never more, from any number of
   addresses; refused requests count too. People reach a key only as membership
@@ -1522,7 +1523,8 @@ invitation's token, by `make create-organization` and `make resend-owner-invite`
 while mail is off (with mail on they print none: it goes by mail),
 and neither the operator log nor the audit log holds it, nor the owner's email in
 the operator log (`tests/audit/test_no_secrets.py`, `tests/orgs/test_onboarding.py`). The
-line per request has the path only;
+line per request has the path only, and a text its caller chose is cut at 128 bytes in every
+line about a refused request (`tests/core/test_anonymous_lines.py`);
 monitors are logged by id; httpx's line per outgoing request, which has the full
 URL, is off, and so are httpcore's at `DEBUG`, which have the host called
 and the answer's headers, `Set-Cookie` and a redirect's URL included (`tests/core/test_logs.py`).
@@ -1992,6 +1994,7 @@ A restore must not hand an organization's data or access to someone else
 | Nobody reads audit entries through the API | an operator reads them with SQL (`make psql`) and operator events with `make operator-log`, until ticket 60 serves them with their visibility rules |
 | A whole-database restore rewinds the operator log to the dump | the events written after the dump are lost with the database; `restore-tenant` and its undo write their own event ([ADR 0029](docs/adr/0029-backups.md), amended 2026-12-10) |
 | Changes made with SQL or outside the services write no audit entry | a change made in the database shell, or the people and team `seed_demo` writes directly, leave no trace in the log ([ADR 0044](docs/adr/0044-audit-log.md), _When to revisit_) |
+| What a leaked API key read can be pushed out of the log | `api`'s log keeps its newest 100 MB, and refused requests write to it too, whoever sends them: less than 1 KB each (a 500, with its traceback, 4 to 5 KB), but without a limit on their number, so a flood can replace it all within a minute. What the key changed stays, as audit entries. A host that needs the reads sends its logs to a store (docs/OPERATIONS.md, _How long logs are kept_); a record of each key's use in Postgres is not built ([ADR 0017](docs/adr/0017-json-logs-and-request-ids.md), _What an anonymous request can write_) |
 | A caller chooses its own request id | two requests can share one, and a caller can make its lines, and its audit entries, look like part of another request's. Only ids of 1 to 64 characters from `[A-Za-z0-9._-]` are accepted |
 | The fixed window resets on the minute | 5 attempts at :59 and 5 at :00 are all allowed: twice the limit across a boundary |
 | Limits are per address, and wrong passwords per email and per session | users behind one NAT share a count; an attacker with many addresses gets many counts on the API, but 10 wrong passwords a minute at `/login` on any one email, plus 10 a minute at `/reauth` on each session they hold |

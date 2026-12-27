@@ -3,6 +3,7 @@
 Why JSON on stdout, and what each process needed: docs/adr/0017-json-logs-and-request-ids.md
 """
 
+import json
 import logging
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -85,7 +86,6 @@ class ContextFilter(logging.Filter):
         return True
 
 
-# The tasks that write their own line when there is something to say.
 SPEAK_FOR_THEMSELVES = frozenset({"monitors.tasks.run_check"})
 
 
@@ -127,6 +127,52 @@ def clear_request_id(task: Task[Any, Any], **kwargs: Any) -> None:
         organization.set(None)
 
 
+# What a line keeps of a text its caller chose, counted as the line writes it: JSON
+# spells one control character in six. Enough for the longest route
+# (tests/core/test_anonymous_lines.py).
+CALLER_TEXT_LIMIT = 128
+
+
+def shortened(text: str) -> str:
+    """The text, or its start and its length when it takes over CALLER_TEXT_LIMIT."""
+    if len(text) <= CALLER_TEXT_LIMIT and _written(text) <= CALLER_TEXT_LIMIT:
+        return text
+    end = f"... ({len(text)} characters)"
+    room = CALLER_TEXT_LIMIT - len(end)
+    start = text[:room]
+    while _written(start) > room:
+        start = start[: len(start) * room // _written(start)]
+    return start + end
+
+
+def _written(text: str) -> int:
+    return len(json.dumps(text)) - 2
+
+
+class CallerTextFilter(logging.Filter):
+    """Shortens what a caller chose in the lines Django and gunicorn write about a
+    request they refuse, so that nobody fills the api's log faster by sending more
+    (docs/adr/0017, amended 2026-12-27). core.middleware shortens its own path."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name == "django.request" or record.name.startswith(
+            "django.security."
+        ):
+            self._shorten(record)
+            # A refusal's traceback is Django's own code, and repeats the text.
+            if getattr(record, "status_code", 500) < 500:
+                record.exc_info = None
+                record.exc_text = None
+        elif record.name == "gunicorn.error" and str(record.msg).startswith(
+            "Invalid request from "
+        ):
+            self._shorten(record)
+        return True
+
+    def _shorten(self, record: logging.LogRecord) -> None:
+        record.msg, record.args = shortened(record.getMessage()), ()
+
+
 def logging_config(level: str) -> dict[str, Any]:
     """The dictConfig shared by Django (settings.LOGGING), the Celery worker and
     beat (config/celery.py) and gunicorn (gunicorn.conf.py)."""
@@ -138,6 +184,7 @@ def logging_config(level: str) -> dict[str, Any]:
         "filters": {
             "context": {"()": "core.logs.ContextFilter"},
             "routine_tasks": {"()": "core.logs.RoutineTaskFilter"},
+            "caller_text": {"()": "core.logs.CallerTextFilter"},
         },
         "formatters": {
             "json": {
@@ -158,7 +205,9 @@ def logging_config(level: str) -> dict[str, Any]:
                 # On the handler, not on a logger: a logger's filters are skipped
                 # for records that reach it from a child logger.
                 "filters": (
-                    ["context"] if level == "DEBUG" else ["routine_tasks", "context"]
+                    ["caller_text", "context"]
+                    if level == "DEBUG"
+                    else ["routine_tasks", "caller_text", "context"]
                 ),
             },
             "null": {"class": "logging.NullHandler"},
