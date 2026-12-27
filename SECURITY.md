@@ -253,8 +253,10 @@ how much of 90 days Pulse's checks stand for) and its latest incidents, and, whi
 tells the public when Pulse itself stopped checking a public monitor, on purpose
 (the truthful status, [ADR 0047](docs/adr/0047-truthful-status.md)); nothing about
 a private monitor, its state included, is read for the page. Nor does anything that
-happens to a private monitor, or a change the page does not show (a public monitor's
-URL, contact or thresholds), make the page again: `generated_at` would tell when.
+happens to a private monitor make the page again: `generated_at` would tell when. Of a
+public monitor, its incidents do, its creation, deletion and restoration, and a change of
+its name, visibility, interval or maintenance window (any change of the window, its end
+included); a change of its URL, contact or thresholds does not.
 
 **Since organizations (the Tenancy task).** The same attack across organizations finds
 nothing to read: each organization's monitors are in its own Postgres schema, and
@@ -1915,6 +1917,7 @@ A restore must not hand an organization's data or access to someone else
 | Used, revoked and expired invites are kept | each keeps the invitee's email until the organization is deleted; the record of who invited whom is now the audit log, and deleting old invite rows is ticket 61's |
 | After a full restore, an invite revoked since the dump works again | until it expires, at most 7 days after it was made; the runbook's A7 tells owners to check their pending invites ([ADR 0029](docs/adr/0029-backups.md), amended 2026-12-03) |
 | Nothing caps the invites of an organization | an owner or admin can make as many as the request limit of their address allows; no email is sent, so it costs only rows |
+| The ids on the public status page are sequential | they hint at how much an organization has beside what the page shows, never which monitor or why. They are fields of the public API, so another kind of id follows its deprecation ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)) |
 | Signup answers 409 for a taken slug | it reveals that an organization exists. Slugs are not secret anyway: every organization's status page is public |
 | A slug changes hands once its purged organization's hold is over (`PULSE_SLUG_REUSE_DAYS`), and the API is addressed by slug | a person in an old `acme` and in a new one, with a script that kept only the slug, acts on the new one: not unauthorized (access is the caller's membership), but the wrong target. `GET /t/<slug>/` answers `organization_id`, and the README tells script authors to keep it and compare it before acting. Addresses by public id are later ([ADR 0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md)) |
 | `PULSE_SIGNUP=open` lets anyone sign up, and every signup creates a schema that stays | closed is the default and the value in both `.env` templates; an operator who opens it gets public registration with no email verification, bounded only by 5 signups a minute per address; each one adds to the catalog, to `migrate_all` and to beat's tick, whose budget lasts to about 750 idle organizations. Email verification and limits on new organizations come before public registration ([ADR 0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md), "When to revisit") |
