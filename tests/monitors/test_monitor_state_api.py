@@ -94,4 +94,4 @@ def test_the_list_takes_as_many_queries_for_fifty_monitors_as_for_one(
         if n == 0:
             one = count_queries_listing(api, django_assert_max_num_queries)
 
-    assert count_queries_listing(api, django_assert_max_num_queries) == one == 4
+    assert count_queries_listing(api, django_assert_max_num_queries) == one == 6

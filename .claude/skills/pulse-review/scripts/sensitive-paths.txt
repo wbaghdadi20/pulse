@@ -50,6 +50,10 @@ monitors/clients.py
 monitors/checks.py
 monitors/alerting.py
 monitors/routing.py
+# Whose destinations a reader of a monitor is shown
+monitors/preview.py
+monitors/preview_serializers.py
+monitors/preview_views.py
 # Who may read a monitor
 monitors/reading.py
 monitors/validators.py

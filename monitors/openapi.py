@@ -96,6 +96,7 @@ SHOP = {
     },
     "state": "up",
     "stale": False,
+    "routed": True,
 }
 NEW_SHOP = {
     "name": "shop",
@@ -216,6 +217,14 @@ IN_MAINTENANCE = OpenApiParameter(
         "`maintenance_until` is ahead. `false`: the others."
     ),
 )
+ROUTED = OpenApiParameter(
+    "routed",
+    bool,
+    description=(
+        "`false`: the monitors whose `availability` incident would be told to no "
+        "destination of the organization or of the monitor. `true`: the others."
+    ),
+)
 LIMIT = openapi.limit_parameter("Monitors")
 OFFSET = openapi.offset_parameter("by id")
 AFTER = OpenApiParameter(
@@ -242,7 +251,8 @@ monitors_list = extend_schema(
         "check, whatever your role: every member reads them all. With `team`, "
         "those of one team, or those in none; with `in_maintenance`, those in a "
         "maintenance window, or the others; with `contact=none`, those nobody is "
-        "the contact of. Filters combine. Two kinds of page: without `after` "
+        "the contact of; with `routed=false`, those whose `routed` is false. "
+        "Filters combine. Two kinds of page: without `after` "
         "(`limit` and `offset`, or "
         "nothing) the answer has `count`, `next`, `previous` and `results`; with "
         "`after`, only `next` and `results`. Follow `next` until it is null."
@@ -253,6 +263,7 @@ monitors_list = extend_schema(
         TEAM,
         IN_MAINTENANCE,
         CONTACT,
+        ROUTED,
         LIMIT,
         OFFSET,
         AFTER,
@@ -261,12 +272,14 @@ monitors_list = extend_schema(
         200: MONITOR_PAGE,
         400: openapi.field_errors(
             "`team` is neither a team's id nor `none`, or no team of this "
-            "organization has that id; `in_maintenance` is neither true nor false; "
+            "organization has that id; `in_maintenance` or `routed` is neither true "
+            "nor false; "
             "`contact` is not `none`; or `after` is not a number of 0 or more.",
             bad_team={"team": [NOT_A_TEAM_FILTER]},
             unknown_team={"team": [UNKNOWN_TEAM]},
             bad_in_maintenance={"in_maintenance": ['"yes" is not a valid choice.']},
             bad_contact={"contact": ['"me" is not a valid choice.']},
+            bad_routed={"routed": ['"no" is not a valid choice.']},
             bad_after={
                 "after": ["Must be the id of the last row seen, or 0 to start."]
             },

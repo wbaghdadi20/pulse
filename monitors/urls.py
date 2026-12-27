@@ -1,5 +1,6 @@
 from django.urls import path
 
+from .preview_views import MonitorRoutingView
 from .route_views import RouteDetailView, RouteListView
 from .views import (
     DeletedMonitorListView,
@@ -59,6 +60,11 @@ urlpatterns = [
         "monitors/<int:pk>/alerts/",
         MonitorAlertListView.as_view(),
         name="monitor-alerts",
+    ),
+    path(
+        "monitors/<int:pk>/routing/",
+        MonitorRoutingView.as_view(),
+        name="monitor-routing",
     ),
     path("routes/", RouteListView.as_view(), name="route-list"),
     path("routes/<int:pk>/", RouteDetailView.as_view(), name="route-detail"),

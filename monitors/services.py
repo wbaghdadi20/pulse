@@ -51,6 +51,7 @@ from . import (
     at_once,
     breakdown,
     incident_rules,
+    preview,
     reading,
     reliability,
     status_page,
@@ -76,6 +77,7 @@ from .models import (
     MonitorTargetVersion,
 )
 from .report_sums import TeamFilter
+from .routing import MATCHED_FIELDS
 from .state import state_of
 from .thresholds import Threshold
 from .verdict import Observation, Verdict
@@ -159,11 +161,13 @@ def list_monitors(
     team: int | Literal["none"] | None = None,
     in_maintenance: bool | None = None,
     contact: Literal["none"] | None = None,
+    routed: bool | None = None,
 ) -> QuerySet[Monitor]:
     """`team`: a team's id, NO_TEAM for the monitors in none, None for every one.
     `in_maintenance`: true for the monitors in a window now, false for the others,
-    None for every one. `contact`: NO_CONTACT for the monitors without one."""
-    monitors = _monitors(caller)
+    None for every one. `contact`: NO_CONTACT for the monitors without one. `routed`:
+    what a monitor's `routed` says, None for every one."""
+    monitors = reading.readable_by(caller)
     if isinstance(team, int):
         monitors = monitors.filter(team=given_team(team, "team"))
     elif team == NO_TEAM:
@@ -177,8 +181,11 @@ def list_monitors(
         )
     if contact == NO_CONTACT:
         monitors = monitors.filter(contact=None)
-    # Lazy: the paginator adds COUNT(*) and LIMIT/OFFSET before anything runs.
-    return monitors.order_by("id")
+    if routed is not None:
+        unrouted = Q(pk__in=preview.unrouted(monitors.only(*MATCHED_FIELDS)))
+        monitors = monitors.filter(~unrouted if routed else unrouted)
+    # Lazy: the paginator adds COUNT(*) and LIMIT/OFFSET before the page is read.
+    return _as_shown(monitors).order_by("id")
 
 
 def list_deleted_monitors(caller: Actor) -> QuerySet[Monitor]:

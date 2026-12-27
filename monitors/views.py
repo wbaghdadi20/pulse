@@ -8,7 +8,7 @@ hands them the caller (orgs.permissions.current_actor).
 """
 
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import partial, wraps
 from typing import Any
 
@@ -30,7 +30,8 @@ from core.pagination import (
 from core.views import PublicAPIView, get_only
 from orgs.permissions import current_actor
 
-from . import openapi, services, status_page
+from . import openapi, preview, services, status_page
+from .models import Monitor
 from .serializers import (
     PER_DAY,
     AlertSerializer,
@@ -63,6 +64,15 @@ CORS_PREFLIGHT = {
 }
 
 
+def _context(request: Request, monitors: Collection[Monitor]) -> dict[str, Any]:
+    """What MonitorSerializer reads beside its monitors."""
+    return {"request": request, "unrouted": preview.unrouted(monitors)}
+
+
+def _shown(request: Request, monitor: Monitor) -> Any:
+    return MonitorSerializer(monitor, context=_context(request, [monitor])).data
+
+
 class MonitorListView(APIView):
     """/monitors/ : every monitor of the organization."""
 
@@ -81,10 +91,13 @@ class MonitorListView(APIView):
             query.validated_data.get("team"),
             query.validated_data.get("in_maintenance"),
             query.validated_data.get("contact"),
+            query.validated_data.get("routed"),
         )
         page = paginator.paginate_queryset(monitors, request, view=self)
         return paginator.get_paginated_response(
-            MonitorSerializer(page, many=True, context={"request": request}).data
+            MonitorSerializer(
+                page, many=True, context=_context(request, page or [])
+            ).data
         )
 
     @openapi.monitors_create
@@ -96,7 +109,7 @@ class MonitorListView(APIView):
         serializer.is_valid(raise_exception=True)
         monitor = services.create_monitor(actor, serializer.validated_data)
         return Response(
-            MonitorSerializer(monitor, context={"request": request}).data,
+            _shown(request, monitor),
             status=status.HTTP_201_CREATED,
         )
 
@@ -107,7 +120,7 @@ class MonitorDetailView(APIView):
     @openapi.monitors_retrieve
     def get(self, request: Request, pk: int) -> Response:
         monitor = services.get_monitor(pk, current_actor(request))
-        return Response(MonitorSerializer(monitor, context={"request": request}).data)
+        return Response(_shown(request, monitor))
 
     @openapi.monitors_partial_update
     def patch(self, request: Request, pk: int) -> Response:
@@ -118,7 +131,7 @@ class MonitorDetailView(APIView):
         )
         serializer.is_valid(raise_exception=True)  # 400 before the role's 403
         monitor = services.update_monitor(actor, monitor, serializer.validated_data)
-        return Response(MonitorSerializer(monitor, context={"request": request}).data)
+        return Response(_shown(request, monitor))
 
     @openapi.monitors_destroy
     def delete(self, request: Request, pk: int) -> Response:
@@ -148,7 +161,7 @@ class MonitorRestoreView(APIView):
         actor = current_actor(request)
         services.restore_monitor(actor, pk)
         monitor = services.get_monitor(pk, actor)
-        return Response(MonitorSerializer(monitor, context={"request": request}).data)
+        return Response(_shown(request, monitor))
 
 
 class MonitorTeamView(APIView):
@@ -163,7 +176,7 @@ class MonitorTeamView(APIView):
         monitor = services.move_monitor(
             actor, monitor, serializer.validated_data["team_id"]
         )
-        return Response(MonitorSerializer(monitor, context={"request": request}).data)
+        return Response(_shown(request, monitor))
 
 
 class MonitorContactView(APIView):
@@ -176,11 +189,7 @@ class MonitorContactView(APIView):
         serializer = MonitorContactSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)  # 400 before the role's 403
         services.set_contact(actor, monitor, **serializer.validated_data)
-        return Response(
-            MonitorSerializer(
-                services.get_monitor(pk, actor), context={"request": request}
-            ).data
-        )
+        return Response(_shown(request, services.get_monitor(pk, actor)))
 
     @openapi.monitors_contact_destroy
     def delete(self, request: Request, pk: int) -> Response:

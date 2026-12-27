@@ -279,6 +279,42 @@ def test_the_contacts_own_copy_covers_nothing_and_stops_no_backup():
     assert with_backup.reason == NotRouted.DESTINATION_NOT_USABLE
 
 
+@pytest.mark.parametrize("mode", ["additive", "override"])
+def test_an_incident_is_compared_with_no_other_monitors_or_persons_routes(mode):
+    """However many there are: matching every monitor of an organization would
+    otherwise cost monitors times their routes. Touching a route at all counts."""
+    touched: set[int] = set()
+
+    class Watched(Route):
+        def __getattribute__(self, name: str) -> Any:
+            touched.add(object.__getattribute__(self, "id"))
+            return object.__getattribute__(self, name)
+
+    def watched(*args: Any, **fields: Any) -> Route:
+        # Both states: neither a usable one of others nor an unusable one is read.
+        made = route(*args, usable=args[0] % 2 == 0, **fields)
+        return Watched(**{name: getattr(made, name) for name in Route.__slots__})
+
+    of_others = [
+        watched(100 + n, layer="monitor", monitor_id=n) for n in range(2, 50)
+    ] + [watched(200 + n, layer="personal", member_id=ALICE + n) for n in range(1, 50)]
+    routes = Routes(
+        [
+            watched(1, monitor_id=2),
+            watched(2, is_fallback=True, monitor_id=2),
+            watched(3, layer="monitor", monitor_id=1, incident_kind="latency"),
+            watched(4, layer="personal", member_id=ALICE, incident_kind="latency"),
+            *of_others,
+        ]
+    )
+    event = replace(DOWN, mode=mode, contact_id=ALICE)
+
+    touched.clear()
+    assert routes.decide(event).reason == NotRouted.NO_MATCHING_ROUTE
+
+    assert touched <= {1, 2, 3, 4}
+
+
 # --- against a second reading of the rules -----------------------------------------------
 
 some = st.sampled_from

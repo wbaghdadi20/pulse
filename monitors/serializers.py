@@ -66,6 +66,13 @@ STALE_HELP = (
     "enough, by the rule `state` gives for `unknown`: the incident is still open, "
     "and nobody is watching it now."
 )
+ROUTED_HELP = (
+    "Whether an `availability` incident opening now, at the monitor's severity, would "
+    "be told to a destination of the organization or of the monitor, a fallback one "
+    "included; its contact's own does not count. "
+    "`GET /t/<slug>/monitors/<id>/routing/` says which. Neither an open incident nor a "
+    "maintenance window changes it."
+)
 AVAILABILITY_TARGET_HELP = (
     "Its availability target in percent, from 90 to 99.999 with at most 3 "
     "decimals: the reliability report says whether it was met and how much of its "
@@ -267,6 +274,7 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
 
     state = serializers.SerializerMethodField(help_text=STATE_HELP)
     stale = serializers.SerializerMethodField(help_text=STALE_HELP)
+    routed = serializers.SerializerMethodField(help_text=ROUTED_HELP)
 
     # Model properties: the server's thresholds times interval_s, never written.
     time_to_detect_s = serializers.IntegerField(
@@ -321,6 +329,7 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "latest_check",
             "state",
             "stale",
+            "routed",
         ]
         read_only_fields = [
             "id",
@@ -392,6 +401,10 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
     @extend_schema_field(serializers.BooleanField())
     def get_stale(self, monitor: Monitor) -> bool:
         return self._status(monitor).stale
+
+    def get_routed(self, monitor: Monitor) -> bool:
+        """From the context, which the view reads for the whole page at once."""
+        return monitor.pk not in self.context["unrouted"]
 
     def _status(self, monitor: Monitor) -> Status:
         """Every monitor of one answer judged on the same clock. One not loaded
@@ -540,11 +553,15 @@ class MonitorListQuerySerializer(serializers.Serializer[Any]):
     # Not a BooleanField, which also takes 1, yes, on and the like.
     in_maintenance = serializers.ChoiceField(["true", "false"], required=False)
     contact = serializers.ChoiceField([NO_CONTACT], required=False)
+    routed = serializers.ChoiceField(["true", "false"], required=False)
 
     def validate_team(self, value: str) -> int | str:
         return value if value == NO_TEAM else int(value)
 
     def validate_in_maintenance(self, value: str) -> bool:
+        return value == "true"
+
+    def validate_routed(self, value: str) -> bool:
         return value == "true"
 
 
@@ -1309,6 +1326,9 @@ class DeletedMonitorSerializer(MonitorSerializer):
     next_check_at = serializers.SerializerMethodField(
         help_text="null: a deleted monitor is not checked."
     )
+    routed = serializers.SerializerMethodField(
+        help_text="false: a deleted monitor alerts nobody."
+    )
 
     class Meta(MonitorSerializer.Meta):
         fields = [*MonitorSerializer.Meta.fields, "deleted_at", "purge_after"]
@@ -1329,6 +1349,9 @@ class DeletedMonitorSerializer(MonitorSerializer):
     @extend_schema_field(serializers.DateTimeField(allow_null=True))
     def get_next_check_at(self, monitor: Monitor) -> None:
         return None
+
+    def get_routed(self, monitor: Monitor) -> bool:
+        return False
 
 
 # DRF's LimitOffsetPagination.

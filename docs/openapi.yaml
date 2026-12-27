@@ -2223,7 +2223,8 @@ paths:
         is gone. With an API key: the key''s role here, null for a team key, and `teams`
         its one team with its role there, or `[]`. `warnings` says what needs an owner
         or admin: `no_default_destination` while no active destination has an enabled
-        route without filters.'
+        route without filters; `GET /t/<slug>/monitors/?routed=false` lists the monitors
+        it leaves uncovered.'
       summary: Get the organization
       parameters:
       - in: path
@@ -3939,10 +3940,11 @@ paths:
       description: 'Every monitor of the organization, by id, each with its team and
         latest check, whatever your role: every member reads them all. With `team`,
         those of one team, or those in none; with `in_maintenance`, those in a maintenance
-        window, or the others; with `contact=none`, those nobody is the contact of.
-        Filters combine. Two kinds of page: without `after` (`limit` and `offset`,
-        or nothing) the answer has `count`, `next`, `previous` and `results`; with
-        `after`, only `next` and `results`. Follow `next` until it is null.'
+        window, or the others; with `contact=none`, those nobody is the contact of;
+        with `routed=false`, those whose `routed` is false. Filters combine. Two kinds
+        of page: without `after` (`limit` and `offset`, or nothing) the answer has
+        `count`, `next`, `previous` and `results`; with `after`, only `next` and `results`.
+        Follow `next` until it is null.'
       summary: List the monitors
       parameters:
       - in: path
@@ -3992,6 +3994,13 @@ paths:
           NoContact:
             value: none
             summary: no contact
+      - in: query
+        name: routed
+        schema:
+          type: boolean
+        description: '`false`: the monitors whose `availability` incident would be
+          told to no destination of the organization or of the monitor. `true`: the
+          others.'
       - in: query
         name: limit
         schema:
@@ -4070,6 +4079,7 @@ paths:
                         error_type: null
                       state: up
                       stale: false
+                      routed: true
                   summary: limit and offset
                 After:
                   value:
@@ -4113,6 +4123,7 @@ paths:
                         error_type: null
                       state: up
                       stale: false
+                      routed: true
                   summary: after
           description: ''
         '400':
@@ -4141,14 +4152,20 @@ paths:
                     contact:
                     - '"me" is not a valid choice.'
                   summary: bad contact
+                BadRouted:
+                  value:
+                    routed:
+                    - '"no" is not a valid choice.'
+                  summary: bad routed
                 BadAfter:
                   value:
                     after:
                     - Must be the id of the last row seen, or 0 to start.
                   summary: bad after
           description: '`team` is neither a team''s id nor `none`, or no team of this
-            organization has that id; `in_maintenance` is neither true nor false;
-            `contact` is not `none`; or `after` is not a number of 0 or more.'
+            organization has that id; `in_maintenance` or `routed` is neither true
+            nor false; `contact` is not `none`; or `after` is not a number of 0 or
+            more.'
         '401':
           headers:
             WWW-Authenticate:
@@ -4325,6 +4342,7 @@ paths:
                     latest_check: null
                     state: unknown
                     stale: false
+                    routed: true
                   summary: shop
                 Erp-login:
                   value:
@@ -4365,6 +4383,7 @@ paths:
                     latest_check: null
                     state: unknown
                     stale: false
+                    routed: true
                   summary: erp-login
           description: ''
         '400':
@@ -4689,6 +4708,7 @@ paths:
                         error_type: null
                       state: up
                       stale: false
+                      routed: true
                       deleted_at: '2026-11-30T08:15:00Z'
                       purge_after: '2026-12-30T08:15:00Z'
                   summary: one deleted
@@ -4841,6 +4861,7 @@ paths:
                       error_type: null
                     state: up
                     stale: false
+                    routed: true
                   summary: shop
           description: ''
         '401':
@@ -5041,6 +5062,7 @@ paths:
                       error_type: null
                     state: up
                     stale: false
+                    routed: true
                   summary: shop
           description: ''
         '400':
@@ -5474,6 +5496,7 @@ paths:
                       error_type: null
                     state: up
                     stale: false
+                    routed: true
                   summary: shop
           description: ''
         '401':
@@ -5686,6 +5709,7 @@ paths:
                       error_type: null
                     state: up
                     stale: false
+                    routed: true
                   summary: shop, in ERP
           description: ''
         '400':
@@ -5909,6 +5933,7 @@ paths:
                       error_type: null
                     state: up
                     stale: false
+                    routed: true
                   summary: shop, asked of dan
           description: ''
         '400':
@@ -7256,6 +7281,247 @@ paths:
                     - Must be the id of the last row seen, from `next`.
                   summary: bad before
           description: '`before` is not an id.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoMonitor:
+                  value:
+                    detail: Monitor 5 not found.
+                  summary: no monitor
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no such monitor in this
+            organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/monitors/{id}/routing/:
+    get:
+      operationId: monitors_routing_retrieve
+      description: 'Who would be told if an incident of the monitor opened now, for
+        each kind of incident, and by which route: decided as for a real one. It is
+        about the next incident. One open already (`open_incidents`) keeps its severity
+        and the destinations chosen when it opened, and its ending goes to those told
+        it opened (`/t/<slug>/monitors/<id>/alerts/`); in a maintenance window none
+        opens. `latency` is answered for a monitor whose `latency_threshold` is null
+        too, though none opens until it has one. Every member and key that reads the
+        monitor reads this. Destinations are named, never where they point; somebody''s
+        own are named to them, the owner and admins, and only counted for everybody
+        else (`personal_not_shown`).'
+      summary: Who a monitor's alerts would reach
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The monitor's id.
+        required: true
+        examples:
+          '5':
+            value: 5
+      tags:
+      - monitors
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoutingPreview'
+              examples:
+                On-callAndTheContact'sOwnDestination,WithABackup:
+                  value:
+                    severity: critical
+                    open_incidents: 0
+                    kinds:
+                    - incident_kind: availability
+                      coverage: primary
+                      reason: null
+                      destinations:
+                      - id: 2
+                        name: On-call
+                        type: webhook
+                        layer: organization
+                        route_id: 7
+                        fallback: false
+                        health:
+                          state: working
+                          since: '2026-12-14T03:12:01Z'
+                          observed_at: '2026-12-20T08:30:00Z'
+                          reason: null
+                      standby:
+                      - id: 5
+                        name: Managers
+                        type: webhook
+                        layer: organization
+                        route_id: 9
+                        fallback: true
+                        health:
+                          state: working
+                          since: '2026-12-14T03:12:01Z'
+                          observed_at: '2026-12-20T08:30:00Z'
+                          reason: null
+                      personal_not_shown: 1
+                    - incident_kind: latency
+                      coverage: primary
+                      reason: null
+                      destinations:
+                      - id: 2
+                        name: On-call
+                        type: webhook
+                        layer: organization
+                        route_id: 7
+                        fallback: false
+                        health:
+                          state: working
+                          since: '2026-12-14T03:12:01Z'
+                          observed_at: '2026-12-20T08:30:00Z'
+                          reason: null
+                      standby:
+                      - id: 5
+                        name: Managers
+                        type: webhook
+                        layer: organization
+                        route_id: 9
+                        fallback: true
+                        health:
+                          state: working
+                          since: '2026-12-14T03:12:01Z'
+                          observed_at: '2026-12-20T08:30:00Z'
+                          reason: null
+                      personal_not_shown: 1
+                  summary: On-call and the contact's own destination, with a backup
+                On-callIsSwitchedOff:ItsBackup:
+                  value:
+                    severity: critical
+                    open_incidents: 0
+                    kinds:
+                    - incident_kind: availability
+                      coverage: fallback
+                      reason: destination_not_usable
+                      destinations:
+                      - id: 5
+                        name: Managers
+                        type: webhook
+                        layer: organization
+                        route_id: 9
+                        fallback: true
+                        health:
+                          state: working
+                          since: '2026-12-14T03:12:01Z'
+                          observed_at: '2026-12-20T08:30:00Z'
+                          reason: null
+                      standby: []
+                      personal_not_shown: 0
+                    - incident_kind: latency
+                      coverage: fallback
+                      reason: destination_not_usable
+                      destinations:
+                      - id: 5
+                        name: Managers
+                        type: webhook
+                        layer: organization
+                        route_id: 9
+                        fallback: true
+                        health:
+                          state: working
+                          since: '2026-12-14T03:12:01Z'
+                          observed_at: '2026-12-20T08:30:00Z'
+                          reason: null
+                      standby: []
+                      personal_not_shown: 0
+                  summary: 'On-call is switched off: its backup'
+                Nobody:
+                  value:
+                    severity: warning
+                    open_incidents: 0
+                    kinds:
+                    - incident_kind: availability
+                      coverage: none
+                      reason: no_matching_route
+                      destinations: []
+                      standby: []
+                      personal_not_shown: 0
+                    - incident_kind: latency
+                      coverage: none
+                      reason: no_matching_route
+                      destinations: []
+                      standby: []
+                      personal_not_shown: 0
+          description: ''
         '401':
           headers:
             WWW-Authenticate:
@@ -14380,6 +14646,12 @@ components:
       - receiver
       - relay
       type: string
+    CoverageEnum:
+      enum:
+      - primary
+      - fallback
+      - none
+      type: string
     Cycle:
       type: object
       description: The attempts between two manual retries, and how they ended.
@@ -14738,6 +15010,10 @@ components:
           description: 'True when the state is `down` or `degraded` and Pulse has
             no result recent enough, by the rule `state` gives for `unknown`: the
             incident is still open, and nobody is watching it now.'
+        routed:
+          type: boolean
+          description: 'false: a deleted monitor alerts nobody.'
+          readOnly: true
         deleted_at:
           type: string
           format: date-time
@@ -14773,6 +15049,7 @@ components:
       - name
       - next_check_at
       - purge_after
+      - routed
       - severity
       - stale
       - state
@@ -15858,6 +16135,49 @@ components:
       - availability
       - latency
       type: string
+    KindPreview:
+      type: object
+      description: What an incident of one kind would do.
+      properties:
+        incident_kind:
+          $ref: '#/components/schemas/KindEnum'
+        coverage:
+          allOf:
+          - $ref: '#/components/schemas/CoverageEnum'
+          description: 'Who would be told, somebody''s own destination left out: `primary`
+            (a route that is not a fallback one sends it), `fallback` (none of those
+            can, and fallback routes do) or `none`.'
+        reason:
+          type: string
+          nullable: true
+          description: 'Why no `primary` would be: `no_matching_route`, `destination_not_usable`
+            (routes match, and each one''s destination is switched off or deleted),
+            or `no_own_route` (the monitor overrides the organization''s routes and
+            has no enabled one itself). null with `primary`. It says nothing of somebody''s
+            own destination. Values may be added.'
+        destinations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToldDestination'
+          description: Those told when it opens, by id.
+        standby:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToldDestination'
+          description: 'Those of the matching fallback routes, active and not told
+            when it opens: the ones to tell if every `primary` fails, by id.'
+        personal_not_shown:
+          type: integer
+          description: 'How many more would be told: other people''s own destinations,
+            which only the owner and admins see. An API key sees none, whatever its
+            role.'
+      required:
+      - coverage
+      - destinations
+      - incident_kind
+      - personal_not_shown
+      - reason
+      - standby
     LatencyThreshold:
       type: object
       description: |-
@@ -16272,6 +16592,14 @@ components:
           description: 'True when the state is `down` or `degraded` and Pulse has
             no result recent enough, by the rule `state` gives for `unknown`: the
             incident is still open, and nobody is watching it now.'
+        routed:
+          type: boolean
+          description: Whether an `availability` incident opening now, at the monitor's
+            severity, would be told to a destination of the organization or of the
+            monitor, a fallback one included; its contact's own does not count. `GET
+            /t/<slug>/monitors/<id>/routing/` says which. Neither an open incident
+            nor a maintenance window changes it.
+          readOnly: true
       required:
       - assertions
       - availability_target
@@ -16292,6 +16620,7 @@ components:
       - method
       - name
       - next_check_at
+      - routed
       - severity
       - stale
       - state
@@ -18042,6 +18371,28 @@ components:
           description: 'false: it sends nothing. true on a new route.'
       required:
       - destination_id
+    RoutingPreview:
+      type: object
+      description: Who would be told if an incident of the monitor opened now.
+      properties:
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'The monitor''s severity, which the incident would keep: a
+            route may ask for a lowest one.'
+        open_incidents:
+          type: integer
+          description: 'How many of its incidents are open. What this answers is not
+            about them: each keeps the destinations chosen when it opened.'
+        kinds:
+          type: array
+          items:
+            $ref: '#/components/schemas/KindPreview'
+          description: One per kind of incident.
+      required:
+      - kinds
+      - open_incidents
+      - severity
     Session:
       type: object
       description: 'One open session: a login, on one device or client, until it is
@@ -18599,6 +18950,43 @@ components:
       enum:
       - Bearer
       type: string
+    ToldDestination:
+      type: object
+      description: |-
+        A destination that would be told, never where it points: every member reads
+        this.
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/DestinationTypeEnum'
+        layer:
+          allOf:
+          - $ref: '#/components/schemas/LayerEnum'
+          description: 'Whose it is: the `organization`''s, somebody''s own (`personal`),
+            or the `monitor`''s own.'
+        route_id:
+          type: integer
+          description: The route that sends there; the oldest, when several do.
+        fallback:
+          type: boolean
+          description: 'Whether that route is a fallback one: told in place of the
+            others.'
+        health:
+          allOf:
+          - $ref: '#/components/schemas/DestinationHealth'
+          description: What the last delivery attempt or test to it came to. `failing`
+            is still tried.
+      required:
+      - fallback
+      - health
+      - id
+      - layer
+      - name
+      - route_id
+      - type
     TopError:
       type: object
       properties:

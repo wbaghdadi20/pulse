@@ -11,7 +11,7 @@ nothing else fits.
 | The diff touches | Areas |
 |---|---|
 | `orgs/middleware.py`, `orgs/tenancy.py`, `orgs/lookup.py`, `orgs/template.py`, `orgs/schemas.py`, `orgs/tenant_urls.py`, `config/urls*.py`, a schema switch | 1, 3 |
-| `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, `monitors/reading.py`, a write in `*/services.py`, a new route | 2, 3 |
+| `orgs/policy.py`, `orgs/permissions.py`, `orgs/members.py`, `orgs/invites.py`, `monitors/reading.py`, `monitors/preview*.py`, a write in `*/services.py`, a new route | 2, 3 |
 | A new or changed error, status, list, or lookup by email or slug | 3 |
 | `core/ssrf.py`, `core/outbound.py`, `monitors/clients.py`, `checks.py`, `validators.py`, `alerting.py`, `routing.py`, `core/mail.py`, a new outbound call | 4 |
 | A field that could hold a credential, URL fields, `core/logs.py` | 5 |

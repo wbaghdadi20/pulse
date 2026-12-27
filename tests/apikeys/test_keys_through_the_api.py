@@ -226,7 +226,9 @@ def test_a_key_that_changes_a_monitor_or_a_team_gets_no_email_back(staffed):
 def test_people_are_shown_without_email_when_no_request_is_given(staffed):
     _, monitor, lead, _ = staffed
 
-    assert MonitorSerializer(monitor).data["contact"] == {"id": lead.pk, "email": None}
+    shown = MonitorSerializer(monitor, context={"unrouted": set()}).data
+
+    assert shown["contact"] == {"id": lead.pk, "email": None}
 
 
 def test_a_key_gets_a_teams_people_in_membership_id_order_a_person_in_email_order(
