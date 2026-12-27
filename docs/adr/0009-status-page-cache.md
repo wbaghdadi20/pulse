@@ -141,7 +141,10 @@ sum up hours and delete checks during a build, and no figure moves.
 - **A day not stored yet** is read from its hours, as before: yesterday until the first hourly
   run after midnight, and every day after an upgrade from v0.2.0 until the hourly job has
   stored it. With no day stored the build is as slow as before.
-- **A day nobody was monitored on** has no row, and no time either way.
+- **A day nobody was monitored on** counts no time either way. Checks dated on it, which only the
+  previous release makes, for a deleted monitor, are missing from the p95 when the hourly job began
+  a run after that day: it stores nothing for it. Accepted: Pulse was not to make those checks, and
+  their days count in no share.
 - **A check saved after its day was stored** is not in the day (ADR 0055), so not on the page.
   Nor was it before: its hour was summed up already.
 - With `PULSE_RAW_CHECK_DAYS` at 90 or more the p95 is exact, read from every check, and that
