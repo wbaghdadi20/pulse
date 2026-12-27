@@ -681,6 +681,10 @@ class Incident(models.Model):
 
     class Meta:
         db_table = "incidents"
+        indexes = [
+            # A page of a monitor's incidents, newest first (docs/adr/0011).
+            models.Index(fields=["monitor", "id"], name="ix_incident_monitor_id"),
+        ]
         constraints = [
             # At most one open incident per (monitor, kind), enforced by Postgres:
             # a partial unique index over rows where resolved_at IS NULL. Two kinds

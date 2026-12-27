@@ -54,7 +54,7 @@ class _KeysetPagination:
         assert limit is not None, "DefaultPagination always has a default_limit"
         self.limit = limit
         # One row more than asked for: if it is there, there is a next page. No COUNT.
-        rows = list(page[: limit + 1])
+        rows = self._rows(page, limit + 1)
         self.next_key = rows[limit - 1].pk if len(rows) > limit else None
         return rows[:limit]
 
@@ -63,6 +63,9 @@ class _KeysetPagination:
 
     def _page[M: Model](self, queryset: QuerySet[M], request: Request) -> QuerySet[M]:
         raise NotImplementedError
+
+    def _rows[M: Model](self, page: QuerySet[M], count: int) -> list[M]:
+        return list(page[:count])
 
     def _next_link(self) -> str | None:
         if self.next_key is None:
@@ -107,3 +110,12 @@ class BeforeIdPagination(_KeysetPagination):
                 {"before": ["Must be the id of the last row seen, from `next`."]}
             )
         return queryset.filter(pk__lt=before).order_by("-pk")
+
+
+class IdsFirstPagination(BeforeIdPagination):
+    """BeforeIdPagination for the rows of one owner, with an index on (owner, id): a
+    subquery finds the page's ids in that index alone. In one step Postgres may walk the
+    primary key instead, past every newer row of the other owners (docs/adr/0011)."""
+
+    def _rows[M: Model](self, page: QuerySet[M], count: int) -> list[M]:
+        return list(page.filter(pk__in=page.values("pk")[:count]))
