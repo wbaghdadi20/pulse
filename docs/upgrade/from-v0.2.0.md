@@ -86,9 +86,11 @@ since the upgrade their access back.**
 - **Alerts go to each organization's destinations, no longer to `PULSE_WEBHOOK_URL`**
   ([ADR 0054](../adr/0054-delivery-per-destination.md)). After the upgrade, the owner or an admin of each
   organization creates its destinations ([README → Alert destinations](../../README.md#alert-destinations)):
-  until it has one, its alerts go nowhere. An alert v0.2.0 made and had not sent yet goes to the destinations
-  the organization has when the new version picks it up. An incident open across the upgrade gets no ending:
-  its opening went to the old receiver, and no destination was told. Undo: the previous version, whose alerts go
+  until it has one, its alerts go nowhere, and an incident that opened meanwhile is not announced later.
+  [After upgrading](#after-upgrading-who-is-not-alerted-yet) lists the organizations without one; what a webhook
+  receiver must change is in [Webhook receivers](#webhook-receivers). An alert v0.2.0 made and had not sent yet goes
+  to the destinations the organization has when the new version picks it up. An incident open across the upgrade gets
+  no ending: its opening went to the old receiver, and no destination was told. Undo: the previous version, whose alerts go
   to `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next upgrade.
 - **Owners and admins must set up a second factor before they change anything**
   ([ADR 0056](../adr/0056-mfa.md)). From the upgrade, every owner and admin can read and set up a second factor
@@ -213,6 +215,115 @@ since the upgrade their access back.**
 
   EOF
   ```
+
+### Webhook receivers
+
+**A receiver written for v0.2.0 refuses everything v0.3.0 sends until it has a new secret.** Whoever runs one makes
+these changes; the first two steps come before the upgrade.
+
+1. **Before: teach it the new requests, and keep the old check.** A request with a `webhook-id` header is v0.3.0's:
+   check it with the new secret only. One without is v0.2.0's: check it with `PULSE_WEBHOOK_SECRET` only.
+   [The signature](#the-signature) has both in one function, and what to drop repeats by. The other changes to accept
+   are listed below.
+2. **Before, if it is on a private address:** the operator adds its host to `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`
+   in `.env`. v0.2.0 called any address; without the entry v0.3.0 refuses to make the destination (400). The list is one
+   for the whole installation: an owner or admin of any organization can then send to that host. Never put `api`,
+   `postgres` or `redis` on it ([CONFIGURATION.md](../CONFIGURATION.md)).
+3. **Right after: an owner or admin makes the destination.** An incident that opens before that is announced to nobody,
+   then or later. Their second factor must be set up first ([README → Quick start](../../README.md#quick-start), step
+   8). From any machine with `curl` and `python3`, log in with the password and a code:
+
+   ```bash
+   PULSE=https://pulse.example.com
+   CHALLENGE=$(curl -s -X POST $PULSE/login -H 'Content-Type: application/json' \
+     -d '{"email": "you@example.com", "password": "<your password>"}' \
+     | python3 -c 'import sys, json; print(json.load(sys.stdin)["challenge"])')
+   CODE=<the 6 digits the app shows>
+   TOKEN=$(curl -s -X POST $PULSE/login/mfa -H 'Content-Type: application/json' \
+     -d "{\"challenge\": \"$CHALLENGE\", \"code\": \"$CODE\"}" \
+     | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
+   ```
+
+   Within 5 minutes of that login (later the answer is 403 `reauth_required`: log in again), with your organization's
+   slug for `acme` and the receiver's URL:
+
+   ```bash
+   curl -s -X POST $PULSE/t/acme/destinations/ -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"name": "Alert receiver", "type": "webhook", "url": "https://hooks.example.com/pulse/acme"}' \
+     | python3 -m json.tool
+   ```
+
+   The answer holds the destination's `id` and its `secret`, this once: store the secret in the receiver at once. An
+   alert sent before the receiver has it is refused with 401 and sent again for 30 minutes
+   (`PULSE_DELIVERY_RETRY_MINUTES`). A receiver that several organizations share gets one secret from each: give each
+   destination a URL of its own, so the receiver knows which secret to check with. Beside the secret, store the
+   organization's id, `organization_id` in the answer of
+   `curl -s $PULSE/t/acme/ -H "Authorization: Bearer $TOKEN"`: a request signed with one organization's secret may only
+   speak of that organization. Undo: the same `curl` with
+   `-X DELETE` on `$PULSE/t/acme/destinations/<id>/` and no `-d`.
+4. **After: test it**, with the `id` of step 3 for `<id>`:
+
+   ```bash
+   curl -i -X POST $PULSE/t/acme/destinations/<id>/ping/ -H "Authorization: Bearer $TOKEN"
+   ```
+
+   It answers `202`, and the receiver gets a `ping`. Making the destination already sent one, which the receiver refused
+   if it did not have the secret yet: `health` in `GET /t/acme/destinations/<id>/` then says `failing` until this one is
+   taken. Nothing to undo.
+5. **Once you will not roll back:** remove the old check and the old secret. After a rollback v0.2.0 signs with
+   `PULSE_WEBHOOK_SECRET` again.
+
+What changed in a request:
+
+| | v0.2.0 | v0.3.0 |
+| --- | --- | --- |
+| Sent to | `PULSE_WEBHOOK_URL`, for every organization | each webhook destination of the organization |
+| Signed with | `PULSE_WEBHOOK_SECRET` | the destination's own secret ([The signature](#the-signature)) |
+| `webhook-id` header | none | the delivery's id, the same on every attempt. It is not signed: drop a repeat by `organization_id` and `alert_id` as before, which are, and a repeated `ping` by its `delivery_id` |
+| `event` | `incident.opened`, `incident.resolved` | also `incident.closed` (the monitor was deleted: end the alert as for `incident.resolved`; `downtime_seconds` is null) and `ping` (a test: answer 2xx and do nothing) |
+| Fields of an incident's event | | two more, `closed_reason` and `incident_state`; none is gone or renamed |
+| An `incident.opened` sent again after the incident ended | `resolved_at` and `downtime_seconds` were filled in | both stay null; `incident_state` says `resolved` or `closed` |
+| Fields of a `ping` | | `version`, `event`, `delivery_id`, `organization_id`, `organization`, `destination_id`, `sent_at`: no monitor and no incident |
+| Answers 400, 405, 410, 413, 415, 422 and redirects | sent again, 5 attempts in all | final: never sent again by itself. Answer 503 for "not now" |
+| Other answers than 2xx, or none in time | 5 attempts in all | sent again for 30 minutes (`PULSE_DELIVERY_RETRY_MINUTES`) |
+
+Accept fields and `event` values you do not know: more may be added. Every field:
+[README → Alerts](../../README.md#alerts).
+
+#### The signature
+
+`X-Pulse-Signature` is still the hex HMAC-SHA256 of the raw body; only the key is new. The key is the destination's
+whole `secret` as answered, `whsec_` included: do not decode it. In Python, a receiver that takes both releases during
+the upgrade:
+
+```python
+import hashlib
+import hmac
+import json
+
+
+def received(headers, raw_body, old_secret, new_secret, organization_id):
+    """The alert and the id to drop its repeats by; an exception for a request to refuse
+    with 401. A secret you do not have: None. `organization_id`: whose secret the new
+    one is."""
+    is_new = "webhook-id" in headers
+    secret = new_secret if is_new else old_secret
+    if not secret:
+        raise ValueError("no secret to check it with")
+    expected = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+    given = headers.get("X-Pulse-Signature", "")
+    if not hmac.compare_digest(expected.encode(), given.encode()):
+        raise ValueError("bad signature")
+    alert = json.loads(raw_body)
+    if is_new and alert["organization_id"] != organization_id:
+        raise ValueError("another organization's alert")
+    if "alert_id" in alert:
+        return alert, f"{alert['organization_id']}/{alert['alert_id']}"
+    return alert, alert["delivery_id"]
+```
+
+`headers` ignores the case of names, as every web framework's do; `raw_body` is the bytes received, before any parsing.
 
 ### Deployment
 
@@ -389,6 +500,31 @@ since the upgrade their access back.**
   `actor_id` is the `user_id` of the first list; for a contact, `actor_membership_id` is its `id`.
 - **`make restore-tenant` refuses a dump made before the upgrade**: its shared tables
   differ. `make restore` takes it whole.
+
+### After upgrading: who is not alerted yet
+
+After [DEPLOY.md → Running one](../DEPLOY.md#running-one), step 8, on the Pulse host, in the checkout Pulse runs from:
+
+```bash
+make without-destination
+```
+
+It lists each organization with no active destination, by slug and public id, then their number:
+
+```text
+acme 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07: no destination
+globex 7d3f1a52-8c0e-4b6d-a1f4-5e9b2c7d6a18: 1 inactive
+2 of 3 organizations have no active destination
+```
+
+Right after the upgrade that is every organization. Tell the owner of each one listed to make a destination
+([README → Alert destinations](../../README.md#alert-destinations)), and run it again until it ends `0 of`. It reads
+only: nothing to undo. An organization that `could not be read` is named too, and the command then fails: the list is
+incomplete, and the log above it says why. Until each has one:
+
+- each incident that opens there is one WARNING in the log of `worker`, `alert_not_routed`, with the ids of the
+  alert, the incident and the monitor;
+- everyone in the organization sees `no_active_destination` under `warnings` in `GET /t/<slug>/`.
 
 ## Deprecated
 
