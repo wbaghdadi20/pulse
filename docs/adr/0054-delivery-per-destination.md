@@ -372,7 +372,7 @@ and the alert points at it (`alerts.notification_id`):
   monitor, incident, times, `closed_reason`), stored once. Each attempt words the
   message again from the incident as it is then (`monitors.alerting.render`,
   registered for the three kinds when `monitors` loads): a webhook gets the stored
-  body plus `incident_state`, Slack one line, a mail a subject and the facts.
+  body plus `incident_state` and `fallback`, Slack one line, a mail a subject and the facts.
 - Deleting a monitor skips its openings not yet sent (`monitor_deleted`), then
   queues a "closed" for each incident it closed; its text names who deleted it.
 
@@ -416,7 +416,7 @@ release drops the three columns and the stub (the contract half).
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
   next release.
 - Timestamped signatures and the body's ids
-  ("Signed time and payload version"); routes; the fallback; purging deliveries.
+  ("Signed time and payload version"); routes; the fallback (since built, [ADR 0070](0070-alert-routes.md)); purging deliveries.
   Ping, the delivery log and manual retry are ADR 0063's.
 
 ## Consequences
@@ -485,5 +485,6 @@ release drops the three columns and the stub (the contract half).
   mail first (c), or a share of the minute per organization (d).
 - A paging channel is needed (one more strategy), or the delivery log,
   routes and the fallback are built: each reads this machine as it is.
-- Organizations that are not alerted because they have no destination (an
-  opening with no delivery): a fallback destination.
+- Organizations that are not alerted because they have no destination (an opening with
+  no delivery): the warning in `GET /t/<slug>/` was not enough, so tell them. A fallback
+  destination is one of theirs too, and does not help.

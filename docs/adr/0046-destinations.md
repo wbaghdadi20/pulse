@@ -311,7 +311,8 @@ rows are listed or found.
   Webhooks send through `core.outbound` as set above; Slack and email follow.
 - A new URL or address, or a delete, answers 409 `open_incidents` with `count`
   while the destination has open incidents, unless the request carries
-  `?confirm=true`: their endings would go to the new address, or nowhere.
+  `?confirm=true`: their endings would go to the new address, or nowhere. Amended
+  2026-12-27: also while an open incident may still fall back to it (ADR 0070).
 - Deleting a destination, or setting it `inactive`, skips its pending deliveries
   in the same transaction; restoring or reactivating it brings none back.
 

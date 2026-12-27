@@ -7267,7 +7267,9 @@ paths:
                       kind: opened
                       created_at: '2026-12-14T03:12:00Z'
                       routed: true
+                      routing_reason: null
                       fallback_used: false
+                      fallback: null
                       deliveries:
                       - id: 41
                         destination:
@@ -12554,9 +12556,9 @@ paths:
           description: 'A live destination of the organization has this name, or a
             new URL was sent for a webhook whose sealed URL no configured key opens:
             delete it and create it again. `open_incidents`: the destination was told
-            of incidents that have not ended, and the change would send their end
-            elsewhere or nowhere; `count` says how many. Send the request again with
-            `?confirm=true` to go ahead.'
+            of incidents that have not ended, or may still be told as their fallback,
+            and the change would send that elsewhere or nowhere; `count` says how
+            many. Send the request again with `?confirm=true` to go ahead.'
         '429':
           headers:
             Retry-After:
@@ -12788,12 +12790,12 @@ paths:
                     uncovered_monitors: 12
                   summary: destination in use
           description: '`open_incidents`: the destination was told of incidents that
-            have not ended, and the change would send their end elsewhere or nowhere;
-            `count` says how many. Send the request again with `?confirm=true` to
-            go ahead. `destination_in_use`: no incident is open, and enabled routes
-            send to it (`routes`, `fallback_routes` of them fallback): what they match
-            may then reach nobody (`uncovered_monitors`). They stay, and send to it
-            again once it is restored.'
+            have not ended, or may still be told as their fallback, and the change
+            would send that elsewhere or nowhere; `count` says how many. Send the
+            request again with `?confirm=true` to go ahead. `destination_in_use`:
+            no incident is open, and enabled routes send to it (`routes`, `fallback_routes`
+            of them fallback): what they match may then reach nobody (`uncovered_monitors`).
+            They stay, and send to it again once it is restored.'
         '429':
           headers:
             Retry-After:
@@ -14076,14 +14078,36 @@ components:
           type: boolean
           nullable: true
           readOnly: true
-          description: 'Whether it was sent anywhere: true when it has deliveries;
-            false when no destination was told (not a failure); null for an alert
-            from before deliveries, sent to the server''s webhook.'
+          description: Whether a destination of the organization or of the monitor
+            was told, a fallback one included; false when none was (not a failure);
+            null for an alert from before deliveries, sent to the server's webhook.
+        routing_reason:
+          type: string
+          readOnly: true
+          nullable: true
+          description: 'Why an opening was told to no destination but fallback ones,
+            or to none: `no_matching_route`, `destination_not_usable` (routes matched,
+            and each one''s destination was switched off or deleted) or `no_own_route`
+            (the monitor overrides the organization''s routes and had no enabled one
+            itself). null otherwise, for an ending and for an alert of an earlier
+            release. As it was at the opening. Values may be added.'
         fallback_used:
           type: boolean
           readOnly: true
-          description: 'Whether a fallback destination was used. Always false: fallback
-            routes are not built yet.'
+          description: 'Whether a fallback destination was told, or is being: true
+            when `fallback` is `pending`, `sent` or `not_sent`.'
+        fallback:
+          type: string
+          nullable: true
+          readOnly: true
+          description: 'What became of its fallback, as its deliveries are now. `pending`:
+            one waits or is being sent. `sent`: a fallback destination accepted it.
+            `not_sent`: all ended without, their deliveries say why. Or why nobody
+            was told: `no_matching_route` (no fallback route matched, or none that
+            did still stands), `destination_not_usable` or `too_old` (past the age
+            limit of any delivery). null when nothing was decided: a destination got
+            it, or may still, its incident ended first, or no route matched it. An
+            ending has `pending`, `sent`, `not_sent` or null. Values may be added.'
         deliveries:
           type: array
           items:
@@ -14093,11 +14117,13 @@ components:
       required:
       - created_at
       - deliveries
+      - fallback
       - fallback_used
       - id
       - incident_id
       - kind
       - routed
+      - routing_reason
     AlertDelivery:
       type: object
       description: |-
@@ -15253,8 +15279,9 @@ components:
         fallback:
           type: boolean
           readOnly: true
-          description: 'Whether it went to a fallback destination. Always false: fallback
-            routes are not built yet.'
+          description: 'Whether its destination was told as a fallback: because the
+            others were not, or in place of the monitor''s own. An incident''s ending
+            keeps the opening''s.'
         content_purged_at:
           type: string
           format: date-time
@@ -15410,8 +15437,9 @@ components:
         fallback:
           type: boolean
           readOnly: true
-          description: 'Whether it went to a fallback destination. Always false: fallback
-            routes are not built yet.'
+          description: 'Whether its destination was told as a fallback: because the
+            others were not, or in place of the monitor''s own. An incident''s ending
+            keeps the opening''s.'
         content_purged_at:
           type: string
           format: date-time
@@ -16875,7 +16903,8 @@ components:
         count:
           type: integer
           description: The incidents this destination was told of and not yet told
-            the end of; 0 with `destination_in_use`.
+            the end of, and the open ones that may still be sent to it as their fallback;
+            0 with `destination_in_use`.
         routes:
           type: integer
           description: The enabled routes that send to this destination.

@@ -37,9 +37,9 @@ class CredentialsUnreadable(ConflictError):
 
 
 class OpenIncidents(ConflictError):
-    """The destination was told of incidents not yet ended: a new address or a
-    deletion changes who hears that they ended. Asked again with confirm, it goes
-    ahead."""
+    """The destination was told of incidents not yet ended, or may still be as their
+    fallback: a new address or a deletion changes who hears of them. Asked again with
+    confirm, it goes ahead."""
 
     def __init__(
         self, count: int, named_by: RouteCounts, uncovered_monitors: int

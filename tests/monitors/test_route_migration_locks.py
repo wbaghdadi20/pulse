@@ -23,6 +23,9 @@ STEPS = [
     (("monitors", "0047_alert_routes_teams"), "teams"),
     (("monitors", "0048_alert_routes_monitors"), "monitors"),
     (("monitors", "0049_alert_routes_destinations"), "destinations"),
+    (("monitors", "0050_alert_backups"), "alerts"),
+    (("notifications", "0011_notification_fallback"), "notifications"),
+    (("notifications", "0012_delivery_fallback"), "deliveries"),
 ]
 
 TABLES = """
@@ -74,9 +77,38 @@ A_DESTINATION_PURGED = [
     "SELECT id FROM {}.destinations WHERE id = 1 FOR UPDATE",
     "DELETE FROM {}.destinations WHERE id = 1",
 ]
+A_NOTIFICATION_MADE = [
+    "INSERT INTO {}.notifications (public_id, kind, payload, dedup_key, ordering_key,"
+    " sequence, closes, group_key, occurred_at)"
+    " VALUES (gen_random_uuid(), 'k', '[]', 'd', 'o', 1, false, '', now())",
+    "INSERT INTO {}.deliveries (public_id, notification_id, destination_id,"
+    " ordering_key, sequence, next_attempt_at, age_from)"
+    " SELECT gen_random_uuid(), id, 1, 'o', 1, now(), now() FROM {}.notifications",
+]
+AN_ALERT_RECORDED = [
+    "INSERT INTO {}.alerts (incident_id, kind, created_at)"
+    " VALUES (99, 'opened', now())",
+    "INSERT INTO {}.notifications (public_id, kind, payload, dedup_key, ordering_key,"
+    " sequence, closes, group_key, occurred_at)"
+    " VALUES (gen_random_uuid(), 'k', '[]', 'a', 'o', 1, false, '', now())",
+    "UPDATE {}.alerts SET notification_id = (SELECT max(id) FROM {}.notifications)",
+]
+A_DELIVERY_CLAIMED = [
+    "SELECT id FROM {}.destinations WHERE id = 1 FOR SHARE",
+    "SELECT id FROM {}.deliveries FOR NO KEY UPDATE",
+    "SELECT id FROM {}.notifications",
+]
 A_DUMP = [
     f"LOCK TABLE {{}}.{table} IN ACCESS SHARE MODE"
-    for table in ("destinations", "incidents", "teams", "monitors")
+    for table in (
+        "alerts",
+        "deliveries",
+        "notifications",
+        "destinations",
+        "incidents",
+        "teams",
+        "monitors",
+    )
 ]
 PATHS = {
     "a team deleted": A_TEAM_DELETED,
@@ -84,6 +116,9 @@ PATHS = {
     "an alert read with its monitor": AN_ALERT_READ_WITH_ITS_MONITOR,
     "a monitor purged": A_MONITOR_PURGED,
     "a destination purged": A_DESTINATION_PURGED,
+    "a notification made": A_NOTIFICATION_MADE,
+    "an alert recorded": AN_ALERT_RECORDED,
+    "a delivery claimed": A_DELIVERY_CLAIMED,
     "a dump": A_DUMP,
 }
 
@@ -150,15 +185,52 @@ def test_a_transaction_of_the_previous_release_and_the_steps_both_end(
     steps = threading.Thread(target=migrate)
     with transaction.atomic():
         for statement in statements[:paused_after]:
-            execute(_compose(statement, schema))
+            execute(_compose(statement, *[schema] * statement.count("{}")))
         steps.start()
         wait_until(lambda: not steps.is_alive() or someone_waits_for_us())
         for statement in statements[paused_after:]:
-            execute(_compose(statement, schema))
+            execute(_compose(statement, *[schema] * statement.count("{}")))
     steps.join(timeout=30)
 
     assert not steps.is_alive(), "the steps never ended"
     assert failed == []
+
+
+def test_what_an_opening_decided_is_added_beside_rows_and_goes_without_them(schema):
+    """The previous release goes on inserting without naming the new columns."""
+
+    def recorded() -> None:
+        with transaction.atomic():
+            execute(_compose("DELETE FROM {}.alerts", schema))
+            for statement in (*A_NOTIFICATION_MADE, *AN_ALERT_RECORDED):
+                execute(_compose(statement, *[schema] * statement.count("{}")))
+
+    def rows(columns: str) -> list[tuple[object, ...]]:
+        return execute(
+            _compose(
+                f"SELECT {columns} FROM {{}}.alerts a"
+                " JOIN {}.notifications n ON n.id = a.notification_id",
+                schema,
+                schema,
+            )
+        )
+
+    recorded()
+    decided = "routing_reason, backups, fallback_at, fallback_reason"
+    for step, _ in STEPS:
+        to(*step, schema=schema)
+    assert rows(decided) == [(None, None, None, "")]
+
+    execute(_compose("DELETE FROM {}.deliveries", schema))
+    execute(_compose("DELETE FROM {}.alerts", schema))
+    execute(_compose("DELETE FROM {}.notifications", schema))
+    recorded()
+    assert rows(decided) == [(None, None, None, "")]
+
+    to("notifications", "0010_destination_needs_route", schema=schema)
+    to("monitors", "0049_alert_routes_destinations", schema=schema)
+    assert rows("a.kind, n.kind") == [("opened", "k")]
+    assert execute(_compose("SELECT count(*) FROM {}.deliveries", schema)) == [(1,)]
 
 
 def someone_waits_for_us() -> bool:

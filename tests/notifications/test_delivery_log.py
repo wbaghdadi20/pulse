@@ -109,6 +109,16 @@ def test_a_delivery_waiting_after_a_failure_says_when_it_is_tried_again(
     }
 
 
+def test_a_delivery_made_by_the_fallback_says_so_in_the_list_and_the_detail(api, hook):
+    delivery = made(hook)
+    Delivery.objects.filter(pk=delivery.pk).update(fallback=True)
+
+    (item,) = log(api)["results"]
+
+    assert item["fallback"] is True
+    assert api.get(f"/deliveries/{delivery.pk}/").json()["fallback"] is True
+
+
 def test_a_delivery_never_tried_has_no_retry_window_yet(api, hook):
     made(hook)
 

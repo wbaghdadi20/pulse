@@ -175,6 +175,9 @@ fields at it, an addition.
 | A `fallback` column now | The field reads a row | A column no code writes |
 | No field until fallback routes | Nothing that is always false | The ticket's question "was a fallback used" has no field to answer it |
 
+Amended 2026-12-26: both read `deliveries.fallback` now, and an alert says what was
+decided in `fallback` ([ADR 0070](0070-alert-routes.md), "The fallback").
+
 ### D11. `confirmed_by`: who accepted a sent delivery
 
 Each strategy declares it: `receiver` for a webhook and Slack (their 2xx), `relay`
@@ -352,7 +355,8 @@ deleted destination with 404 first.
 
 ## Known limits
 
-- `fallback` and `fallback_used` are always false until fallback routes.
+- `fallback` and `fallback_used` are false until somebody can make a fallback route
+  ([ADR 0070](0070-alert-routes.md)).
 - Members get 403 on the delivery log until personal destinations.
 - A deleted monitor's alerts are not listed until it is restored.
 - Alerts from before deliveries show `routed` null and no deliveries.

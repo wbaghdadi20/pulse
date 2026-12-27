@@ -818,6 +818,39 @@ it sent itself to `PULSE_WEBHOOK_URL`.
 | `skipped`, `destination_deleted` or `destination_inactive` | the destination was deleted or switched off before it was sent | restoring or switching it on sends nothing that was skipped |
 | `skipped`, `monitor_deleted` | an `opened` not yet tried when its monitor was deleted: nobody was told, so no `closed` follows it | nothing |
 
+**No fallback destination was told.** The alert's `fallback`
+(`GET /t/<slug>/monitors/<id>/alerts/`) says which case it is:
+
+| `fallback` | What happened | What to do |
+| --- | --- | --- |
+| `no_matching_route` | it reached nobody, and no fallback route matched when it opened, or each one that did was disabled, deleted or sent elsewhere since; also an incident opened by an earlier release, which chose none | a fallback route whose filters match; it serves the next incident, not this one |
+| `destination_not_usable` | fallback routes chosen when it opened still stand, and each one's destination was switched off or deleted | switch it on, or a fallback route to another; for the next incident |
+| `null`, one delivery `sent` | it reached somebody | nothing |
+| `null`, `routed` `false` | no route matched the opening: nothing failed, so nothing fell back | `routing_reason` and `alert_not_routed` in the logs say why |
+| `too_old` | it was past `PULSE_DELIVERY_MAX_AGE_HOURS` when its fallback was decided | why the first deliveries waited so long: the table above |
+| `pending` | a delivery with `fallback` `true` waits or is being sent; with `last_error` `rate_limited`, for a slot of the organization's hour | the table above, for that delivery |
+| `not_sent` | every fallback delivery ended without being sent | their `reason`, in the table above |
+| `null`, and only somebody's own destination was told | it is not the team's: nothing of the team's failed | `routing_reason` says why no other was |
+| `null`, every delivery ended and none `sent` | no worker decided it, and the sweep has not reached it yet | a minute or two; `fallbacks_swept` lines say how many organizations each sweep left. Then as "Is the sweep running?", below |
+| `null`, `fallback_at` set | the organization was deleted and restored since the opening: what it had not sent is not sent after, to a fallback either | nothing, it stays `null` |
+| `null`, a delivery `pending` with `attempts` 1 or more | under 5 minutes since the first attempt, or the sweep has not run since | wait a minute; then as "Is the sweep running?", below |
+| `null`, every delivery `pending` with `attempts` 0 | none was tried yet: the 5 minutes start at the first attempt | the first row of the table above |
+| `null`, and the incident ended | it ended first | nothing |
+| `sent` | a fallback destination accepted it | nothing |
+
+The `deliveries` container logs `fallback_decided` with the notification's id and the
+deliveries made, and `fallback_not_decided` with a traceback when deciding one failed:
+the next sweep tries again. `fallbacks_swept` says, for a whole sweep, how many it
+`decided`, how many organizations it `left` for the next one, and its `duration_ms`.
+`fallback_turn_not_kept` means Redis did not keep whose turn began: the next sweep
+starts with the oldest organization.
+
+In the organization's schema, what each opening chose and decided:
+
+```sql
+SELECT a.id, a.routing_reason, a.backups, n.fallback_at, n.fallback_reason FROM alerts a JOIN notifications n ON n.id = a.notification_id WHERE a.kind = 'opened' ORDER BY a.id DESC LIMIT 10;
+```
+
 Once the cause of a `failed` or `expired` delivery is fixed, an owner or admin sends
 it again from the API: `POST /t/<slug>/deliveries/<id>/retry/` (README, _The
 delivery log_). It answers `202` and the row is `pending` again; a `409` says why

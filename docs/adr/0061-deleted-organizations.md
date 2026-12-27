@@ -323,6 +323,11 @@ id order, `FOR NO KEY UPDATE`, without the destination's row or the claim lock: 
 claim waits on the delivery row and finds it ended; a destination change locks
 its deliveries in id order too, so no cycle.
 
+Amended 2026-12-27: before the deliveries, the restore marks the opening notifications of
+the open incidents as decided, so that none falls back afterwards
+([ADR 0070](0070-alert-routes.md), "The fallback"). A decision under way holds its
+notification: the restore waits for it, then ends the deliveries it made.
+
 #### Where the record goes
 
 - **(a) An audit entry in the organization's schema (`organization.deleted`,

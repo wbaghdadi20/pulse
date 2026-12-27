@@ -224,6 +224,20 @@ Also:
   dropped as an unregistered task, and nothing else changes: no migration, no
   setting.
 
+**Amended 2026-12-26: the task also decides fallbacks** ([ADR 0070](0070-alert-routes.md),
+"The fallback"). Once every organization's lost messages are queued, a second pass over
+the organizations decides the openings that reached nobody, at most 20 each, every one
+in a transaction of its own; one that fails is logged and the others go on. The sweep
+of deliveries itself still writes no row. The second pass runs whatever the first met.
+It begins no organization's turn once the task is 30 s old, except one, and the next
+sweep starts after the last that began a turn, also when this one was killed in it.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **A second pass in the same task** (chosen) | one schedule and one queue rule; no lost message waits for a fallback | the two share the task's 60 s |
+| Both in one pass, organization by organization | one loop | the last organization's lost messages wait for every fallback before them |
+| A periodic task of its own | a limit of its own | one more entry, on the same queue, for a pass that is one SELECT when nothing failed |
+
 ### Consequences
 
 - A delivery whose message was lost is sent, taken over, skipped or expired within
@@ -232,7 +246,8 @@ Also:
 - Checks missed during an outage are not recreated: no row records them.
 - Per organization a minute: the database's clock and two SELECTs, plus one to
   read the destinations' types when it queues: four queries when it finds rows,
-  three when it finds none, however many rows.
+  three when it finds none, however many rows. Since the fallbacks: the clock and one
+  SELECT more.
 
 ### Known limits
 

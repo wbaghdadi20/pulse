@@ -6,7 +6,6 @@ import random
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
-from unittest import mock
 
 import pytest
 from django.db import transaction
@@ -21,10 +20,10 @@ from monitors import (
     preview,
     report_time,
     routes,
-    routing,
     services,
 )
 from monitors.models import (
+    Alert,
     AlertMode,
     Incident,
     IncidentKind,
@@ -94,27 +93,19 @@ def told_by(monitor: Monitor, kind: str = "availability") -> list[int]:
     return opened(monitor, kind)[0]
 
 
-def opened(monitor: Monitor, kind: str) -> tuple[list[int], routing.Decision]:
-    """Those, and what the opening decided. Undone: a monitor has one open incident of a
-    kind, and the next question is about the same rows."""
-    decided: list[routing.Decision] = []
-    decide = routing.Routes.decide
-
-    def watched(routes: routing.Routes, event: routing.Event) -> routing.Decision:
-        decided.append(decide(routes, event))
-        return decided[-1]
-
+def opened(monitor: Monitor, kind: str) -> tuple[list[int], Alert]:
+    """Those, and its alert with what the opening decided. Undone: a monitor has one open
+    incident of a kind, and the next question is about the same rows."""
     with transaction.atomic():
-        with mock.patch.object(routing.Routes, "decide", watched):
-            incident = incident_rules.open_incident_for(monitor, kind=kind)
+        incident = incident_rules.open_incident_for(monitor, kind=kind)
+        alert = Alert.objects.get(incident=incident)
         told = list(
             Delivery.objects.filter(notification__alerts__incident=incident)
             .order_by("destination")
             .values_list("destination", flat=True)
         )
         transaction.set_rollback(True)
-    (decision,) = decided
-    return told, decision
+    return told, alert
 
 
 def personal(name: str, membership_id: int) -> Destination:
@@ -707,7 +698,7 @@ def test_the_preview_is_what_a_real_opening_does(seed):
                 preview.who_is_told(monitor, outsider),
                 strict=True,
             ):
-                told, decision = opened(monitor, shown.incident_kind)
+                told, alert = opened(monitor, shown.incident_kind)
                 shared = [
                     pk
                     for pk in told
@@ -717,14 +708,14 @@ def test_the_preview_is_what_a_real_opening_does(seed):
                 assert [each.destination.pk for each in shown.destinations] == told
                 assert (shown.coverage == "none") == (not shared)
                 assert (shown.coverage == "primary") == (shown.reason is None)
-                assert shown.reason == decision.reason
+                assert shown.reason == alert.routing_reason
                 assert [
                     each.destination.pk for each in shown.destinations if each.fallback
                 ] == (shared if shown.coverage == "fallback" else [])
                 assert {each.destination.pk for each in shown.standby} == {
-                    match.destination_id
-                    for match in decision.standby
-                    if Destination.objects.get(pk=match.destination_id).usable
+                    backup["destination"]
+                    for backup in alert.backups or []
+                    if Destination.objects.get(pk=backup["destination"]).usable
                 }
                 assert set(named) <= set(told)
                 assert len(named) + seen.personal_not_shown == len(told)

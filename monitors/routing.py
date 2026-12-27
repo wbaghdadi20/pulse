@@ -6,7 +6,6 @@ whoever asks who would be told. Endings go to those told the opening
 from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
-from enum import StrEnum
 
 from django.contrib.postgres.expressions import ArraySubquery
 from django.db.models import F, OuterRef, Q
@@ -22,6 +21,7 @@ from .models import (
     RouteLayer,
     RouteTag,
 )
+from .models import NotRouted as NotRouted
 from .reading import contact_may_read
 
 SCOPE_OF = {
@@ -29,17 +29,6 @@ SCOPE_OF = {
     RouteLayer.PERSONAL: Scope.PERSONAL,
     RouteLayer.MONITOR: Scope.RESOURCE,
 }
-
-
-class NotRouted(StrEnum):
-    """Why an opening is told to no primary destination: one of the organization's or the
-    monitor's, by a route that is not a fallback."""
-
-    NO_MATCHING_ROUTE = "no_matching_route"
-    # A route matches; its destination is switched off, deleted or purged.
-    DESTINATION_NOT_USABLE = "destination_not_usable"
-    # The monitor overrides the organization's routes and has no enabled one itself.
-    NO_OWN_ROUTE = "no_own_route"
 
 
 @dataclass(frozen=True, slots=True)

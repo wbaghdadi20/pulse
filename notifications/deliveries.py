@@ -47,7 +47,9 @@ from .models import (
     Notification,
     Observed,
     Reason,
+    Scope,
 )
+from .router import router
 from .strategies import STRATEGIES, DeliveryRef, Outcome, email_read_timeout_s
 
 log = logging.getLogger(__name__)
@@ -421,7 +423,9 @@ def _send(claimed: Claimed) -> Outcome | None:
     if isinstance(credentials, Outcome):
         return credentials
     try:
-        message = messages.render(claimed.notification, claimed.now)
+        message = messages.for_delivery(
+            messages.render(claimed.notification, claimed.now), claimed.delivery
+        )
     except Exception as exc:
         return _send_failed(claimed, exc)
     if not still_holds(claimed):
@@ -784,18 +788,36 @@ def again_soon(delivery_id: int, *, in_s: float = AGAIN_IN_S) -> None:
 
 def open_count(destination: Destination) -> int:
     """The incidents (ordering keys) this destination was told of and not yet told
-    the end of: what a change of its address or its deletion would cut off."""
+    the end of, and those that may still fall back to it: what a change of its address
+    or its deletion would cut off."""
     closed = Notification.objects.filter(
         closes=True, ordering_key=OuterRef("ordering_key")
     )
-    return (
+    told = (
         Delivery.objects.filter(destination=destination, notification__closes=False)
         .filter(counted())
         .exclude(Exists(closed))
-        .values("ordering_key")
-        .distinct()
+    )
+    may_be_told = Notification.objects.filter(
+        pk__in=router().standing_by(destination), fallback_at__isnull=True
+    ).exclude(Exists(reached(OuterRef("pk"))))
+    return (
+        told.values_list("ordering_key")
+        .union(may_be_told.values_list("ordering_key"))
         .count()
     )
+
+
+def shared(notification: Any) -> QuerySet[Delivery]:
+    """Those to the organization's and the monitor's destinations: somebody's own
+    counts for nothing in a fallback (docs/adr/0070)."""
+    return Delivery.objects.filter(notification=notification).exclude(
+        destination__scope=Scope.PERSONAL
+    )
+
+
+def reached(notification: Any) -> QuerySet[Delivery]:
+    return shared(notification).filter(status=DeliveryStatus.SENT)
 
 
 def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
@@ -818,7 +840,12 @@ def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
 def skip_left_by_deletion() -> list[int]:
     """Called by an organization's restore, in its schema, with its row locked:
     every delivery still waiting ends skipped, organization_was_deleted
-    (docs/adr/0061)."""
+    (docs/adr/0061). No opening from before it falls back either, one whose deliveries
+    had all ended, or whose last is still being sent, included. The openings first: a
+    decision that holds one is waited for, and its deliveries end with the others."""
+    Notification.objects.filter(
+        pk__in=router().openings_under_way(), fallback_at__isnull=True
+    ).update(fallback_at=database_clock())
     return end_unfinished(Delivery.objects.all(), Reason.ORGANIZATION_WAS_DELETED)
 
 
@@ -996,6 +1023,7 @@ def _owed_ending(delivery: Delivery) -> Delivery | None:
                 sequence=ending.sequence,
                 next_attempt_at=now,
                 age_from=now,
+                fallback=delivery.fallback,
             )
     except IntegrityError as exc:
         if violated_constraint(exc) != "uq_delivery_notification_destination":

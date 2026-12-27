@@ -12,8 +12,9 @@ from rest_framework.fields import empty
 from rest_framework.renderers import JSONRenderer
 
 from core import lookups, ssrf
+from notifications import fallback
 from notifications import log as delivery_log
-from notifications.models import Delivery, Destination, Reason
+from notifications.models import Delivery, Destination, Reason, Scope
 from notifications.strategies import ConfirmedBy
 from orgs.policy import MAX_MAINTENANCE, Actor
 from orgs.serializers import MemberSerializer
@@ -1472,13 +1473,33 @@ class AlertSerializer(serializers.ModelSerializer[Alert]):
         read_only=True, help_text="The incident it is an event of."
     )
     routed = serializers.SerializerMethodField(
-        help_text="Whether it was sent anywhere: true when it has deliveries; false "
-        "when no destination was told (not a failure); null for an alert from "
-        "before deliveries, sent to the server's webhook."
+        help_text="Whether a destination of the organization or of the monitor was "
+        "told, a fallback one included; false when none was (not a failure); null for "
+        "an alert from before deliveries, sent to the server's webhook."
+    )
+    routing_reason = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text="Why an opening was told to no destination but fallback ones, or to "
+        "none: `no_matching_route`, `destination_not_usable` (routes matched, and each "
+        "one's destination was switched off or deleted) or `no_own_route` (the monitor "
+        "overrides the organization's routes and had no enabled one itself). null "
+        "otherwise, for an ending and for an alert of an earlier release. As it was at "
+        "the opening. Values may be added.",
     )
     fallback_used = serializers.SerializerMethodField(
-        help_text="Whether a fallback destination was used. Always false: fallback "
-        "routes are not built yet."
+        help_text="Whether a fallback destination was told, or is being: true when "
+        "`fallback` is `pending`, `sent` or `not_sent`."
+    )
+    fallback = serializers.SerializerMethodField(
+        help_text="What became of its fallback, as its deliveries are now. `pending`: "
+        "one waits or is being sent. `sent`: a fallback destination accepted it. "
+        "`not_sent`: all ended without, their deliveries say why. Or why nobody was "
+        "told: `no_matching_route` (no fallback route matched, or none that did still "
+        "stands), `destination_not_usable` or `too_old` (past the age limit of any "
+        "delivery). null when nothing was decided: a destination got it, or may "
+        "still, its incident ended first, or no route matched it. An ending has "
+        "`pending`, `sent`, `not_sent` or null. Values may be added."
     )
     deliveries = serializers.SerializerMethodField(
         help_text="One per destination told, oldest first."
@@ -1492,7 +1513,9 @@ class AlertSerializer(serializers.ModelSerializer[Alert]):
             "kind",
             "created_at",
             "routed",
+            "routing_reason",
             "fallback_used",
+            "fallback",
             "deliveries",
         ]
         read_only_fields: list[Any] = fields
@@ -1506,10 +1529,18 @@ class AlertSerializer(serializers.ModelSerializer[Alert]):
     def get_routed(self, alert: Alert) -> bool | None:
         if alert.notification is None:
             return None
-        return bool(alert.notification.deliveries.all())
+        return any(
+            delivery.destination.scope != Scope.PERSONAL
+            for delivery in alert.notification.deliveries.all()
+        )
 
     def get_fallback_used(self, alert: Alert) -> bool:
-        return False
+        return self.get_fallback(alert) in tuple(fallback.CameTo)
+
+    def get_fallback(self, alert: Alert) -> str | None:
+        if alert.notification is None:
+            return None
+        return fallback.came_to(alert.notification)
 
     @extend_schema_field(AlertDeliverySerializer(many=True))
     def get_deliveries(self, alert: Alert) -> list[dict[str, Any]]:

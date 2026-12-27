@@ -115,14 +115,20 @@ def request_schema(request: HttpRequest) -> str | None:
     return schema
 
 
-def in_each_organization[T](task: str, work: Callable[[], T]) -> list[T]:
-    """Run `work` in every organization's schema. One failing does not stop the others:
-    it is logged, and the task fails at the end, naming them all."""
+def in_each_organization[T](
+    task: str, work: Callable[[], T], *, after: str | None = None
+) -> list[T]:
+    """Run `work` in every organization's schema, oldest first, or starting with the
+    one that follows the schema `after` and going round. One failing does not stop the
+    others: it is logged, and the task fails at the end, naming them all."""
     from .services import active_tenants  # services imports this module
 
     results: list[T] = []
     failed: list[str] = []
-    for org in active_tenants():
+    organizations = active_tenants()
+    schemas = [org.schema_name for org in organizations]
+    first = schemas.index(after) + 1 if after in schemas else 0
+    for org in organizations[first:] + organizations[:first]:
         with logged_as(identity_of(org)):
             try:
                 with org:

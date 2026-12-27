@@ -115,6 +115,6 @@ without end (ADR 0045, D8). `SoftTimeLimitExceeded` is a reason to retry, as in 
 ## Known gaps
 
 ARCHITECTURE.md "Known limits": a lost `send_delivery` message, or a task that died after its claim, is queued
-again by `notifications.tasks.sweep_deliveries` (every minute, ADR 0062) about 3 minutes late, and not while the
+again by `notifications.tasks.sweep_deliveries` (every minute, ADR 0062; it then decides fallbacks within a time budget, starting each run after the last organization served: `in_each_organization(..., after=)`, ADR 0070) about 3 minutes late, and not while the
 `deliveries` queue is more than a minute deep; a crash between claim and queue loses that slot's check. From the code: "check now" (`services.check_monitor_now`) runs in
 the request without the Redis lock, so it can overlap a scheduled check of the same monitor; it records nothing.

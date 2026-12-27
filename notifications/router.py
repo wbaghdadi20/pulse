@@ -8,7 +8,7 @@ from django.db.models import QuerySet
 
 from orgs.policy import Actor
 
-from .models import Destination
+from .models import Destination, NoFallback
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +17,14 @@ class RouteCounts:
 
     routes: int
     fallback_routes: int  # of them
+
+
+@dataclass(frozen=True, slots=True)
+class Backups:
+    """Whom an opening's fallback tells; with nobody to tell, why."""
+
+    destination_ids: list[int]
+    reason: NoFallback | None
 
 
 class Router(Protocol):
@@ -46,6 +54,18 @@ class Router(Protocol):
     def destination_leaving(self, destination: Destination) -> int:
         """Its purge, holding it: deletes a person's routes to it, and answers how
         many still name its row."""
+
+    def openings_under_way(self) -> QuerySet[Any]:
+        """The ids of the opening notifications of what has not ended."""
+
+    def standing_by(self, destination: Destination) -> QuerySet[Any]:
+        """Of those, the ones that chose this destination as a backup."""
+
+    def fallback_for(self, notification_id: int) -> Backups | None:
+        """In the caller's transaction, holding what this opening is about, so its
+        end waits: of the backups chosen when it opened, those still to be told. None,
+        without waiting, when it ended, another transaction holds it, or it is no
+        opening."""
 
 
 _registered: list[Router] = []
