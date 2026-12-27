@@ -43,7 +43,7 @@ name>` lists them.
 | `PULSE_SIGNUP_LOCK_TIMEOUT_MS` | Milliseconds a signup waits for any lock (its turn to create its organization, they are created one at a time, or another signup with the same email) before answering 503. 100–30,000, default `2000`. |
 | `CELERY_BROKER_URL`    | The queue. `redis://redis:6379/0` inside Docker. Required.            |
 | `PULSE_DELIVERY_TIMEOUT_S` | Seconds each step of one attempt to a destination may take (connecting, sending, reading the answer; for a mail, each SMTP read, at most 10 s); a stalled attempt is stopped after twice this plus 5 s, a mail after 13 reads plus 5 s. 1–30, default `5` (`pulse.E028`). |
-| `PULSE_DELIVERY_RETRY_MINUTES` | Minutes a delivery that keeps failing is retried, from its first attempt. 5–360, default `30` (`pulse.E029`); at most the age limit below (`pulse.E036`). |
+| `PULSE_DELIVERY_RETRY_MINUTES` | Minutes a delivery that keeps failing is retried, from its first attempt. One that waits longer, for a receiver's `Retry-After` or the organization's 600 attempts an hour, gets one more try after it. 5–360, default `30` (`pulse.E029`); at most the age limit below (`pulse.E036`). |
 | `PULSE_DELIVERY_MAX_AGE_HOURS` | Hours after its event that a delivery may still be sent; older ones are `expired`. 1–168, default `48` (`pulse.E030`). |
 | `PULSE_REDIS_URL`      | Redis for the cache and the check locks. Defaults to `redis://redis:6379/1`, a different database from the broker's. |
 | `PULSE_STATUS_CACHE_SECONDS` | Seconds a status page is served from the cache. 0–300, default `15`; `0` turns the cache off. |

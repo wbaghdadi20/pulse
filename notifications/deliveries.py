@@ -341,9 +341,6 @@ def _hourly_slot(org: Organization, now: datetime) -> datetime | None:
 
 
 def _wait_for_a_slot(delivery: Delivery, slot: datetime) -> Refused:
-    started = delivery.cycle_started_at
-    if started is not None and slot >= started + window():
-        return _end(delivery, DeliveryStatus.FAILED, Reason.RATE_LIMITED)
     delivery.next_attempt_at = slot
     delivery.last_error = Reason.RATE_LIMITED
     delivery.save(update_fields=["next_attempt_at", "last_error"])

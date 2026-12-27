@@ -90,8 +90,9 @@ since the upgrade their access back.**
   [After upgrading](#after-upgrading-who-is-not-alerted-yet) lists the organizations without one; what a webhook
   receiver must change is in [Webhook receivers](#webhook-receivers). An alert v0.2.0 made and had not sent yet goes
   to the destinations the organization has when the new version picks it up. An incident open across the upgrade gets
-  no ending: its opening went to the old receiver, and no destination was told. Undo: the previous version, whose alerts go
-  to `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next upgrade.
+  no ending: its opening went to the old receiver, and no destination was told. An organization's deliveries make at
+  most 600 attempts an hour, retries included; past that an alert waits for its turn, late and not given up. Undo: the
+  previous version, whose alerts go to `PULSE_WEBHOOK_URL` again; deliveries still pending wait until the next upgrade.
 - **Owners and admins must set up a second factor before they change anything**
   ([ADR 0056](../adr/0056-mfa.md)). From the upgrade, every owner and admin can read and set up a second factor
   only: every change, and the member list, invites, keys and destinations, answer 403

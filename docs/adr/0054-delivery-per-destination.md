@@ -130,8 +130,8 @@ again 2 s later):
    attempt; its `next_attempt_at` set to the claim's time, so the sweep sees a
    message on its way ([ADR 0062](0062-unsent-deliveries.md) D9).
 9. `deliveries_per_hour` (600) attempts started in the last hour: due when the
-   oldest leaves the hour (`last_error` `rate_limited`), or `failed`
-   (`rate_limited`) if that is past its retry window.
+   oldest leaves the hour (`last_error` `rate_limited`), past its retry window too
+   (amended 2026-12-27, _The hourly limit delays, it never ends a delivery_).
 10. Otherwise `sending`, a new lease token, `attempts` and `cycle_attempts` up by
     one, the cycle's start set if unset, and the attempt row inserted.
 
@@ -195,6 +195,33 @@ and all of its value (equal jitter), about ten attempts in the window. A
 retry is capped at the window's end, so the last attempt falls on it: a receiver
 refusing for the whole window ends at 30 minutes, not up to 35. A system check
 refuses a window longer than the age limit (`pulse.E036`).
+
+### The hourly limit delays, it never ends a delivery
+
+Amended 2026-12-27. Until then a delivery whose next slot fell after its retry window
+ended `failed` (`rate_limited`). When many monitors go down together and their
+receiver is down too, the retries use the hour's 600 attempts within minutes, every
+next slot is then about an hour after the outage, past every window, and the alerts
+were given up although the receiver had come back. Run through the delivery code on a
+pinned clock, one receiver answering 503 and then 200, 100 deliveries at once:
+
+| The receiver is back after | Ended `rate_limited` before | Now |
+|---|---|---|
+| 7 min | 81 of 100 | all sent, the last after 60 min; 681 attempts |
+| 12 min | 100 of 100 | all sent, the last after 60 min; 700 attempts |
+
+| Option | Gives | Costs |
+|---|---|---|
+| End it at once, as before | nothing late | alerts lost by a limit of Pulse's own, with the receiver well again |
+| **Wait for the slot, past the window too (chosen)** | nothing is given up without a last try | an alert can come an hour late, more when the hour stays full; it says how late it is |
+| Leave the limit out for retries | no wait | a failing receiver gets attempts without a bound |
+
+What still ends a waiting delivery: once it gets its slot after its window, that
+attempt is its last, sent or `failed`; if it never gets one, its age limit
+(`PULSE_DELIVERY_MAX_AGE_HOURS`, `expired`), read at every claim before the slot. A
+slot is at most 60 minutes away, so it ends at most 60 minutes after that limit.
+`rate_limited` stays a reason: rows ended that way are kept, and the previous release
+writes it.
 
 ### Which answers end at once (webhook)
 
@@ -571,6 +598,11 @@ every script that makes the monitors first.
 - An organization sends at most 2 deliveries at once, one per destination: a burst
   to many destinations is sent in turn, each claim refused for pacing tried again
   2 s later.
+- Past `deliveries_per_hour` every waiting delivery comes due at the same slot, and
+  those that do not get it wait for the next one: a claim each. In the storm above
+  with 300 deliveries and 12 minutes, 1,200 claims for 900 attempts.
+- Retries to a receiver that is down use up the hour, so a new outage waits too, a
+  working receiver's as well.
 - Order holds within one ordering key and destination only.
 - A URL or address changed between an attempt's claim and its request: that attempt
   goes to the old one, as a request already on its way does; the next goes to the
@@ -619,6 +651,8 @@ every script that makes the monitors first.
   longer window, or one per destination.
 - `deliveries` is measured as a bottleneck (queue depth, claims refused for pacing,
   claim lock waits): more processes, or pacing per destination only.
+- `delivery_rate_limited` lines in an organization whose receiver is failing: its
+  retries hold back other alerts, and need a rule of their own.
 - A customer needs more than 2 deliveries of one organization at once: raise
   `concurrent_deliveries` for it once limits are stored per organization.
 - `rate_limited` email attempts of several organizations in one minute, or
