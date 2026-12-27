@@ -2,12 +2,14 @@ import json
 import socket
 import ssl
 import time
+from dataclasses import replace
 
 import httpx
 from django.conf import settings
 
 from core import outbound, ssrf
 
+from . import standstill
 from .models import Check, Monitor
 from .verdict import Observation
 
@@ -23,6 +25,24 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
     """
     if client is None:
         client = outbound.client()
+    with standstill.watched() as stood_still:
+        observation, body = _ask(monitor, client)
+    # Only now the body is parsed: Pulse's own work, which latency_ms leaves out too.
+    return replace(
+        observation,
+        stood_still_ms=round(stood_still.longest_s * 1000),
+        assertions_held=(
+            _assertions_hold(body, monitor.assertions)
+            if body is not None and monitor.assertions
+            else None
+        ),
+    )
+
+
+def _ask(
+    monitor: Monitor, client: httpx.Client
+) -> tuple[Observation, outbound.Body | None]:
+    """What came back, with the body, None when no answer was read."""
     started = time.perf_counter()
     headers = {}
     if monitor.assertions:
@@ -50,13 +70,7 @@ def probe(monitor: Monitor, client: httpx.Client | None = None) -> Observation:
     except httpx.HTTPError as exc:
         return _failed(started, _classify(exc))
 
-    return Observation(
-        status_code=status_code,
-        latency_ms=_elapsed_ms(started),
-        assertions_held=(
-            _assertions_hold(body, monitor.assertions) if monitor.assertions else None
-        ),
-    )
+    return Observation(status_code=status_code, latency_ms=_elapsed_ms(started)), body
 
 
 def _assertions_hold(body: outbound.Body, assertions: dict[str, str]) -> bool:
@@ -73,10 +87,10 @@ def _assertions_hold(body: outbound.Body, assertions: dict[str, str]) -> bool:
     return all(parsed.get(key) == expected for key, expected in assertions.items())
 
 
-def _failed(started: float, error: str) -> Observation:
+def _failed(started: float, error: str) -> tuple[Observation, None]:
     return Observation(
         status_code=None, latency_ms=_elapsed_ms(started), transport_error=error
-    )
+    ), None
 
 
 def _elapsed_ms(started: float) -> int:
