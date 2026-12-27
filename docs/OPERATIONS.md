@@ -252,9 +252,8 @@ left the customer but can log in:
 
 - they agree: right after the restore they log in and hand it to an admin the customer
   names (`POST /t/<slug>/ownership/`; [README, _People_](../README.md#people-invites-the-member-list-roles-and-ownership)).
-  **They are then an admin, still with access**: the new owner makes them a member
-  (`PATCH /t/<slug>/members/<id>/` with `{"role": "member"}`, `<id>` from
-  `GET /t/<slug>/members/`), who still reads everything. Pulse cannot remove them yet;
+  **They are then an admin, still with access**: the new owner removes them
+  (`DELETE /t/<slug>/members/<id>/`, `<id>` from `GET /t/<slug>/members/`);
 - they do not, or do not answer: tell the customer, before step 3, that the restore does
   not keep that person out. Each new deletion starts a new grace period, so what is
   deleted again can be restored again.
