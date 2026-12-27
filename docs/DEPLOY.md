@@ -94,7 +94,8 @@ How full it is: DEBUGGING.md, _Postgres's shared memory fills up_.
 ## The host
 
 - Linux, amd64. 2 CPUs and 4 GB of memory hold the defaults above with Postgres
-  beside them; disk for the database and seven days of dumps.
+  beside them; disk for the database, seven days of dumps and at most 100 MB of
+  logs for each of the 9 containers.
 - Docker Engine 28.3.3 or later (`docker version --format '{{.Server.Version}}'`),
   with the Compose plugin of the same Docker release or newer (`docker compose version`).
   Why that engine: _TLS in front of Pulse_, below. The overlay's `!reset` and

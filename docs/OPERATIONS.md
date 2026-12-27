@@ -843,6 +843,41 @@ start-up banner in development.
 
 `PULSE_LOG_LEVEL` sets the level for all five.
 
+### How long logs are kept
+
+Docker keeps the newest 100 MB of each container's log and deletes the oldest lines first:
+the default of its `local` driver, which `compose.yaml` names for every service. That is
+0.9 GB at most for the 9 containers of a release host. A log also starts again whenever
+its container is recreated, as an upgrade does.
+
+What must outlast that is in Postgres, not in the log: audit entries, operator events,
+sign-ins and every check (_What is recorded_, _Data retention_). The text of an error is in
+the log only.
+
+To keep logs longer, send them to a store, or let an agent of yours read Docker's files
+(those of `local` are for Docker alone; use `json-file`). On the host:
+
+1. In `/etc/docker/daemon.json`, name the driver and its options, a limit among them for
+   `json-file`, beside what the file already holds:
+
+   ```json
+   {"log-driver": "json-file", "log-opts": {"max-size": "20m", "max-file": "5"}}
+   ```
+
+2. `sudo systemctl restart docker`: Docker reads the file. Pulse stops for those seconds.
+   Undo: put the file back, then the same command.
+3. `docker run --rm --log-driver json-file hello-world`, with your driver's name: it prints
+   a greeting. `failed to initialize logging driver` means this host cannot use it, and
+   Pulse's containers would not start with it either: stop here. Nothing to undo.
+4. `PULSE_LOG_DRIVER=json-file` in `.env`, then `make up`: every container is recreated,
+   Postgres and Redis too (7 s for those two on a small database). Undo: `PULSE_LOG_DRIVER=local`, then
+   `make up`.
+
+Set only step 4 and the driver runs without options: `json-file` then keeps every line
+until the disk is full. Docker gives a container the options of `daemon.json` only when both name the
+same driver. `make logs` works with any driver: for those that send lines away, Docker
+keeps a copy of its own.
+
 ### Postgres's own log
 
 `docker compose logs postgres` is plain text, and says which constraint refused a write, never the values:
