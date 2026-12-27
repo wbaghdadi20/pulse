@@ -121,6 +121,10 @@ class AtRecipient(Exception):
     """What smtplib or the socket raised once the relay had the recipient."""
 
 
+class MailLimitsBusy(MailUnavailable):
+    """The relay was not asked: the limits' lock was not granted in time."""
+
+
 class MailRateLimited(MailError):
     """Over the installation's limit a minute or the organization's an hour."""
 
@@ -293,7 +297,7 @@ def reserve(
         if not lock_not_granted(exc):
             raise
         log.warning("mail held back: the limits' lock was busy", extra={"kind": kind})
-        raise MailUnavailable("the mail limits' lock was busy") from exc
+        raise MailLimitsBusy("the mail limits' lock was busy") from exc
     if wait is not None:
         log.warning(
             "mail held back: over a limit",

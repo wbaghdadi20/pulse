@@ -207,6 +207,7 @@ KEPT = {
     "last_outcome_at",
     "last_outcome_reason",
     "health_since",
+    "retries_from",
 }
 
 
@@ -345,6 +346,7 @@ def test_purging_one_destination_leaves_the_notification_and_the_others_sending(
     send(retried)
     assert (retried.status, retried.attempts) == ("pending", 1)
     Delivery.objects.filter(pk=retried.pk).update(next_attempt_at=database_clock())
+    Destination.objects.filter(pk=flaky.pk).update(retries_from=database_clock())
     send(retried)
     assert dict(
         Delivery.objects.filter(destination__in=[ok, flaky]).values_list(

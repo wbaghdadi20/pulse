@@ -171,6 +171,11 @@ def change_destination(
             if checked.credentials is not None:
                 destination_secrets.seal_credentials(row, checked.credentials)
         after = _audited(row)
+        if resealed or (before["status"], after["status"]) == (
+            DestinationStatus.INACTIVE,
+            DestinationStatus.ACTIVE,
+        ):
+            row.retries_from = None
         if after == before and not resealed:
             return
         if resealed and not confirm:
@@ -183,6 +188,7 @@ def change_destination(
                     "config",
                     "credentials_ciphertext",
                     "key_id",
+                    "retries_from",
                 ]
             )
         audit.record(

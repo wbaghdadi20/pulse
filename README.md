@@ -1362,6 +1362,11 @@ holds back another.
   `PULSE_DELIVERY_RETRY_MINUTES` from the first attempt, waiting 15 s, then
   doubling up to 5 minutes, with jitter; a `Retry-After` longer than that is
   waited for, up to 60 minutes. The body of an answer is never read.
+- **A destination that is down.** After a failure that is retried, one of the waiting
+  retries is tried for all of them, at most 5 minutes apart; once one is accepted, the
+  others follow within 5 minutes. A `Retry-After` holds back only the delivery that got
+  it for longer. A new alert and one sent again by hand are always tried at once, and
+  each delivery still has a last try of its own when its 30 minutes end.
 - **Order and pace.** One incident's notifications reach a destination in order:
   its ending waits for its opening. One delivery at a time per destination, two at
   a time per organization, 600 attempts an hour per organization. Past the 600 a
