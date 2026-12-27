@@ -69,7 +69,8 @@ SQL constant the diff changes, grep for its name to find the calls in other file
    SQL query.
 3. **Reverse accessors from a shared model** (`membership.monitors`, `membership.team_memberships`) query whatever
    schema the connection is in: read them only inside that organization.
-4. **Enter a schema only through `orgs.tenancy`** (`in_schema`, `in_public`, `with org:`, `in_each_organization`) and
+4. **Enter a schema only through `orgs.tenancy`** (`in_schema`, `in_public`, `with org:`, `in_each_organization`, or
+   `tried_in_each_organization` for a report that names what it could not read) and
    read it with `current_schema()`. The module is short: read it before using a helper. ruff TID251 and the script
    above hold it.
 5. **A raw or second connection starts wherever it starts**: `TENANT_LIMIT_SET_CALLS = True` skips `SET search_path`

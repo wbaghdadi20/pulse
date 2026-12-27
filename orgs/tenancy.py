@@ -118,10 +118,21 @@ def request_schema(request: HttpRequest) -> str | None:
 def in_each_organization[T](task: str, work: Callable[[], T]) -> list[T]:
     """Run `work` in every organization's schema. One failing does not stop the others:
     it is logged, and the task fails at the end, naming them all."""
+    results, failed = tried_in_each_organization(task, work)
+    if failed:
+        raise RuntimeError(f"{task} failed in {', '.join(map(str, failed))}")
+    return results
+
+
+def tried_in_each_organization[T](
+    task: str, work: Callable[[], T]
+) -> tuple[list[T], list[Organization]]:
+    """in_each_organization for a caller that uses what worked: the results, and the
+    organizations where it failed, each logged. It must say that they are missing."""
     from .services import active_tenants  # services imports this module
 
     results: list[T] = []
-    failed: list[str] = []
+    failed: list[Organization] = []
     for org in active_tenants():
         with logged_as(identity_of(org)):
             try:
@@ -129,7 +140,5 @@ def in_each_organization[T](task: str, work: Callable[[], T]) -> list[T]:
                     results.append(work())
             except Exception:
                 log.exception("%s failed in %s", task, org)
-                failed.append(str(org))
-    if failed:
-        raise RuntimeError(f"{task} failed in {', '.join(failed)}")
-    return results
+                failed.append(org)
+    return results, failed
