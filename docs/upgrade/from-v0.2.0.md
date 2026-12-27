@@ -147,6 +147,11 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   monitor with `assertions` whose body is longer fails with `assertion_failed` and opens an incident as any
   failure does. One without `assertions` on a page over 1 MiB is judged once its first MiB has come, so one that
   was a `timeout` because the whole page came too late can now pass.
+- **A request's body takes at most 64 KiB** ([ADR 0028](../adr/0028-api-documentation.md)): over it, `413`. v0.2.0 took
+  2.5 MB. Only a monitor's very long `assertions` came near, and those have a limit of their own, next.
+- **A request's body is read as UTF-8 only** (the same ADR). One whose `Content-Type` names another charset, such as
+  `application/json; charset=iso-8859-1`, is now a `400`: send UTF-8, and `charset=utf-8` or no charset. One nested
+  more than 100 levels deep is a `400` too; Pulse's deepest has 3.
 - **`assertions` take at most 2,048 bytes** ([ADR 0023](../adr/0023-json-assertions.md)), all keys and values together, as
   the API answers them (compact JSON in UTF-8); v0.2.0 had no limit but 20 keys. Creating a monitor with more, or sending
   more in a `PATCH`, is now a 400. A monitor stored with more keeps them, is checked as before, and any other field can be

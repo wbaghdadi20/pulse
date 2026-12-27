@@ -154,6 +154,55 @@ When to revisit: an endpoint that takes a file (an import, an avatar) or an inbo
 callback from a service that posts forms (Slack's interactive messages do). Add
 that parser on that view only (`parser_classes`), not to the default.
 
+### Amended 2026-12-27: a body takes at most 64 KiB, in UTF-8, 100 levels deep
+
+**The faults.** Python stops at some depth of nesting: in the decoder, or when a field's message repeats the value. DRF
+turned either into a 500 with a traceback. And a caller chooses the size, the shape and the charset of its body, so also
+how long one takes to answer.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Turn every `RecursionError` into a 400, in the exception handler | no more 500s | hides an endless recursion of Pulse's own as the caller's mistake; says nothing of the time |
+| A limit on the size alone, 64 KiB | one setting of Django's; no body is deep enough to stop Python | a deep value still takes long in a text field: 0.14 s |
+| A limit on the depth alone | a deep value never reaches a field | Django's default size of 2.5 MB: 0.1 s to decode, and as long again to find the depth |
+| **Both, and UTF-8 only** (chosen) | the time stays near that of decoding, whatever the body | two numbers; a walk through each body, 1.6 ms at worst |
+
+**Size.** `DATA_UPLOAD_MAX_MEMORY_SIZE` is 64 KiB, for every endpoint. The longest body the API takes, with every
+character escaped, is a monitor's: 27 KB, and 12 KB more for the longest `assertions`. Over the limit the answer is a
+413 that says so, where Django's own was a 400 "Bad request." with a traceback in the log. `Content-Length` decides, so
+nothing of the body is read. 64 KiB hold at most 32,768 levels, and Python 3.14 in Pulse's image, with its stack of 8 MB,
+decodes 52,156: a test fails if the limit is raised past that.
+
+**Depth.** DRF's text fields make text of any value before they look at its type, and Python compares each list with every
+one around it: the time grows with the square of the depth. At 100 levels, 64 KiB take 3.6 ms, and at 32,000, 141. 100
+leaves room: Pulse's deepest body has 3 levels (`expected_status`).
+
+**Charset.** JSON between systems is UTF-8 ([RFC 8259](https://www.rfc-editor.org/rfc/rfc8259#section-8.1)). DRF decoded
+with any charset the request named, and the time some take grows with the square of the size: 0.37 s for 64 KiB. Another
+charset is now a 400, as DRF's own is for one it refuses, and not a 415, its answer to a body that is not JSON.
+`utf-8` and `utf8` are read, in any case.
+
+Django also used that charset for the query string, before any error handler is there: one that is no text encoding,
+with any query, was a bare 500 from gunicorn. A URL has no charset but UTF-8, so `config/wsgi.py` gives Django a request
+that leaves `Content-Type` to DRF.
+
+**Lists.** DRF checks every item of a list before it counts them: a long `expected_status.codes`, which takes 20, took a
+second and answered a message for each item. It is now counted first.
+
+**What is left.** 22,761 whole requests were timed: every field of the 45 operations that change something, with 80 kinds
+of value filling 64 KiB (deep, wide, long keys and numbers, repeated keys, escapes, combining marks, odd addresses and
+dates, invalid UTF-8). On a busy laptop none takes over 28 ms more than the same request with a small value. The worst is
+a list of lists given to a field with fixed choices: 3.4 ms to decode and walk, then text is made of it twice. A route
+open to anyone answers within 12 ms, a login's password check apart.
+
+The same file, `core/json_bodies.py`, has the renderer. JSON can spell half of a surrogate pair, which no UTF-8 text can
+hold. A field refuses it, but a message that repeats the value ("is not a valid choice") could then not be sent: a 500
+too. That answer now spells it as the request did; every other answer has the same bytes as before.
+
+When to revisit: an endpoint that takes a document of the caller's own, whose size or depth is theirs to choose; a new
+list in a request, which has to be counted first as `expected_status` is; a stack of the api's under 8 MB (with 1 MB,
+decoding stops at 6,249 levels).
+
 ### One check that `docs/openapi.yaml` is current
 
 CI's step "API schema is current" and a test in `tests/core/test_openapi.py` made the

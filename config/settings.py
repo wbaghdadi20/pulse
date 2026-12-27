@@ -251,6 +251,10 @@ PULSE_WRONG_KEY_LIMIT_PER_MINUTE = env_int(
 # believes the header, which lets a client pick a new identity per request.
 PULSE_NUM_PROXIES = env_int("PULSE_NUM_PROXIES", default=0)
 
+# A request's body, in bytes: over it, 413. The longest one the API takes is 40 KB, every
+# character escaped. It also keeps nesting under what Python can decode (docs/adr/0028).
+DATA_UPLOAD_MAX_MEMORY_SIZE = 64 * 1024
+
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "core.exception_handler.exception_handler",
     # Closed by default: a view is public only by subclassing core.views.PublicAPIView.
@@ -266,10 +270,10 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_CLASSES": ["orgs.throttling.RequestThrottle"],
     # JSON only. The browsable API answered browsers in HTML, errors included, and
     # it cannot send a Bearer token anyway.
-    "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
+    "DEFAULT_RENDERER_CLASSES": ["core.json_bodies.JSONRenderer"],
     "DEFAULT_CONTENT_NEGOTIATION_CLASS": "core.negotiation.AlwaysJSON",
     # JSON bodies only: a form or multipart body is a 415 (docs/adr/0028).
-    "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
+    "DEFAULT_PARSER_CLASSES": ["core.json_bodies.JSONParser"],
     # DRF's test client sends JSON unless a test asks for another format.
     "TEST_REQUEST_DEFAULT_FORMAT": "json",
     "NUM_PROXIES": PULSE_NUM_PROXIES,

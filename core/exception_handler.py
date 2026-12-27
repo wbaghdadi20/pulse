@@ -1,5 +1,7 @@
 from typing import Any
 
+from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from rest_framework import exceptions, status
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
@@ -31,6 +33,11 @@ class Unavailable(exceptions.APIException):
     def __init__(self, detail: str, wait: int) -> None:
         super().__init__(detail)
         self.wait = wait  # DRF turns it into Retry-After
+
+
+class BodyTooLarge(exceptions.APIException):
+    status_code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    default_code = "body_too_large"
 
 
 # Answers a request can get under /t/<slug>/ before its membership or key is judged:
@@ -93,6 +100,9 @@ def _mapped(exc: Exception, context: dict[str, Any]) -> Response | None:
         if exc.limit is not None:
             extra = {"limit": exc.limit}
         exc = exceptions.Throttled(wait=exc.retry_after)
+    elif isinstance(exc, RequestDataTooBig):
+        limit = settings.DATA_UPLOAD_MAX_MEMORY_SIZE // 1024
+        exc = BodyTooLarge(f"The request body is over {limit} KiB.")
     elif isinstance(exc, UnavailableError):
         exc = Unavailable(str(exc), wait=exc.retry_after)
     response = drf_exception_handler(exc, context)

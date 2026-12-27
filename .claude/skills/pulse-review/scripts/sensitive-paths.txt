@@ -58,6 +58,8 @@ core/system_checks.py
 
 # Answers every caller gets, logs, rate limits, the public pages
 core/exception_handler.py
+# Every request's charset, size and depth
+core/json_bodies.py
 core/views.py
 core/pipeline.py
 core/middleware.py
