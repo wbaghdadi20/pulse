@@ -5,7 +5,7 @@ another database session here, as it is in another process."""
 import logging
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import psycopg
 import pytest
@@ -46,6 +46,9 @@ def another_session() -> Iterator[psycopg.Connection]:
         # A lock left behind fails the next test instead of keeping it waiting.
         other.execute("SET lock_timeout = '5s'")
         yield other
+        # Closing alone frees them only once Postgres notices, too late for the next line.
+        with suppress(psycopg.OperationalError):  # a test may have killed it
+            other.execute("SELECT pg_advisory_unlock_all()")
 
 
 def hold_as(other: psycopg.Connection, org: Organization, process: int = 0) -> None:
