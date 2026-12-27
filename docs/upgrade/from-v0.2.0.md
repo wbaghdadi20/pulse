@@ -76,6 +76,10 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   ([ADR 0010](../adr/0010-check-deadline.md)): with no place free, `POST …/check/` answers 429 with `Retry-After: 5` and
   `limit` `checks_now_at_once`. Before, two on slow targets stopped the API. A script that checks several monitors calls
   them one after another. `WEB_CONCURRENCY` must now be from 1 to 50 (`pulse.E046`).
+- **The public status page can answer `503` for a moment** ([ADR 0072](../adr/0072-status-page-builds.md)). One request
+  makes the page and nobody waits for it: the others get the page before, and only when there is none, or a public monitor
+  was just made private, renamed or deleted, a `503` with `Retry-After: 1`. A script that reads `GET /t/<slug>/status`
+  waits that long and asks again; the live page does so itself.
 - **Slow DNS no longer holds the API** ([ADR 0015](../adr/0015-ssrf-guard.md)). The host of a new or changed monitor or
   destination is looked up for 2 seconds at most. After that the monitor is saved, as one whose host does not resolve; the
   destination answers 400. Both can answer 429 with `Retry-After`: `slow_lookups_at_once` while Pulse is busy with slow
@@ -229,8 +233,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   | 1,000 | 20 to 22 s | 6 s |
   | 2,000 | 49 to 52 s | 13 s |
 
-  Each computation holds one of the `WEB_CONCURRENCY` (2) `api` processes, and gunicorn kills one after 60 s: by
-  these figures, from about 2,300 public monitors the page does not answer at all. On the Pulse host, once the new release runs, this makes
+  A computation is stopped after 20 s, so by these figures a page of more than about 900 public monitors is not made
+  until the runs: visitors get a `503`. On the Pulse host, once the new release runs, this makes
   the three runs one after the other (about 1 minute for 1,000 monitors) and prints a `rolled up` line for each. After a
   `roll_up_checks skipped` line, type it again: it is safe to repeat.
 

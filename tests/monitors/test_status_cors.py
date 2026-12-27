@@ -18,7 +18,7 @@ pytestmark = pytest.mark.django_db
 NOT_FOUND = {"detail": "Not found."}
 ANSWER = {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Expose-Headers": "ETag",
+    "Access-Control-Expose-Headers": "ETag, Retry-After",
 }
 PREFLIGHT = ANSWER | {
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",

@@ -1,6 +1,6 @@
 # 27. CORS for the status API: every website may read it
 
-- Status: accepted
+- Status: accepted, amended 2026-12-27 (`Retry-After` is readable too, ADR 0072)
 - Date: 2026-11-25 (Tenancy, "Status API and CORS")
 
 ## Context
@@ -38,11 +38,12 @@ credentials.**
 
 - Every answer of `StatusPageView` (`monitors/views.py`), the 200, the 304, HEAD,
   and its 405s, carries `Access-Control-Allow-Origin: *` and
-  `Access-Control-Expose-Headers: ETag`, whatever the `Origin`, set in
+  `Access-Control-Expose-Headers: ETag, Retry-After`, whatever the `Origin`, set in
   `finalize_response` so no answer of the view can miss them. An unhandled error
-  (Redis down, say) is Django's 500, without them: the script sees a network
-  error rather than the 500, which it could not use either. `ETag` is exposed because a
-  script can otherwise read only a short list of headers.
+  is Django's 500, without them: the script sees a network
+  error rather than the 500, which it could not use either. The two are exposed
+  because a script can otherwise read only a short list of headers: `Retry-After` says when
+  to ask again after a 503 ([ADR 0072](0072-status-page-builds.md)).
 - `OPTIONS /t/<slug>/status`, the preflight, is a 204 with no body that adds
   `Access-Control-Allow-Methods: GET, HEAD, OPTIONS`,
   `Access-Control-Allow-Headers: If-None-Match` and `Access-Control-Max-Age: 600`

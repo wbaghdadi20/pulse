@@ -51,6 +51,13 @@ class ReportTooSlow(UnavailableError):
         )
 
 
+class StatusPageNotReady(UnavailableError):
+    """Another request is building it, and there is no page to show meanwhile."""
+
+    def __init__(self) -> None:
+        super().__init__("This page is being made. Try again in a moment.", 1)
+
+
 class DaysNotStoredYet(UnavailableError):
     """More days of a report's period than report_sums.LIVE_DAYS are not stored
     yet: after the upgrade, or after the hourly job stopped."""

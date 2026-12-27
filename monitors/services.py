@@ -249,7 +249,7 @@ def create_monitor(actor: Actor, data: dict[str, Any]) -> Monitor:
             target_history.start(monitor)
             monitor = get_monitor(monitor.pk, actor)
     if monitor.is_public:
-        status_page.invalidate()
+        status_page.outdate()
     return monitor
 
 
@@ -286,8 +286,10 @@ def update_monitor(actor: Actor, monitor: Monitor, changes: dict[str, Any]) -> M
         monitor = get_monitor(monitor.pk, actor)
     # A monitor made private must leave the page now, not when the cache expires. A
     # change the page does not show must not move it: generated_at would tell of it.
-    if _shown_on_the_page(monitor) != was_shown:
-        status_page.invalidate()
+    if was_public and not monitor.is_public:
+        status_page.withdraw()
+    elif _shown_on_the_page(monitor) != was_shown:
+        status_page.outdate()
     return monitor
 
 
@@ -401,7 +403,7 @@ def delete_monitor(actor: Actor, monitor: Monitor) -> None:
             },
         )
     if monitor.is_public:
-        status_page.invalidate()
+        status_page.withdraw()
 
 
 def restore_monitor(actor: Actor, pk: int) -> None:
@@ -439,7 +441,7 @@ def restore_monitor(actor: Actor, pk: int) -> None:
             },
         )
     if monitor.is_public:
-        status_page.invalidate()
+        status_page.outdate()
 
 
 def set_contact(

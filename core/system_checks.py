@@ -133,7 +133,7 @@ def check_bounded_settings(
         0,
         MAX_STATUS_CACHE_SECONDS,
         id="pulse.E003",
-        hint="Set it in .env. 0 turns the status page cache off.",
+        hint="Set it in .env. 0 builds the status page again for every visit.",
     )
     errors += _in_range(
         "PULSE_GRACE_DAYS",

@@ -1,78 +1,216 @@
 """The public status page: each public monitor's state, 90-day uptime and latest incidents.
 
-Why it is cached this way: docs/adr/0009-status-page-cache.md
+Why it is cached this way: docs/adr/0009-status-page-cache.md. Who builds it, what is
+answered meanwhile, and what is never served again: docs/adr/0072-status-page-builds.md
 """
 
 import hashlib
 import json
+import logging
+import math
+import uuid
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import connection
 from django.db.models import F, Q, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.utils import timezone
 from packaging.version import Version
+from redis.exceptions import RedisError
 
+from core.errors import TooManyAttemptsError
 from core.system_checks import MAX_STATUS_CACHE_SECONDS
 from orgs import lookup, releases, tenancy
 from orgs.errors import OrganizationGone
 
-from . import state, status_figures, uptime
-from .models import Incident, Monitor
+from . import at_once, report_time, state, status_figures, uptime
+from .errors import StatusPageNotReady
+from .models import Incident, Monitor, StatusPageWithdrawals
+
+log = logging.getLogger(__name__)
 
 WINDOW_DAYS = 90
 RECENT_INCIDENTS = 3
+# How often the live page asks. Most answers are a 304, so asking often is cheap.
+LIVE_POLL_SECONDS = 5
 # The last release whose key had no release in it.
 LAST_RELEASE_WITHOUT_KEY = "0.2.0"
-# Left by a deletion's commit in place of its page, as long as any page is kept.
+
+# Two random tokens, in keys every release shares. A page is stamped with those read
+# before its build, and is never served under another generation, nor under none: a
+# withdrawal replaces the generation. Any other change replaces the second token, and
+# the page is out of date.
+GENERATION = "status:generation"
+CHANGE = "status:change"
+# A lost token costs one build, so this only clears those nobody asks for any more.
+TOKEN_SECONDS = 86_400
+# The generation of a deleted organization, for longer than any page is kept.
 GONE = "organization_deleted"
-GONE_SECONDS = MAX_STATUS_CACHE_SECONDS
+GONE_SECONDS = 2 * MAX_STATUS_CACHE_SECONDS
+# How long a page out of date is there for those who ask while the next one is built:
+# until the live page's next poll starts that build, and for the longest build.
+KEPT_WHILE_BUILDING_S = math.ceil(
+    LIVE_POLL_SECONDS + report_time.FREE_S + report_time.DEADLINE_S
+)
+
 CachedPage = tuple[dict[str, Any], str]
 # Pages the previous release cached hold members of State pickled under this path
 # (docs/adr/0041): reading one must not fail while both releases share the cache.
 State = state.State
 
 
-def served_page() -> CachedPage | None:
-    """The cached page and its ETag, or None on a miss. OrganizationGone when the
-    organization is deleted: told by the marker on a hit, and on a miss by its row,
-    read before any table of its schema (docs/adr/0061)."""
-    cached: CachedPage | str | None = cache.get(cache_key())
-    if _gone(cached):
+@dataclass(frozen=True)
+class Kept:
+    """What the cache holds: the page and its ETag, how many withdrawals there had been
+    before it was built, and whether it may be answered as it is."""
+
+    page: CachedPage | None = None
+    withdrawals: int = 0
+    fresh: bool = False
+    cache_answers: bool = True
+
+
+def served_page() -> Kept:
+    """OrganizationGone when the organization is deleted: told by its marker or,
+    unless the page is fresh, by its row, read before any table of its schema
+    (docs/adr/0061)."""
+    kept = _kept()
+    if not kept.fresh and lookup.serving(tenancy.current_schema()) is None:
+        if kept.cache_answers:
+            # A page's lifetime; not over the token of a restore that committed since.
+            cache.add(GENERATION, GONE, settings.PULSE_STATUS_CACHE_SECONDS)
         raise OrganizationGone
-    assert not isinstance(cached, str)
-    return cached
+    return kept
 
 
 def is_served() -> bool:
     """As served_page, for a view outside DRF."""
-    return not _gone(cache.get(cache_key()))
+    try:
+        served_page()
+    except OrganizationGone:
+        return False
+    return True
 
 
-def _gone(cached: CachedPage | str | None) -> bool:
-    if cached == GONE:
-        return True
-    if cached is None and lookup.serving(tenancy.current_schema()) is None:
-        # A page's lifetime: a restore that commits after the read shows within it.
-        cache.add(cache_key(), GONE, settings.PULSE_STATUS_CACHE_SECONDS)
-        return True
-    return False
+def _kept() -> Kept:
+    try:
+        found = cache.get_many([GENERATION, CHANGE, cache_key(), _fresh_key()])
+    except RedisError:
+        return Kept(cache_answers=False)
+    if found.get(GENERATION) == GONE:
+        raise OrganizationGone
+    if cache_key() not in found:
+        return Kept()
+    generation, change, *built = found[cache_key()]
+    if generation != found.get(GENERATION):
+        return Kept()
+    fresh = _fresh_key() in found and change == found.get(CHANGE)
+    withdrawals, page, etag = built
+    return Kept((page, etag), withdrawals, fresh)
 
 
-def get_status_page(cached: CachedPage | None = None) -> CachedPage:
-    """The page and its ETag: `cached`, the pair served_page() read, else built now
-    and kept a while. The page holds plain values only: a Pulse class
-    in it would tie the cached entry to one release's module paths. Added, never
-    set: a page built from rows read before a deletion's commit must not replace the
-    marker that commit left."""
-    if cached is None:
-        page = build_status_page()
-        cached = (page, etag_of(page))
-        cache.add(cache_key(), cached, settings.PULSE_STATUS_CACHE_SECONDS)
-    return cached
+def get_status_page(kept: Kept | None = None) -> CachedPage:
+    """The page and its ETag. One request at a time builds an organization's page;
+    nobody waits for it: the others get the page out of date meanwhile, or
+    StatusPageNotReady without one."""
+    kept = kept or served_page()
+    if kept.fresh and kept.page:
+        return kept.page
+    with at_once.the_only_status_build() as ours:
+        if ours:
+            if kept.cache_answers:
+                # Another build may have ended since.
+                kept = _kept()
+                if kept.fresh and kept.page:
+                    return kept.page
+            try:
+                return _built(kept.cache_answers)
+            except TooManyAttemptsError:
+                pass  # logged by core.places
+            except TimeoutError:
+                log.warning(
+                    "status_build_stopped", extra={"seconds": report_time.DEADLINE_S}
+                )
+    if kept.page is None:
+        raise StatusPageNotReady
+    _require_nothing_withdrawn_since(kept.withdrawals)
+    return kept.page
+
+
+def _built(cache_answers: bool) -> CachedPage:
+    # Before anything is read: a change committed from here on makes the page out of
+    # date, or withdraws it.
+    stamp = _stamp() if cache_answers else None
+    withdrawals = _withdrawals()
+    page = report_time.computed(
+        build_status_page,
+        budget="status",
+        place=at_once.place_for_a_long_status_build,
+        counted=cache_answers,
+    )
+    _require_nothing_withdrawn_since(withdrawals)
+    built = (page, etag_of(page))
+    if stamp is not None:
+        _keep((*stamp, withdrawals), built)
+    return built
+
+
+def _stamp() -> tuple[str, str] | None:
+    try:
+        generation, change = _token(GENERATION), _token(CHANGE)
+    except RedisError:
+        return None
+    return (generation, change) if generation and change else None
+
+
+def _token(key: str) -> str | None:
+    cache.add(key, _new_token(), TOKEN_SECONDS)
+    token: str | None = cache.get(key)
+    return token
+
+
+def _new_token() -> str:
+    return uuid.uuid4().hex
+
+
+def _keep(stamp: tuple[str, str, int], built: CachedPage) -> None:
+    """Withdrawn since the last look, it is kept under a stamp nobody accepts any more.
+    Plain values only: a Pulse class would tie the entry to one release's module
+    paths."""
+    fresh_s = settings.PULSE_STATUS_CACHE_SECONDS
+    try:
+        cache.set(cache_key(), (*stamp, *built), fresh_s + KEPT_WHILE_BUILDING_S)
+        cache.set(_fresh_key(), True, fresh_s)
+    except RedisError:
+        pass
+
+
+def _require_nothing_withdrawn_since(withdrawals: int) -> None:
+    """Postgres's word, which no cache has to have been told, and which a monitor
+    public again or an organization restored does not take back."""
+    if lookup.serving(tenancy.current_schema()) is None:
+        raise OrganizationGone
+    if _withdrawals() != withdrawals:
+        raise StatusPageNotReady
+
+
+# As the trigger of migration 0046 does.
+COUNT_ONE = """
+    INSERT INTO status_page_withdrawals AS counted (id, total) VALUES (1, 1)
+    ON CONFLICT (id) DO UPDATE SET total = counted.total + 1
+"""
+
+
+def _withdrawals() -> int:
+    total: int | None = StatusPageWithdrawals.objects.values_list(
+        "total", flat=True
+    ).first()
+    return total or 0
 
 
 def cache_key(release: str | None = None) -> str:
@@ -84,6 +222,10 @@ def cache_key(release: str | None = None) -> str:
     if Version(release) <= Version(LAST_RELEASE_WITHOUT_KEY):
         return "status:page"
     return f"status:page:{release}"
+
+
+def _fresh_key() -> str:
+    return f"{cache_key()}:fresh"
 
 
 def etag_of(page: dict[str, Any]) -> str:
@@ -98,27 +240,41 @@ def etag_of(page: dict[str, Any]) -> str:
     return f'W/"{hashlib.sha256(monitors.encode()).hexdigest()[:32]}"'
 
 
-def invalidate() -> None:
-    """Drop the cached page once the current transaction has committed.
+def outdate() -> None:
+    """Something the page says changed. Once the current transaction has committed the
+    next request builds it again, and whoever asks meanwhile gets the page as it was:
+    never for what must no longer be seen, which is withdraw()'s."""
 
-    Not before: a request arriving in between would rebuild the page from the old
-    rows and cache that for a full TTL. The page of the organization that changed:
-    the key is the schema's. The previous release's page too: while both serve, a
-    monitor made private or deleted must leave both.
-    """
-    keys = [cache_key(), cache_key(releases.PREVIOUS_RELEASE)]
-    tenancy.on_commit(lambda: cache.delete_many(keys))
+    def replace_token() -> None:
+        cache.set(CHANGE, _new_token(), TOKEN_SECONDS)
+        cache.delete(cache_key(releases.PREVIOUS_RELEASE))
+
+    tenancy.on_commit(replace_token)
+
+
+def withdraw() -> None:
+    """Something the page shows must no longer be seen. Once the current transaction
+    has committed, no page built from what was there before is served again, nor one
+    a build now running makes. The previous release's page is dropped too: while both
+    serve, a monitor made private or deleted must leave both."""
+
+    def replace_generation() -> None:
+        cache.set(GENERATION, _new_token(), TOKEN_SECONDS)
+        cache.delete_many([cache_key(), cache_key(releases.PREVIOUS_RELEASE)])
+
+    tenancy.on_commit(replace_generation)
 
 
 def forget_for_deletion() -> None:
-    """Once the organization's deletion has committed: the marker in place of this
-    release's page, so every process answers 404 from then on, and the previous
-    release's page dropped."""
-    current, previous = cache_key(), cache_key(releases.PREVIOUS_RELEASE)
+    """withdraw(), for an organization deleted, in its deletion's transaction: every
+    process answers 404 from the commit on. No monitor changes, so no trigger counts
+    this withdrawal."""
+    with connection.cursor() as cursor:
+        cursor.execute(COUNT_ONE)
 
     def leave_marker() -> None:
-        cache.set(current, GONE, GONE_SECONDS)
-        cache.delete(previous)
+        cache.set(GENERATION, GONE, GONE_SECONDS)
+        cache.delete_many([cache_key(), cache_key(releases.PREVIOUS_RELEASE)])
 
     tenancy.on_commit(leave_marker)
 

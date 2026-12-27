@@ -399,7 +399,7 @@ def open_incident_for(
             )
             alerting.queue_alert(incident, Alert.Kind.OPENED)
             if is_public:
-                status_page.invalidate()
+                status_page.outdate()
             return incident
     except IntegrityError as exc:
         if violated_constraint(exc) == "uq_one_open_incident_per_kind":
@@ -422,7 +422,7 @@ def resolve_incident(incident: Incident, now: datetime | None = None) -> Inciden
             incident.closed_reason = Incident.ClosedReason.RECOVERED
             alerting.queue_alert(incident, Alert.Kind.RESOLVED)
             if is_public:
-                status_page.invalidate()
+                status_page.outdate()
     return incident
 
 

@@ -46,14 +46,11 @@ from .serializers import (
     UptimeQuerySerializer,
 )
 
-# How often the live page asks. Most answers are a 304, so asking often is cheap.
-LIVE_POLL_SECONDS = 5
-
 # Any website's page may read the status API and its ETag: the data is public, and
 # no credentials are allowed (docs/adr/0027-cors-for-the-status-api.md).
 CORS_ANSWER = {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Expose-Headers": "ETag",
+    "Access-Control-Expose-Headers": "ETag, Retry-After",
 }
 # What a script may send after the preflight: If-None-Match, for the 304s.
 CORS_PREFLIGHT = {
@@ -308,11 +305,11 @@ class StatusPageView(PublicAPIView):
         super().initial(request, *args, **kwargs)
         # Before the method is looked up: a deleted organization's 405 would say it
         # exists.
-        self.cached = status_page.served_page()
+        self.kept = status_page.served_page()
 
     @openapi.status_retrieve
     def get(self, request: Request) -> HttpResponseBase:
-        page, etag = status_page.get_status_page(self.cached)
+        page, etag = status_page.get_status_page(self.kept)
         # Django's reading of If-None-Match: a list of tags, weak ones, and "*".
         response = get_conditional_response(request._request, etag=etag) or Response(
             page
@@ -362,7 +359,7 @@ def status_live(request: HttpRequest) -> HttpResponse:
     response = render(
         request,
         "monitors/status_live.html",
-        {"nonce": nonce, "poll_seconds": LIVE_POLL_SECONDS},
+        {"nonce": nonce, "poll_seconds": status_page.LIVE_POLL_SECONDS},
     )
     # Only this page's own script and style run, and it may only call Pulse.
     response["Content-Security-Policy"] = (

@@ -276,33 +276,36 @@ def test_a_second_request_is_served_from_the_cache(
     assert second == first
 
 
-class EmptyCache:
-    """Always a miss; remembers what it was asked to keep and for how long."""
+class Recorded:
+    """The cache, and what was stored in it and for how long."""
 
     def __init__(self) -> None:
-        self.kept: list[tuple[str, int]] = []
+        self.kept: dict[str, int] = {}
+        self.added: list[tuple[Any, int]] = []
 
-    def get(self, key: str) -> None:
-        return None
+    def __getattr__(self, name: str) -> Any:
+        return getattr(cache, name)
 
-    def set(self, key: str, value: object, timeout: int) -> None:
-        self.kept.append((key, timeout))
+    def set(self, key: str, value: Any, timeout: int) -> None:
+        self.kept[key] = timeout
+        cache.set(key, value, timeout)
 
-    def add(self, key: str, value: object, timeout: int) -> bool:
-        self.kept.append((key, timeout))
-        return True
+    def add(self, key: str, value: Any, timeout: int) -> bool:
+        self.added.append((value, timeout))
+        return cache.add(key, value, timeout)
 
 
-def test_the_page_is_kept_for_the_configured_seconds(
+def test_the_page_is_fresh_for_the_configured_seconds_and_kept_for_a_build_longer(
     api, monitor, settings, monkeypatch
 ):
     settings.PULSE_STATUS_CACHE_SECONDS = 7
-    cache = EmptyCache()
-    monkeypatch.setattr(status_page, "cache", cache)
+    recorded = Recorded()
+    monkeypatch.setattr(status_page, "cache", recorded)
 
     api.get("/status")
 
-    assert cache.kept == [(status_page.cache_key(), 7)]
+    page = status_page.cache_key()
+    assert recorded.kept == {page: 7 + 26, f"{page}:fresh": 7}
 
 
 def test_zero_seconds_turns_the_cache_off(
@@ -311,8 +314,10 @@ def test_zero_seconds_turns_the_cache_off(
     settings.PULSE_STATUS_CACHE_SECONDS = 0
     api.get("/status")
 
-    # SET search_path, the organization's row (docs/adr/0061), then the page's eight
-    with django_assert_num_queries(1 + 1 + 8):
+    # SET search_path, the organization's row (docs/adr/0061), its id, the build's lock,
+    # the count of withdrawals, a savepoint and the timeout of its own, the page's eight,
+    # the timeout back, the organization and the count once more, the lock given back
+    with django_assert_num_queries(1 + 1 + 2 + 1 + 2 + 8 + 2 + 2 + 1):
         api.get("/status")
 
 
@@ -773,20 +778,19 @@ def test_each_release_has_the_key_it_kept_its_page_under():
     assert status_page.cache_key("0.3.0") == "status:page:0.3.0"
 
 
+@pytest.mark.parametrize("change", [status_page.outdate, status_page.withdraw])
 def test_a_change_drops_the_previous_releases_page_too(
-    django_capture_on_commit_callbacks, next_release
+    django_capture_on_commit_callbacks, next_release, change
 ):
     """While both serve, a monitor made private or deleted leaves both pages."""
     previous = status_page.cache_key(releases.PREVIOUS_RELEASE)
     assert previous != status_page.cache_key()
     cache.set(previous, "the previous release's page")
-    cache.set(status_page.cache_key(), "this release's page")
 
     with django_capture_on_commit_callbacks(execute=True):
-        status_page.invalidate()
+        change()
 
     assert cache.get(previous) is None
-    assert cache.get(status_page.cache_key()) is None
 
 
 # --- a deleted organization (docs/adr/0061) -------------------------------------------
@@ -802,7 +806,7 @@ def test_the_deletions_commit_replaces_the_cached_page_with_a_marker(
     with django_capture_on_commit_callbacks(execute=True):
         status_page.forget_for_deletion()
 
-    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert cache.get(status_page.GENERATION) == status_page.GONE
     assert cache.get(status_page.cache_key(releases.PREVIOUS_RELEASE)) is None
     assert anon.get("/status").status_code == 404
 
@@ -818,24 +822,25 @@ def test_on_a_miss_a_deleted_organization_reads_no_tenant_table(anon, monitor, a
         '"organizations"' in sql or sql.startswith("SET search_path")
         for sql in statements
     ), statements
-    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert cache.get(status_page.GENERATION) == status_page.GONE
 
 
-def test_a_rebuild_that_straddles_the_deletion_never_replaces_its_marker(
-    anon, monitor, monkeypatch
+def test_a_build_that_straddles_the_deletion_is_not_answered_nor_replaces_its_marker(
+    anon, monitor, acme, monkeypatch
 ):
     build = status_page.build_status_page
 
     def deleted_meanwhile(*args: Any, **kwargs: Any) -> dict[str, Any]:
         page = build(*args, **kwargs)
         # The deletion commits after this build read the organization's row.
-        cache.set(status_page.cache_key(), status_page.GONE, 300)
+        mark_deleted(acme)
+        cache.set(status_page.GENERATION, status_page.GONE, 300)
         return page
 
     monkeypatch.setattr(status_page, "build_status_page", deleted_meanwhile)
 
-    assert anon.get("/status").status_code == 200  # it passed before the commit
-    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert anon.get("/status").status_code == 404
+    assert cache.get(status_page.GENERATION) == status_page.GONE
     assert anon.get("/status").status_code == 404
 
 
@@ -848,38 +853,39 @@ def test_the_restores_commit_drops_the_marker(
     mark_restored(acme)
 
     with django_capture_on_commit_callbacks(execute=True):
-        status_page.invalidate()
+        status_page.withdraw()
 
     assert anon.get("/status").status_code == 200
 
 
-def test_a_miss_that_read_the_row_before_a_restore_hides_the_page_no_longer_than_a_page_is_kept(
-    anon, monitor, acme, monkeypatch, settings, django_capture_on_commit_callbacks
+def test_a_request_that_read_the_row_before_a_restore_does_not_hide_the_page_after_it(
+    anon, monitor, acme, monkeypatch, django_capture_on_commit_callbacks
 ):
-    """The miss read the row while deleted; the restore committed and dropped every
-    key before the miss added its marker (docs/adr/0061, known limits)."""
+    """It read the row while deleted; the restore committed before its marker."""
     mark_deleted(acme)
     serving = lookup.serving
-    added: list[tuple[str, int]] = []
 
     def restored_meanwhile(schema: str) -> Any:
         found = serving(schema)
         mark_restored(acme)
         with django_capture_on_commit_callbacks(execute=True):
-            status_page.invalidate()
+            status_page.withdraw()
         return found
 
-    class Recorded:
-        def __getattr__(self, name: str) -> Any:
-            return getattr(cache, name)
+    with monkeypatch.context() as patch:
+        patch.setattr(lookup, "serving", restored_meanwhile)
+        assert anon.get("/status").status_code == 404
 
-        def add(self, key: str, value: Any, timeout: int) -> bool:
-            added.append((value, timeout))
-            return cache.add(key, value, timeout)
+    assert anon.get("/status").status_code == 200
 
-    monkeypatch.setattr(lookup, "serving", restored_meanwhile)
-    monkeypatch.setattr(status_page, "cache", Recorded())
+
+def test_a_requests_own_marker_lasts_no_longer_than_a_page(
+    anon, monitor, acme, monkeypatch, settings
+):
+    mark_deleted(acme)
+    recorded = Recorded()
+    monkeypatch.setattr(status_page, "cache", recorded)
 
     assert anon.get("/status").status_code == 404
 
-    assert added == [(status_page.GONE, settings.PULSE_STATUS_CACHE_SECONDS)]
+    assert recorded.added == [(status_page.GONE, settings.PULSE_STATUS_CACHE_SECONDS)]

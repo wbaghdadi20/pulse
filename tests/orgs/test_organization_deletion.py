@@ -161,7 +161,7 @@ def test_its_status_page_is_gone_from_the_commit_on(
     with django_capture_on_commit_callbacks(execute=True):
         delete(alice)
 
-    assert cache.get(status_page.cache_key()) == status_page.GONE
+    assert cache.get(status_page.GENERATION) == status_page.GONE
     assert anon.get("/status").status_code == 404
 
 

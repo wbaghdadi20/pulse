@@ -20,7 +20,7 @@ nothing else fits.
 | `orgs/invite_mail.py` | 3, 4, 5 |
 | `orgs/models.py`, `orgs/releases.py`, `orgs/purge.py`, `orgs/checks.py`, `orgs/onboarding.py` and its commands, `orgs/slug_holds.py`, `orgs/slugs.py`, `hold_slug.py`, `purge_dry_run.py`, `monitors/purge.py`, `monitors/retention.py` | 1, 12 |
 | `audit/`, `orgs/operator_log.py` | 1, 5 |
-| `core/exception_handler.py`, `core/views.py`, `monitors/state.py`, `monitors/status_page.py` | 3, 10 |
+| `core/exception_handler.py`, `core/views.py`, `monitors/state.py`, `monitors/status_page.py`, `monitors/status_figures.py` | 3, 10 |
 | `core/system_checks.py`, `core/startup.py`, `core/management/commands/flush_redis.py`, `config/env.py`, `.dockerignore`, `.grype.yaml`, `docs/DEPLOY.md` | 11 |
 | `accounts/`, `make end-sessions`, `make recovery-proof` | 6, 7 |
 | `apikeys/`, `orgs/limits.py`, `orgs/throttling.py` | 2, 5, 6, 7 |

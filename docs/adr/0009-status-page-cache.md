@@ -1,6 +1,6 @@
 # 9. The status page is cached by key and dropped when an incident changes
 
-- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 (only what the page shows drops it)
+- Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-12-03 (the `maintenance` state, ADR 0038), 2026-12-14 (the release in the key, ADR 0048) and 2026-12-27 twice (only what the page shows drops it; who builds, ADR 0072)
 - Date: 2026-11-11 (D7)
 
 ## Context
@@ -141,3 +141,15 @@ named in `_shown_on_the_page` (`monitors/services.py`), or its changes show up t
 
 **When to revisit.** The page shows another field of a monitor, or incidents are seen to end
 late because they wait for the monitor's row.
+
+## Amended 2026-12-27: one build at a time ([ADR 0072](0072-status-page-builds.md))
+
+The page is still cached under a key of its own for `PULSE_STATUS_CACHE_SECONDS`. What this
+ADR says of a miss no longer holds:
+
+- **The stampede is gone.** One request builds; the others get the page before, or a 503.
+- **A change deletes nothing.** It replaces a token the page was stamped with. A page built
+  from the old rows is stored as out of date, or not at all when what it shows was withdrawn.
+- **Without Redis the page is built from Postgres**, one build at a time, and not a 500.
+- **`0` keeps no page as current**: every request that gets the lock builds, and those beside
+  it still get the page before.

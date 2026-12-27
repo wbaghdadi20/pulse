@@ -3756,11 +3756,11 @@ paths:
 
         `state` is `down` while an availability incident is open, else `degraded` (answering, but slowly) while a latency incident is, else `maintenance` during a maintenance window, else `up`. More values may come: show one you do not know as unknown.
 
-        Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise; an incident opened or resolved shows at once.
+        Needs no token, and anyone may read it: a token sent along is not read. Not rate limited. Kept for up to 15 s, unless the server is set otherwise. After that, or once an incident opened or resolved, one request makes the page again, and the others get the page before it until it is made. A monitor made private or deleted leaves it at once. A `503` says that the page is being made and there is none to show meanwhile: ask again after `Retry-After` seconds.
 
         Send the `ETag` of your copy back in `If-None-Match`: while nothing has changed the answer is a `304` with no body.
 
-        A page on any website may read it from a browser: every answer carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`, whatever the `Origin`. Never with credentials.
+        A page on any website may read it from a browser: every answer carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag, Retry-After`, whatever the `Origin`. Never with credentials.
       summary: The public status page
       parameters:
       - in: path
@@ -3802,7 +3802,7 @@ paths:
             Access-Control-Expose-Headers:
               schema:
                 type: string
-              description: '`ETag`: a script may read it.'
+              description: '`ETag, Retry-After`: a script may read them.'
           content:
             application/json:
               schema:
@@ -3899,7 +3899,7 @@ paths:
             Access-Control-Expose-Headers:
               schema:
                 type: string
-              description: '`ETag`: a script may read it.'
+              description: '`ETag, Retry-After`: a script may read them.'
           description: Your copy is current. No body.
         '404':
           content:
@@ -3912,6 +3912,31 @@ paths:
                     detail: Not found.
                   summary: not found
           description: No such organization.
+        '503':
+          headers:
+            Access-Control-Allow-Origin:
+              schema:
+                type: string
+              description: '`*`: any website may read it.'
+            Access-Control-Expose-Headers:
+              schema:
+                type: string
+              description: '`ETag, Retry-After`: a script may read them.'
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotReady:
+                  value:
+                    detail: This page is being made. Try again in a moment.
+                  summary: not ready
+          description: The page is being made, and there is none to show meanwhile.
+            Try again after `Retry-After` seconds.
   /t/{slug}/monitors/:
     get:
       operationId: monitors_list

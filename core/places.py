@@ -55,6 +55,17 @@ def one_of(place: str, lock: int, keys: Iterable[int], waits: Waits) -> Iterator
         _asked("SELECT pg_advisory_unlock(%s, %s)", lock, key)
 
 
+@contextmanager
+def held_if_free(lock: int, key: int) -> Iterator[bool]:
+    """Whether the block holds the lock: False while another session does."""
+    held = _asked("SELECT pg_try_advisory_lock(%s, %s)", lock, key)
+    try:
+        yield held
+    finally:
+        if held:
+            _asked("SELECT pg_advisory_unlock(%s, %s)", lock, key)
+
+
 def _asked(sql: str, lock: int, key: int) -> bool:
     with connection.cursor() as cursor:
         cursor.execute(sql, [lock, key])

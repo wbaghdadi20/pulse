@@ -15,7 +15,7 @@ from core.pagination import ReportPagination
 from orgs.openapi import SAME_404, SLUG, TENANT_ERRORS, TENANT_PARAMETERS
 
 from .breakdown import STATUS_CLASSES
-from .errors import DaysNotStoredYet, ReportTooSlow
+from .errors import DaysNotStoredYet, ReportTooSlow, StatusPageNotReady
 from .models import Check
 from .reliability import DEFAULT_DAYS, MONTHS_BACK, NOTES, WINDOWS_DAYS
 from .serializers import (
@@ -1083,13 +1083,17 @@ status_retrieve = extend_schema(
         "come: show one you do not know as unknown.\n\n"
         "Needs no token, and anyone may "
         "read it: a token sent along is not read. Not rate limited. Kept for up "
-        "to 15 s, unless the server is set otherwise; an incident opened or "
-        "resolved shows at once.\n\n"
+        "to 15 s, unless the server is set otherwise. After that, or once an "
+        "incident opened or resolved, one request makes the page again, and the "
+        "others get the page before it until it is made. A monitor made private or "
+        "deleted leaves it at once. A `503` says that the page is being made and "
+        "there is none to show meanwhile: ask again after `Retry-After` seconds."
+        "\n\n"
         "Send the `ETag` of your copy back in `If-None-Match`: while nothing has "
         "changed the answer is a `304` with no body.\n\n"
         "A page on any website may read it from a browser: every answer carries "
-        "`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: ETag`, "
-        "whatever the `Origin`. Never with credentials."
+        "`Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: "
+        "ETag, Retry-After`, whatever the `Origin`. Never with credentials."
     ),
     tags=["status"],
     auth=[],
@@ -1117,16 +1121,30 @@ status_retrieve = extend_schema(
             "Cache-Control", "`no-cache`: a copy is checked with Pulse first.", 200, 304
         ),
         openapi.response_header(
-            "Access-Control-Allow-Origin", "`*`: any website may read it.", 200, 304
+            "Access-Control-Allow-Origin",
+            "`*`: any website may read it.",
+            200,
+            304,
+            503,
         ),
         openapi.response_header(
-            "Access-Control-Expose-Headers", "`ETag`: a script may read it.", 200, 304
+            "Access-Control-Expose-Headers",
+            "`ETag, Retry-After`: a script may read them.",
+            200,
+            304,
+            503,
         ),
+        openapi.RETRY_AFTER,
     ],
     responses={
         200: StatusPageSerializer,
         304: OpenApiResponse(description="Your copy is current. No body."),
         404: openapi.error("No such organization.", not_found="Not found."),
+        503: openapi.error(
+            "The page is being made, and there is none to show meanwhile. Try again "
+            "after `Retry-After` seconds.",
+            not_ready=StatusPageNotReady().args[0],
+        ),
     },
     examples=[
         OpenApiExample(

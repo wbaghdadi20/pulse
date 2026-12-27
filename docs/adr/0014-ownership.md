@@ -48,8 +48,9 @@ needs an owner, and every path to a monitor has to respect it.
 - Deleting an account deletes its monitors, checks, incidents and alerts.
 - There is no sharing: no teams, and no role that sees every monitor. Adding one
   means changing the filter in `services._monitors`, the one place it lives.
-- A monitor made private can stay on a page that a request started building just
+- A monitor made private could stay on a page that a request started building just
   before the change, for at most one cache lifetime (the race ADR 0009 describes).
+  Since 2026-12-27 it does not ([ADR 0072](0072-status-page-builds.md)).
 - Monitors that existed before accounts have no owner to be given. Migration
   `0009` needs an empty `monitors` table.
 

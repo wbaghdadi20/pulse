@@ -95,7 +95,7 @@ def test_an_incident_that_ends_while_its_monitor_is_published_leaves_the_page(
 ):
     monitor = create_monitor(contact=None, name="going-live")
     incident = incident_rules.open_incident_for(monitor)
-    cache.set(status_page.cache_key(), "a page that says down")
+    cache.set(status_page.CHANGE, "before it ended")
 
     def publish() -> None:
         Monitor.objects.filter(pk=monitor.pk).update(
@@ -108,4 +108,4 @@ def test_an_incident_that_ends_while_its_monitor_is_published_leaves_the_page(
 
     while_the_first_holds(publish, resolve)
 
-    assert cache.get(status_page.cache_key()) is None
+    assert cache.get(status_page.CHANGE) != "before it ended"

@@ -8,6 +8,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from core.db import delete_at_once
+from monitors import status_page
 from monitors.models import Monitor, StatusPageWithdrawals
 from tests.conftest import create_monitor, organization
 from tests.teams.test_team_delete_race import while_the_first_holds
@@ -112,6 +113,13 @@ def test_a_withdrawal_rolled_back_is_not_counted(shop):
         written(shop, **PRIVATE)
         raise RuntimeError
     assert counted() == 0
+
+
+def test_an_organizations_deletion_is_counted(shop):
+    status_page.forget_for_deletion()
+    status_page.forget_for_deletion()
+
+    assert counted() == 2
 
 
 def test_there_is_one_row(shop):

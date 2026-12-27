@@ -250,7 +250,7 @@ def restore_organization(
                 before,
                 {**dict.fromkeys(before), "deliveries_skipped": len(skipped)},
             )
-            status_page.invalidate()
+            status_page.withdraw()
         operator_log.record(
             "api",
             OperatorAction.ORGANIZATION_RESTORED,
