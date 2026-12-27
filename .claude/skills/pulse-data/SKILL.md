@@ -50,7 +50,8 @@ applied migration, and never add to that list to make a new migration pass.
    (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
    (`FOR SHARE` to claim, to end one unsent and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
    to change or delete it; ADR 0063), then delivery rows (a manual retry: every row of its order, in id order), then
-   attempt rows.
+   attempt rows; one that ends deliveries untried locks their opening notifications after the delivery rows
+   (`FOR NO KEY UPDATE`, in id order), to say once that nobody was told.
    Ending a membership (`orgs.departures`): the organization row, invites, the membership `FOR UPDATE`, then in the schema
    its monitors by id. Storing a contact: the membership `FOR SHARE`, then the monitor. Making or bringing back an owner:
    the organization, then the account `FOR SHARE` (`members.hold_active_account`), which a deactivation holds alone.
