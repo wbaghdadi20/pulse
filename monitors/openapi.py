@@ -1640,7 +1640,9 @@ monitors_alerts = extend_schema(
                         "kind": "opened",
                         "created_at": "2026-12-14T03:12:00Z",
                         "routed": True,
+                        "routing_reason": None,
                         "fallback_used": False,
+                        "fallback": None,
                         "deliveries": [
                             {
                                 "id": 41,

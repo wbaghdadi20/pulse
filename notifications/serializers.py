@@ -396,8 +396,9 @@ _DELIVERY_HELP = {
     "retry_until": "While waiting and once tried: when its retry window ends; an "
     "attempt failing after that ends it `failed`.",
     "expires_at": "While waiting: when it ends `expired` if it was never claimed.",
-    "fallback": "Whether it went to a fallback destination. Always false: fallback "
-    "routes are not built yet.",
+    "fallback": "Whether its destination was told as a fallback: because the others "
+    "were not, or in place of the monitor's own. An incident's ending keeps the "
+    "opening's.",
 }
 
 
@@ -447,7 +448,6 @@ class DeliverySerializer(serializers.ModelSerializer[Delivery]):
     expires_at = serializers.SerializerMethodField(
         help_text=_DELIVERY_HELP["expires_at"]
     )
-    fallback = serializers.SerializerMethodField(help_text=_DELIVERY_HELP["fallback"])
     content_purged_at = serializers.DateTimeField(
         source="notification.content_purged_at",
         read_only=True,
@@ -490,6 +490,7 @@ class DeliverySerializer(serializers.ModelSerializer[Delivery]):
                 "attempts",
                 "last_status_code",
                 "last_error",
+                "fallback",
             }
         }
 
@@ -512,9 +513,6 @@ class DeliverySerializer(serializers.ModelSerializer[Delivery]):
 
     def get_expires_at(self, delivery: Delivery) -> datetime | None:
         return log.expires_at(delivery)
-
-    def get_fallback(self, delivery: Delivery) -> bool:
-        return False
 
 
 class AttemptSerializer(serializers.ModelSerializer[DeliveryAttempt]):

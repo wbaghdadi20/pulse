@@ -2,6 +2,7 @@
 whether it was routed and what became of each delivery. Every member and key that
 reads the monitor reads it; it names destinations, never where they point."""
 
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -11,10 +12,18 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from core import mail
-from monitors import alerting
+from monitors import alerting, incident_rules
 from monitors.models import Alert, Incident, Monitor
+from notifications import resend
+from notifications.models import Destination, Notification
 from orgs.models import Membership
-from tests.conftest import client_with_key, create_api_key, create_monitor
+from orgs.policy import Actor, SecondFactor
+from tests.conftest import (
+    client_with_key,
+    create_api_key,
+    create_monitor,
+    create_route,
+)
 from tests.notifications import conftest as deliveries
 from tests.notifications.conftest import START, webhook
 from tests.notifications.test_channels import (
@@ -71,7 +80,9 @@ def test_an_alert_routed_to_a_webhook_shows_its_delivery(
         "kind": "opened",
         "created_at": item["created_at"],
         "routed": True,
+        "routing_reason": None,
         "fallback_used": False,
+        "fallback": None,
         "deliveries": [
             {
                 "id": delivery.pk,
@@ -131,7 +142,196 @@ def test_from_the_api_alone_an_admin_answers_every_question_about_an_alert(
         "503",
     )
     assert told["#ops"]["next_attempt_at"] is not None
-    assert item["fallback_used"] is False
+    assert (item["fallback_used"], item["fallback"]) == (False, None)
+
+
+@pytest.fixture
+def refused_opening(monitor, receiver, clock, send) -> Callable[[], Notification]:
+    """An incident's opening, refused for good by the only destination it had."""
+
+    def begin() -> Notification:
+        webhook("On-call", HOST)
+        receiver.answer(HOST, httpx.Response(410))
+        incident = incident_rules.open_incident_for(
+            monitor, "timeout", opened_at=clock()
+        )
+        opening = Alert.objects.get(incident=incident).notification
+        assert opening is not None
+        send(opening.deliveries.get())
+        return opening
+
+    return begin
+
+
+def backed_up() -> None:
+    create_route(webhook("backup", "b.test", routed=False), is_fallback=True)
+
+
+def fell_back(api, monitor: Monitor) -> tuple[bool, str | None]:
+    opening = alerts(api, monitor)["results"][-1]
+    assert opening["kind"] == "opened"
+    return opening["fallback_used"], opening["fallback"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [(httpx.Response(200), "sent"), (httpx.Response(410), "not_sent")],
+)
+def test_a_fallback_is_pending_until_its_destination_answers(
+    api, monitor, receiver, send, refused_opening, answer, says
+):
+    backed_up()
+    receiver.answer("b.test", answer)
+    opening = refused_opening()
+    assert fell_back(api, monitor) == (True, "pending")
+
+    send(opening.deliveries.get(fallback=True))
+
+    assert fell_back(api, monitor) == (True, says)
+
+
+def test_one_of_several_backups_that_accepts_it_is_enough(
+    api, monitor, receiver, send, refused_opening
+):
+    backed_up()
+    create_route(webhook("second", "c.test", routed=False), is_fallback=True)
+    receiver.answer("b.test", httpx.Response(410))
+    first, second = refused_opening().deliveries.filter(fallback=True).order_by("pk")
+
+    send(first)
+    assert fell_back(api, monitor) == (True, "pending")
+    send(second)
+
+    assert fell_back(api, monitor) == (True, "sent")
+
+
+def test_a_backup_sent_again_by_hand_is_pending_then_sent(
+    api, monitor, receiver, send, refused_opening
+):
+    backed_up()
+    receiver.answer("b.test", httpx.Response(410), httpx.Response(200))
+    backup = refused_opening().deliveries.get(fallback=True)
+    send(backup)
+    assert fell_back(api, monitor) == (True, "not_sent")
+
+    admin = Actor.of(person("resender@example.com"), SecondFactor.PROVEN)
+    resend.retry_delivery(admin, backup.pk)
+    assert fell_back(api, monitor) == (True, "pending")
+    send(backup)
+
+    assert fell_back(api, monitor) == (True, "sent")
+
+
+def test_an_ending_says_what_became_of_its_own_fallback_deliveries(
+    api, monitor, send, refused_opening
+):
+    backed_up()
+    opening = refused_opening()
+    send(opening.deliveries.get(fallback=True))
+    incident_rules.resolve_incident(Incident.objects.get())
+
+    ending, opened_one = alerts(api, monitor)["results"]
+
+    assert (ending["fallback_used"], ending["fallback"]) == (True, "pending")
+    assert (ending["routed"], ending["routing_reason"]) == (True, None)
+    assert opened_one["fallback"] == "sent"
+
+
+def test_without_a_backup_it_says_why_and_the_ending_says_nothing(
+    api, monitor, refused_opening
+):
+    refused_opening()
+    incident_rules.resolve_incident(Incident.objects.get())
+
+    ending, opened_one = alerts(api, monitor)["results"]
+
+    assert (opened_one["fallback_used"], opened_one["fallback"]) == (
+        False,
+        "no_matching_route",
+    )
+    assert (ending["fallback_used"], ending["fallback"]) == (False, None)
+
+
+def test_an_opening_too_old_for_its_fallback_says_so_whatever_the_limit_becomes(
+    api, monitor, receiver, clock, send, settings
+):
+    webhook("On-call", HOST)
+    backed_up()
+    incident = incident_rules.open_incident_for(monitor, "timeout", opened_at=clock())
+    opening = Alert.objects.get(incident=incident)
+    assert opening.notification is not None
+    clock.advance(hours=settings.PULSE_DELIVERY_MAX_AGE_HOURS)
+
+    send(opening.notification.deliveries.get())
+
+    assert fell_back(api, monitor) == (False, "too_old")
+    settings.PULSE_DELIVERY_MAX_AGE_HOURS *= 2
+    assert fell_back(api, monitor) == (False, "too_old")
+
+
+def test_a_fallback_that_expired_untried_was_not_sent_whatever_the_limit_becomes(
+    api, monitor, clock, send, settings, refused_opening
+):
+    backed_up()
+    backup = refused_opening().deliveries.get(fallback=True)
+    clock.advance(hours=settings.PULSE_DELIVERY_MAX_AGE_HOURS)
+
+    send(backup)
+
+    assert backup.status == "expired"
+    assert fell_back(api, monitor) == (True, "not_sent")
+    settings.PULSE_DELIVERY_MAX_AGE_HOURS *= 2
+    assert fell_back(api, monitor) == (True, "not_sent")
+
+
+@pytest.mark.parametrize("why", ["destination_inactive", "monitor_deleted"])
+def test_a_fallback_skipped_before_it_was_tried_was_not_sent(
+    api, monitor, refused_opening, why
+):
+    backed_up()
+    refused_opening().deliveries.filter(fallback=True).update(
+        status="skipped", reason=why
+    )
+
+    assert fell_back(api, monitor) == (True, "not_sent")
+
+
+@pytest.mark.parametrize("backup_works", [True, False])
+def test_an_opening_whose_destination_is_off_says_why_and_who_was_told(
+    api, monitor, clock, published, backup_works
+):
+    general = webhook("On-call", HOST)
+    backed_up()
+    off = [general.name] if backup_works else [general.name, "backup"]
+    Destination.objects.filter(name__in=off).update(status="inactive")
+
+    incident_rules.open_incident_for(monitor, "timeout", opened_at=clock())
+
+    (item,) = alerts(api, monitor)["results"]
+    assert (item["routed"], item["routing_reason"]) == (
+        backup_works,
+        "destination_not_usable",
+    )
+    assert fell_back(api, monitor) == (
+        (True, "pending") if backup_works else (False, "destination_not_usable")
+    )
+
+
+def test_an_alert_only_the_contact_hears_of_is_not_routed(api, monitor, published):
+    own = Destination.objects.create(
+        scope="personal",
+        membership_id=monitor.contact_id,
+        name="own",
+        type="email",
+        config={"to": "own@mail.test"},
+    )
+    create_route(own, "personal")
+
+    incident_rules.open_incident_for(monitor, "timeout")
+
+    (item,) = alerts(api, monitor)["results"]
+    assert (item["routed"], item["routing_reason"]) == (False, "no_matching_route")
+    assert len(item["deliveries"]) == 1
 
 
 def test_alerts_come_newest_first_in_pages(api, monitor, clock):
