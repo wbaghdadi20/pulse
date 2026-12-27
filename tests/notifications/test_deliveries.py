@@ -24,7 +24,6 @@ from notifications.models import (
     Delivery,
     DeliveryAttempt,
     DeliveryStatus,
-    Destination,
     DestinationStatus,
     Notification,
     Reason,
@@ -860,21 +859,6 @@ def test_a_worker_whose_delivery_was_taken_over_sends_nothing(
     assert deliveries.attempt(claimed) is None
 
     assert len(receiver.requests) == 1
-
-
-def test_a_destination_deleted_after_the_claim_is_not_sent_to(
-    acme, general, receiver, clock
-):
-    delivery, claimed = a_paused_worker(acme, general)
-    before = unchanged(delivery)
-    Destination.objects.filter(pk=general.pk).update(
-        deleted_at=START, purge_after=START + timedelta(days=7)
-    )
-
-    assert deliveries.attempt(claimed) is None
-
-    assert receiver.requests == []
-    assert unchanged(delivery) == before
 
 
 def test_the_task_records_nothing_when_the_claim_was_lost_before_the_request(

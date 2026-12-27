@@ -26,6 +26,7 @@ from notifications.strategies import Outcome
 from orgs.models import Membership, Organization
 from orgs.policy import Actor, SecondFactor
 from tests.conftest import client_for, create_destination, membership_of
+from tests.monitors.test_claim import on_another_connection
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
 from tests.teams.test_team_delete_race import while_the_first_holds
 
@@ -188,6 +189,150 @@ def test_a_switch_off_waits_for_a_claim_and_leaves_the_attempt_to_finish(
     assert delivery.reason == Reason.DESTINATION_INACTIVE
     destination.refresh_from_db()
     assert destination.status == DestinationStatus.INACTIVE
+
+
+def switch(org: Organization, actor: Actor, destination, status: str) -> None:
+    """Committed on another connection."""
+    on_another_connection(
+        org,
+        lambda: services.change_destination(
+            actor, destination.pk, {"status": status}, recent_password=True
+        ),
+    )
+    destination.refresh_from_db()
+    assert destination.status == status
+
+
+def claimed_by_a_worker(org: Organization, delivery: Delivery) -> deliveries.Claimed:
+    claimed = deliveries.claim(org, delivery.pk)
+    assert isinstance(claimed, deliveries.Claimed)
+    return claimed
+
+
+def state(delivery: Delivery) -> tuple[str, str, int, list[Any]]:
+    delivery.refresh_from_db()
+    rows = DeliveryAttempt.objects.filter(delivery=delivery).order_by("number")
+    return (
+        delivery.status,
+        delivery.reason,
+        delivery.attempts,
+        [row.outcome for row in rows],
+    )
+
+
+def test_a_switch_off_between_the_claim_and_the_request_ends_the_delivery_unsent(
+    committed, published, actor, receiver
+):
+    destination = create_destination()
+    delivery = pending(destination)
+    claimed = claimed_by_a_worker(committed, delivery)
+
+    switch(committed, actor, destination, "inactive")
+
+    assert deliveries.attempt(claimed) is None
+    assert receiver.requests == []
+    assert state(delivery) == ("skipped", "destination_inactive", 0, [])
+
+
+def test_a_deletion_between_the_claim_and_the_request_ends_the_delivery_unsent(
+    committed, published, actor, receiver
+):
+    destination = create_destination()
+    delivery = pending(destination)
+    claimed = claimed_by_a_worker(committed, delivery)
+
+    on_another_connection(
+        committed,
+        lambda: services.delete_destination(actor, destination.pk, confirm=True),
+    )
+
+    assert deliveries.attempt(claimed) is None
+    assert receiver.requests == []
+    assert state(delivery) == ("skipped", "destination_deleted", 0, [])
+
+
+def test_a_last_attempt_stopped_by_a_switch_off_is_skipped_and_keeps_the_earlier_ones(
+    committed, published, actor, receiver
+):
+    destination = create_destination()
+    delivery = pending(destination)
+    refused = Outcome(AttemptOutcome.REJECTED, status_code=503, error="503")
+    deliveries.record(claimed_by_a_worker(committed, delivery), refused, 5)
+    now = database_clock()
+    Delivery.objects.filter(pk=delivery.pk).update(
+        next_attempt_at=now, cycle_started_at=now - deliveries.window()
+    )
+    last = claimed_by_a_worker(committed, delivery)
+
+    switch(committed, actor, destination, "inactive")
+
+    assert deliveries.attempt(last) is None
+    assert state(delivery) == (
+        "skipped",
+        "destination_inactive",
+        1,
+        [AttemptOutcome.REJECTED],
+    )
+
+
+def test_deliveries_stopped_by_a_switch_off_leave_their_places_to_others_at_once(
+    committed, published, actor, receiver
+):
+    first, second, healthy = (
+        create_destination(f"d{n}", f"https://d{n}.example/hook") for n in range(3)
+    )
+    stopped = [
+        claimed_by_a_worker(committed, pending(destination, f"report:{destination.pk}"))
+        for destination in (first, second)
+    ]
+    waiting = pending(healthy, "report:healthy")
+    assert deliveries.claim(committed, waiting.pk) == deliveries.Refused.WAIT_PACING
+
+    for destination, claimed in zip((first, second), stopped, strict=True):
+        switch(committed, actor, destination, "inactive")
+        assert deliveries.attempt(claimed) is None
+
+    claimed_by_a_worker(committed, waiting)
+
+
+def test_a_worker_whose_delivery_was_taken_over_does_not_end_it(
+    committed, published, actor, receiver
+):
+    destination = create_destination()
+    delivery = pending(destination)
+    late = claimed_by_a_worker(committed, delivery)
+    Delivery.objects.filter(pk=delivery.pk).update(
+        lease_expires_at=datetime(2000, 1, 1, tzinfo=UTC)
+    )
+    on_another_connection(committed, lambda: deliveries.claim(committed, delivery.pk))
+    switch(committed, actor, destination, "inactive")
+
+    assert deliveries.attempt(late) is None
+
+    assert receiver.requests == []
+    assert state(delivery) == ("sending", "", 2, [AttemptOutcome.LEASE_LOST, None])
+
+
+def test_a_destination_switched_on_again_as_the_worker_stops_keeps_its_delivery(
+    committed, published, actor, receiver, monkeypatch
+):
+    destination = create_destination()
+    delivery = pending(destination)
+    claimed = claimed_by_a_worker(committed, delivery)
+    switch(committed, actor, destination, "inactive")
+    still_holds = deliveries.still_holds
+
+    def switched_on_after_the_read(claimed: deliveries.Claimed) -> bool:
+        held = still_holds(claimed)
+        switch(committed, actor, destination, "active")
+        return held
+
+    monkeypatch.setattr(deliveries, "still_holds", switched_on_after_the_read)
+
+    assert deliveries.attempt(claimed) is None
+
+    assert receiver.requests == []
+    assert state(delivery) == ("sending", "", 1, [None])
 
 
 def test_a_claim_after_a_delete_commits_finds_its_delivery_skipped(
