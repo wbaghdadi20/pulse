@@ -833,6 +833,10 @@ def _end(
         log.warning(
             "delivery_%s: %s, %s", status, delivery.pk, delivery.reason, extra=about
         )
+        if delivery.attempts == 0 and reason not in (None, Reason.MONITOR_DELETED):
+            _warn_if_nobody_was_told(
+                Notification.objects.filter(pk=delivery.notification_id), reason
+            )
     _queue_after_commit(_followers(delivery))
     return Refused.ENDED
 
@@ -951,7 +955,49 @@ def skip_pending(deliveries: QuerySet[Delivery], reason: Reason) -> list[int]:
         Delivery.objects.filter(pk__in=skipped).update(
             status=DeliveryStatus.SKIPPED, reason=reason
         )
+        if reason != Reason.MONITOR_DELETED:
+            _warn_if_nobody_was_told(
+                Notification.objects.filter(deliveries__in=skipped), reason
+            )
     return skipped
+
+
+def _warn_if_nobody_was_told(ended: QuerySet[Notification], reason: Reason) -> None:
+    """Called once a delivery of each ended untried: an opening none of whose
+    deliveries was tried or still waits. Its row is locked first, so of two that end
+    at once the later sees the other's end, and it is said once."""
+    openings = list(
+        Notification.objects.select_for_update(no_key=True)
+        .filter(pk__in=ended.values("pk"), closes=False)
+        .order_by("pk")
+    )
+    told = set(
+        Delivery.objects.filter(counted(), notification__in=openings).values_list(
+            "notification_id", flat=True
+        )
+    )
+    for opening in openings:
+        if opening.pk not in told:
+            _warn_reached_nobody(opening, reason)
+
+
+def _warn_reached_nobody(opening: Notification, reason: Reason) -> None:
+    on_commit(
+        lambda: log.warning(
+            "notification_reached_nobody: %s (%s), %s",
+            opening.pk,
+            opening.kind,
+            reason,
+            extra={
+                "notification": opening.pk,
+                "event_id": str(opening.public_id),
+                "kind": opening.kind,
+                "ordering_key": opening.ordering_key,
+                "group_key": opening.group_key,
+                "reason": str(reason),
+            },
+        )
+    )
 
 
 def skip_left_by_deletion() -> list[int]:
