@@ -3,6 +3,7 @@ never served again (docs/adr/0072-status-page-builds.md). Another visitor, and w
 changes a monitor, is another database session here, as in another process: the rows are
 committed, and the committed fixture empties the tables."""
 
+import gc
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +15,8 @@ import pytest
 from django.core.cache import cache
 from django.db import connection, transaction
 from django.db.models import Q
+from django.http import HttpResponse
+from django.test import RequestFactory
 from redis.exceptions import ConnectionError as RedisGone
 
 from core import places
@@ -27,6 +30,7 @@ from monitors import (
     status_page,
 )
 from monitors.models import Check, CheckDay, CheckHour, Monitor
+from monitors.views import StatusPageView
 from orgs.models import Organization
 from tests.conftest import (
     PUBLIC_SINCE,
@@ -637,6 +641,165 @@ def test_a_build_past_the_deadline_is_stopped_and_logged(shop, monkeypatch, capl
     assert "status_build_stopped" in caplog.messages
 
 
+# --- a page whose builds take a place rests between them -------------------------------
+
+
+@pytest.fixture
+def in_a_place(monkeypatch) -> list[str]:
+    """Every build takes 0.15 s of a place. The names of the monitors each one read."""
+    monkeypatch.setattr(report_time, "FREE_PER_WINDOW_MS", 0)
+    slow(monkeypatch, 0.15)
+    built = []
+    real = status_page.build_status_page
+
+    def noted(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        page = real(*args, **kwargs)
+        built.append(" ".join(each["name"] for each in page["monitors"]))
+        return page
+
+    monkeypatch.setattr(status_page, "build_status_page", noted)
+    return built
+
+
+def rested() -> None:
+    cache.delete(status_page.REST)
+
+
+def add_newer() -> None:
+    create_monitor(None, name="newer", is_public=True)
+    status_page.outdate()
+
+
+def test_after_a_build_in_a_place_the_page_before_a_change_shows_for_a_while(
+    shop, in_a_place
+):
+    visit()
+    add_newer()
+
+    assert [visit() for _ in range(3)] == [(200, ["shop"])] * 3
+    assert in_a_place == ["shop"]
+
+    rested()
+    assert visit() == (200, ["newer", "shop"])
+
+
+def test_a_build_in_any_process_needs_no_rest(shop):
+    visit()
+    add_newer()
+
+    assert visit() == (200, ["newer", "shop"])
+
+
+def test_the_rest_is_a_multiple_of_the_time_in_the_place_and_the_page_outlives_it(
+    shop, in_a_place, redis_db, settings
+):
+    settings.CACHES = on_redis(settings, redis_db)
+    settings.PULSE_STATUS_CACHE_SECONDS = 1
+
+    visit()
+
+    def left_s(ending: str) -> float:
+        (key,) = redis_db.keys(f"*{ending}")
+        ms: int = redis_db.pttl(key)
+        return ms / 1000
+
+    assert 0 < left_s(status_page.REST) <= status_page.REST_TIMES * 5
+    assert (
+        left_s(status_page.cache_key())
+        >= left_s(status_page.REST) + status_page.KEPT_WHILE_BUILDING_S - 1
+    )
+
+
+def test_what_is_withdrawn_leaves_a_resting_page_at_once(scene, shop, in_a_place):  # noqa: F811
+    create_monitor(None, name="other", is_public=True)
+    visit()
+
+    deleting(scene)
+
+    assert visit() == (200, ["other"])
+
+
+def test_a_build_stopped_at_the_deadline_is_not_started_again_at_once(
+    shop, monkeypatch, caplog
+):
+    monkeypatch.setattr(report_time, "FREE_PER_WINDOW_MS", 0)
+    monkeypatch.setattr(report_time, "DEADLINE_S", 0.1)
+    slow(monkeypatch, 5)
+
+    assert [visit() for _ in range(3)] == [(503, NOT_READY)] * 3
+    assert caplog.messages.count("status_build_stopped") == 1
+
+    rested()
+    visit()
+    assert caplog.messages.count("status_build_stopped") == 2
+
+
+def test_who_gets_the_lock_after_a_build_was_stopped_does_not_start_another(
+    shop, in_a_place, monkeypatch
+):
+    lock = at_once.the_only_status_build
+
+    def after_the_others() -> Any:
+        cache.set(status_page.REST, status_page.STOPPED, 60)
+        return lock()
+
+    monkeypatch.setattr(at_once, "the_only_status_build", after_the_others)
+
+    assert visit() == (503, NOT_READY)
+    assert in_a_place == []
+
+
+@pytest.mark.parametrize(
+    ("processes", "answer"), [(2, (503, NOT_READY)), (3, (200, ["shop"]))]
+)
+def test_builds_find_another_place_when_the_first_is_taken(
+    shop, in_a_place, settings, processes, answer
+):
+    settings.WEB_CONCURRENCY = processes
+    with every_place_held():
+        assert visit() == answer
+
+
+def test_with_several_places_builds_leave_one_to_the_others(shop, in_a_place, settings):
+    settings.WEB_CONCURRENCY = 3
+    with psycopg.connect(
+        **connection.get_connection_params(), autocommit=True
+    ) as another_build:
+        another_build.execute("SELECT pg_advisory_lock(%s, 1)", [places.PROCESS_LOCK])
+
+        assert visit() == (503, NOT_READY)
+        with at_once.place_for_a_check_now():
+            pass
+
+
+# --- memory --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_process_keeps_no_page_it_has_answered(shop, known):
+    """Django REST framework's view and request hold each other until the garbage
+    collector comes by, which is after a dozen visits: nothing large hangs from them."""
+    etag = TenantClient("acme").get("/status")["ETag"]
+    headers = {"if-none-match": etag} if known else {}
+    view = StatusPageView.as_view()
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            response = view(RequestFactory().get("/status", headers=headers))
+            assert response.status_code == (304 if known else 200)
+        del response
+        left = [
+            type(each).__name__
+            for each in gc.get_objects()
+            if issubclass(type(each), (HttpResponse, status_page.Kept))
+        ]
+    finally:
+        gc.enable()
+
+    assert left == []
+
+
 # --- Redis ---------------------------------------------------------------------------
 
 
@@ -681,14 +844,7 @@ def test_a_token_redis_dropped_costs_a_build(shop, lost, django_assert_num_queri
 
 
 def test_on_a_real_redis_the_same(shop, redis_db, settings, monkeypatch):
-    settings.CACHES = {
-        **settings.CACHES,
-        "default": {
-            **settings.CACHES["default"],
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": redis_url(redis_db),
-        },
-    }
+    settings.CACHES = on_redis(settings, redis_db)
     assert visit() == (200, ["shop"])
     assert status_page.served_page().fresh
     (ttl,) = [
@@ -703,9 +859,16 @@ def test_on_a_real_redis_the_same(shop, redis_db, settings, monkeypatch):
     assert visit() == (200, ["shop"])
 
 
-def redis_url(client: Any) -> str:
+def on_redis(settings, client: Any) -> dict[str, Any]:
     at = client.connection_pool.connection_kwargs
-    return f"redis://{at['host']}:{at['port']}/{at['db']}"
+    return {
+        **settings.CACHES,
+        "default": {
+            **settings.CACHES["default"],
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": f"redis://{at['host']}:{at['port']}/{at['db']}",
+        },
+    }
 
 
 # --- the hourly job ------------------------------------------------------------------

@@ -1910,20 +1910,21 @@ sequenceDiagram
 
     Visitor->>V: GET /t/acme/status, in org_17
     V->>P: served_page(), then get_status_page()
-    P->>C: MGET org_17::1: status:generation, status:change,<br/>status:page:<release> and its fresh marker
+    P->>C: MGET org_17::1: status:generation, status:change,<br/>status:page:<release> and its fresh marker, status:rest
     alt fresh: the page's two tokens are these, and its marker is there
         C-->>P: the page, no query
     else out of date, or none
         P->>DB: is the organization active? else 404
+        Note over P: a page resting after a build in a place:<br/>as "another request builds" below
         P->>DB: pg_try_advisory_lock(status, organization)
         alt it is free: this request builds
-            P->>C: read the four keys again: another build may have ended
+            P->>C: read the keys again: another build may have ended
             P->>C: the two tokens, before anything is read
             P->>DB: the count of withdrawals
             P->>DB: in one transaction, 0.5 s, or 20 s in a place:<br/>stored days, hours and checks, incidents, public monitors
             Note over P: each one's state from state.state_of(monitor, its open kinds, now)
             P->>DB: is the count the same? else 503
-            P->>C: SET the page with its two tokens and the count
+            P->>C: SET the page with its two tokens and the count,<br/>and status:rest after a build in a place
             P->>DB: pg_advisory_unlock
         else another request builds
             P->>DB: is the count the one the page kept was built under?
@@ -2900,7 +2901,7 @@ request.
 | A 401, 405, 429, refused CSRF token or 404 the slash would redirect, under a cached slug, reads its organization's row | one indexed read of `organizations` (by schema) on those failures (two for a wrong API key), to answer the unknown slug's 404 (a member's, a key's and a cached status request read nothing more) | accepted: ADR 0061, Part 2 |
 | Redis failing when a monitor is made private or deleted, or an organization deleted, and back at once | the status page's token is not replaced: a page made before is served until it is no longer fresh (`PULSE_STATUS_CACHE_SECONDS`), then never; every other path answers 404 | accepted: ADR 0072 |
 | Redis failing at a restore's commit | the restored organization's status page answers 404 until the deletion's marker ends, up to 600 s | accepted: ADR 0061, amended 2026-12-27 |
-| A status page's build follows its public monitors | about 2.5 s for 5,000 in a trial. One at a time for an organization, 20 s at most: past that the page answers 503 | accepted: ADR 0072 |
+| A status page's build follows its public monitors | 5 to 6 s for 5,000, measured. One at a time for an organization, 20 s at most: past that the page answers 503. A build in a place is followed by a rest three times as long, so an incident shows late on a large page | accepted: ADR 0072 |
 | Only an organization's owner restores it | an owner who can no longer log in leaves it unrestorable, and the purge removes it after `purge_after` | accepted, open product question: ADR 0061, Part 3 |
 | A restore leaves a delivery attempt in flight | a delivery whose lease still holds at the restore (deletion and restore within one attempt's time limit) finishes, and a retry it schedules may be sent after the restore | accepted: ADR 0061, Part 3 |
 | A restored organization's incidents count failures from before | failures checked before the deletion still count toward an incident after the restore; an incident open at the deletion stays open until checks resolve it | accepted: ADR 0061, Part 3 |

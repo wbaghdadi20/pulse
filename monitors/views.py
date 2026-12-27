@@ -301,6 +301,18 @@ class StatusPageView(PublicAPIView):
     """/status : public. 304 with no body when the caller's copy still holds. A page
     on any website may read it (CORS)."""
 
+    kept: status_page.Kept | None = None
+
+    def dispatch(
+        self, request: HttpRequest, *args: Any, **kwargs: Any
+    ) -> HttpResponseBase:
+        response = super().dispatch(request, *args, **kwargs)
+        # DRF's view and request hold each other until the garbage collector comes by:
+        # a dozen pages of several megabytes, in every process.
+        self.kept = None
+        del self.response
+        return response
+
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
         # Before the method is looked up: a deleted organization's 405 would say it
@@ -311,9 +323,9 @@ class StatusPageView(PublicAPIView):
     def get(self, request: Request) -> HttpResponseBase:
         page, etag = status_page.get_status_page(self.kept)
         # Django's reading of If-None-Match: a list of tags, weak ones, and "*".
-        response = get_conditional_response(request._request, etag=etag) or Response(
-            page
-        )
+        response = get_conditional_response(
+            request._request, etag=etag
+        ) or HttpResponse(page, content_type="application/json")
         response["ETag"] = etag
         # A copy may be kept, but has to be checked with Pulse before each use.
         response["Cache-Control"] = "no-cache"

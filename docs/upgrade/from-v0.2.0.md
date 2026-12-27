@@ -79,7 +79,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 - **The public status page can answer `503` for a moment** ([ADR 0072](../adr/0072-status-page-builds.md)). One request
   makes the page and nobody waits for it: the others get the page before, and only when there is none, or a public monitor
   was just made private, renamed or deleted, a `503` with `Retry-After: 1`. A script that reads `GET /t/<slug>/status`
-  waits that long and asks again; the live page does so itself.
+  waits that long and asks again; the live page does so itself. With thousands of public monitors an incident shows
+  later on the page: up to 20 to 25 s with 5,000.
 - **Slow DNS no longer holds the API** ([ADR 0015](../adr/0015-ssrf-guard.md)). The host of a new or changed monitor or
   destination is looked up for 2 seconds at most. After that the monitor is saved, as one whose host does not resolve; the
   destination answers 400. Both can answer 429 with `Retry-After`: `slow_lookups_at_once` while Pulse is busy with slow

@@ -18,7 +18,7 @@ WAITS = places.Waits(limit="checks_now_at_once", refused="check_now_refused")
 REPORTS = places.Waits(limit="long_reports_at_once", refused="long_report_refused")
 
 STATUS_BUILDS = places.Waits(
-    limit="status_builds_at_once", refused="status_build_refused"
+    limit="status_builds_at_once", refused="status_build_refused", leaves_one=True
 )
 
 

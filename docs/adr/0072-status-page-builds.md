@@ -55,6 +55,30 @@ made no build faster.
 | A Redis lock with a lifetime | no query | a build longer than the lifetime is no longer alone, a dead one blocks until it ends, and without Redis there is none |
 | **A Postgres session lock for each organization** (chosen) | ends with its connection, however the process dies; holds without Redis | two short queries for each build |
 
+### The place a long build takes
+
+With two processes there is one place, for "check now", slow lookups and long reports of every
+organization too.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| A build as soon as the page is out of date | the newest page | with an incident opened or resolved every 2 s at 5,000 monitors, the place was held nearly always: 55 of 61 "check now" of another organization were refused |
+| Builds never take the last place | the place is always there for the others | with two processes, the default, no large page is ever built |
+| A check now stops a running build | the others never wait | a page is never finished while checks keep coming; its work is thrown away |
+| A worker makes long builds | no place needed | they wait in, and hold up, the processes that run the checks; a page kept for the visitor to come back to |
+| **A rest three times as long as the build held its place; and where there are several places, builds leave the first alone** (chosen) | an organization's page has a quarter of a place's time at most, whatever happens to its monitors | an incident shows later on a large page: by up to four times its build |
+
+A quarter, because that is what a page of 5,000 monitors takes by itself: 5 s for each 15 s it
+is current. Incidents then make it no dearer.
+
+### What is kept in memory
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| The page as objects, as before | nothing new | 10 MB for each visit to 5,000 monitors, a 304 included, and Python frees them only when its garbage collector runs: up to 12 in a process |
+| More memory for the API | no code | every installation pays, and the copies still pile up |
+| **The page as the JSON that is sent** (chosen) | 3 MB, freed when the answer is sent; not written out again for each visitor | the view drops what refers to it, which Django REST framework keeps |
+
 ### How a page is withdrawn
 
 A build reads for seconds. A monitor made private during it is on the page it then stores.
@@ -110,17 +134,79 @@ monitor is public again, or the organization restored, by the time of the answer
 organization in each five, then one of the places of `core/places.py`, for 20 s at most. With
 no place free, or past the 20 s, its visitor is answered as the others in rule 3.
 
-A page out of date is kept 26 s after it is no longer fresh: 5 s until a live page asks again
-and starts the build, and the longest build, 20.5 s. A page older than that was asked for by
-nobody, so a first visitor after a quiet hour gets a new page and never an old one.
+**After a build in a place the page rests** for three times as long as the place was held
+(`status:rest`): whoever asks meanwhile is answered as the others in rule 3. Builds of half a
+second in any process need no rest. A page withdrawn is built at once, rest or not: there is
+nothing to show. After a build stopped at 20 s nobody starts another for a minute, page or no
+page: it would be stopped too. Where there are several places, builds never take the first one.
+
+A page out of date is kept 26 s after it is no longer fresh and its rest is over: 5 s until a
+live page asks again and starts the build, and the longest build, 20.5 s. A page older than
+that was asked for by nobody, so a first visitor after a quiet hour gets a new page and never
+an old one.
 
 **Without Redis** nothing is kept: one request at a time builds, in a place, and the others
-get the 503.
+get the 503. Nor is there a rest.
+
+## Memory
+
+Measured in one process, with 5,000 public monitors: 102 MB at rest, 150 MB at most while it
+builds beside the page before, and no more from visit to visit. As objects it was 224 MB. So a
+build needs about 10 KB for each public monitor.
+
+With two processes the container's sum is: 50 MB for gunicorn, and for each process 102 MB and
+10 KB for each public monitor of the largest page, which it may keep after a build. A login
+adds 100 MB (argon2), in the other process since only one builds. At 5,000 that is
+50 + 2 × 150 + 100 = 450 MB. By this sum 512 MB (`PULSE_API_MEMORY`) is full at about 8,000
+public monitors in one organization. That is calculated; the largest page measured has 5,000.
+
+## Measured
+
+The built images, one API container of two processes, 512 MB without swap, Postgres 16 and
+Redis 7 in containers of their own, 90 days of hourly rows with all finished days stored.
+"Before" is the page with its sums made in Postgres and everybody building.
+
+One visitor, then ten at once, with nothing in the cache:
+
+| Public monitors | One build before | Now | Longest `/health` with ten, before | Now |
+| --- | --- | --- | --- | --- |
+| 200 | 0.4 to 0.5 s | 0.2 to 0.3 s | 0.3 s | 0.01 s |
+| 1,000 | 2.2 s | 1.2 to 1.3 s | 2.2 s | 0.05 s |
+| 5,000 | 14.8 to 14.9 s | 5.1 to 6.4 s | 17.7 s | 0.05 s |
+
+Now one of the ten gets the page and nine a 503, half of them within 0.2 s; before, all ten waited for it.
+
+A minute with 5,000 public monitors, ten live pages and one incident opened and resolved:
+
+| | Before | Now |
+| --- | --- | --- |
+| Longest wait of `/health` | 17 to 25 s | 0.09 s |
+| Another organization's requests, 95% within | 16 to 17 s | 0.035 s |
+| Highest memory, of 512 MB | 417 to 512 MB | 246 to 271 MB |
+| Processes killed for memory | none in 2 runs | none in 3 runs |
+
+With one build at a time but the page still kept as objects, a process was killed in each of
+three such runs.
+
+Another organization's "check now", once a second for a minute beside three live pages, how
+many of 61 were refused:
+
+| The large organization | Without a rest | With it |
+| --- | --- | --- |
+| 5,000, an incident opened or resolved every 2 s | 55 | 17 |
+| 5,000, no incidents | 14 | 16 |
+| 1,000, no days stored, an incident every 2 s | 40 | 14 |
+| 3,000, no days stored, an incident every 2 s | 55 | 22 |
+
+The last is above a quarter because that minute held two builds of 11 s with one rest between.
+The runs with the rest were made while other work used about six of the machine's 16 cores.
 
 ## Trade-offs and known limits
 
-- After an incident, a visitor who asks during the build still sees the page before it. That
-  lasts as long as the build.
+- After an incident, a visitor still sees the page before it while the next is built, and
+  while the page rests: four builds at most. That is about 5 s with 1,000 public monitors,
+  20 to 25 s with 5,000, and grows with their number, up to 80 s for a build of 20 s. The
+  incident itself, its alerts and the API are not late.
 - A first visitor, or one after a withdrawal, can get a 503 while the page is built.
 - Two pages, one before and one after, may be answered in either order to a visitor whose
   requests overlap. `generated_at` says which is newer.
@@ -128,10 +214,12 @@ get the 503.
   `PULSE_STATUS_CACHE_SECONDS`**: the token is not replaced, and a page still fresh is shown
   until it is not, 15 s by default. Rule 4 stops it there. A withdrawal through the previous
   release has the same limit (ADR 0009, amended 2026-12-14). This is all that remains.
-- A build over half a second takes a place. With two processes there is one, which "check
-  now" and long reports of every organization need too: while it is taken they answer 429. A
-  large page whose incidents change often is built often, so it can hold the place often.
-  How often is not measured yet.
+- A build over half a second takes a place. With two processes there is one, and "check now"
+  and long reports of every organization answer 429 while it is taken: with one large page a
+  quarter of the time at most. The rest is each organization's own, so four large pages can
+  still fill the only place. With three processes one place is never a build's.
+- A withdrawal ends the rest. A member who keeps renaming public monitors of a large page
+  keeps the place busy while somebody looks at it, as one can with "check now" (ADR 0010).
 - With `WEB_CONCURRENCY=1` a build stops the API until it ends.
 - The work still grows with the public monitors. Past what 20 s can build, the page is not
   renewed: visitors get a 503.
@@ -148,9 +236,10 @@ get the 503.
 
 - `status_build_refused` or `status_builds_at_once` in the logs on most days: builds need more
   than half a second and find no place. Raise `WEB_CONCURRENCY`, or build in a worker.
-- `checks_now_at_once` or `long_reports_at_once` refusals while one organization's page is
-  built: let that organization's page rest after a long build.
+- `check_now_refused` or `long_report_refused` with `place` `process` on most days, with
+  several large status pages: three processes, or one rest for all builds together.
 - `status_build_stopped` in the logs: a page takes more than 20 s.
-- An organization with more than about 5,000 public monitors: the page in pages, or a limit.
+- An organization with more than about 5,000 public monitors, the most measured (512 MB is full
+  at about 8,000 by the sum above): the page in pages, or a limit.
 - 503s on `/t/<slug>/status` other than in the seconds after a start, a public monitor made
   private, renamed or deleted, or a loss of Redis.

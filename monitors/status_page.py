@@ -8,8 +8,11 @@ import hashlib
 import json
 import logging
 import math
+import time
 import uuid
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -22,6 +25,7 @@ from django.db.models.functions import RowNumber
 from django.utils import timezone
 from packaging.version import Version
 from redis.exceptions import RedisError
+from rest_framework.renderers import JSONRenderer
 
 from core.errors import TooManyAttemptsError
 from core.system_checks import MAX_STATUS_CACHE_SECONDS
@@ -52,13 +56,21 @@ TOKEN_SECONDS = 86_400
 # The generation of a deleted organization, for longer than any page is kept.
 GONE = "organization_deleted"
 GONE_SECONDS = 2 * MAX_STATUS_CACHE_SECONDS
-# How long a page out of date is there for those who ask while the next one is built:
-# until the live page's next poll starts that build, and for the longest build.
+# How long a page out of date is there, once the next build is due: until the live
+# page's next poll starts that build, and for the longest build.
 KEPT_WHILE_BUILDING_S = math.ceil(
     LIVE_POLL_SECONDS + report_time.FREE_S + report_time.DEADLINE_S
 )
 
-CachedPage = tuple[dict[str, Any], str]
+# While this key is there, no build that needs a place is due: for REST_TIMES the time
+# the last one held its place, so a page has at most a quarter of a place's time.
+REST = "status:rest"
+REST_TIMES = 3
+BUILT, STOPPED = "built", "stopped"
+
+# The page as the JSON that is sent, and its ETag. Not as objects: those of 5,000
+# monitors are 10 MB, for every visit that reads them.
+CachedPage = tuple[bytes, str]
 # Pages the previous release cached hold members of State pickled under this path
 # (docs/adr/0041): reading one must not fail while both releases share the cache.
 State = state.State
@@ -67,12 +79,22 @@ State = state.State
 @dataclass(frozen=True)
 class Kept:
     """What the cache holds: the page and its ETag, how many withdrawals there had been
-    before it was built, and whether it may be answered as it is."""
+    before it was built, whether it may be answered as it is, and how the last build
+    in a place ended, while the page rests from it."""
 
     page: CachedPage | None = None
     withdrawals: int = 0
     fresh: bool = False
+    rest: str | None = None
     cache_answers: bool = True
+
+    @property
+    def build_is_due(self) -> bool:
+        """Without a page a rest is not kept, unless the build it is from was stopped:
+        the next would be too."""
+        if self.rest is None:
+            return True
+        return self.page is None and self.rest != STOPPED
 
 
 def served_page() -> Kept:
@@ -99,19 +121,20 @@ def is_served() -> bool:
 
 def _kept() -> Kept:
     try:
-        found = cache.get_many([GENERATION, CHANGE, cache_key(), _fresh_key()])
+        found = cache.get_many([GENERATION, CHANGE, cache_key(), _fresh_key(), REST])
     except RedisError:
         return Kept(cache_answers=False)
     if found.get(GENERATION) == GONE:
         raise OrganizationGone
+    rest = found.get(REST)
     if cache_key() not in found:
-        return Kept()
+        return Kept(rest=rest)
     generation, change, *built = found[cache_key()]
     if generation != found.get(GENERATION):
-        return Kept()
+        return Kept(rest=rest)
     fresh = _fresh_key() in found and change == found.get(CHANGE)
     withdrawals, page, etag = built
-    return Kept((page, etag), withdrawals, fresh)
+    return Kept((page, etag), withdrawals, fresh, rest)
 
 
 def get_status_page(kept: Kept | None = None) -> CachedPage:
@@ -121,43 +144,63 @@ def get_status_page(kept: Kept | None = None) -> CachedPage:
     kept = kept or served_page()
     if kept.fresh and kept.page:
         return kept.page
-    with at_once.the_only_status_build() as ours:
-        if ours:
-            if kept.cache_answers:
-                # Another build may have ended since.
-                kept = _kept()
-                if kept.fresh and kept.page:
-                    return kept.page
-            try:
-                return _built(kept.cache_answers)
-            except TooManyAttemptsError:
-                pass  # logged by core.places
-            except TimeoutError:
-                log.warning(
-                    "status_build_stopped", extra={"seconds": report_time.DEADLINE_S}
-                )
+    if kept.build_is_due:
+        with at_once.the_only_status_build() as ours:
+            if ours:
+                if kept.cache_answers:
+                    # Another build may have ended since.
+                    kept = _kept()
+                    if kept.fresh and kept.page:
+                        return kept.page
+                if kept.build_is_due and (built := _built(kept.cache_answers)):
+                    return built
     if kept.page is None:
         raise StatusPageNotReady
     _require_nothing_withdrawn_since(kept.withdrawals)
     return kept.page
 
 
-def _built(cache_answers: bool) -> CachedPage:
+def _built(cache_answers: bool) -> CachedPage | None:
+    """None with no place free, or past the deadline."""
     # Before anything is read: a change committed from here on makes the page out of
     # date, or withdraws it.
     stamp = _stamp() if cache_answers else None
     withdrawals = _withdrawals()
-    page = report_time.computed(
-        build_status_page,
-        budget="status",
-        place=at_once.place_for_a_long_status_build,
-        counted=cache_answers,
-    )
+    in_place_s = 0.0
+
+    @contextmanager
+    def place() -> Iterator[None]:
+        nonlocal in_place_s
+        with at_once.place_for_a_long_status_build():
+            started = time.monotonic()
+            try:
+                yield
+            finally:
+                in_place_s = time.monotonic() - started
+
+    try:
+        page = report_time.computed(
+            build_status_page, budget="status", place=place, counted=cache_answers
+        )
+    except TooManyAttemptsError:
+        return None  # logged by core.places
+    except TimeoutError:
+        log.warning("status_build_stopped", extra={"seconds": report_time.DEADLINE_S})
+        _rest(STOPPED, in_place_s)
+        return None
     _require_nothing_withdrawn_since(withdrawals)
-    built = (page, etag_of(page))
+    built = (JSONRenderer().render(page), etag_of(page))
     if stamp is not None:
-        _keep((*stamp, withdrawals), built)
+        rest_s = _rest(BUILT, in_place_s) if in_place_s else 0
+        _keep((*stamp, withdrawals), built, rest_s)
     return built
+
+
+def _rest(ended: str, in_place_s: float) -> int:
+    seconds = math.ceil(REST_TIMES * in_place_s)
+    with suppress(RedisError):
+        cache.set(REST, ended, seconds)
+    return seconds
 
 
 def _stamp() -> tuple[str, str] | None:
@@ -178,13 +221,17 @@ def _new_token() -> str:
     return uuid.uuid4().hex
 
 
-def _keep(stamp: tuple[str, str, int], built: CachedPage) -> None:
+def _keep(stamp: tuple[str, str, int], built: CachedPage, rest_s: int) -> None:
     """Withdrawn since the last look, it is kept under a stamp nobody accepts any more.
     Plain values only: a Pulse class would tie the entry to one release's module
     paths."""
     fresh_s = settings.PULSE_STATUS_CACHE_SECONDS
     try:
-        cache.set(cache_key(), (*stamp, *built), fresh_s + KEPT_WHILE_BUILDING_S)
+        cache.set(
+            cache_key(),
+            (*stamp, *built),
+            max(fresh_s, rest_s) + KEPT_WHILE_BUILDING_S,
+        )
         cache.set(_fresh_key(), True, fresh_s)
     except RedisError:
         pass

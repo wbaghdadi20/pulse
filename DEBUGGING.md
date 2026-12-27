@@ -541,7 +541,13 @@ docker compose logs --since 10m api | grep -E "status_build_refused|status_build
 `status_build_refused`: builds take more than half a second and find no place, since the
 other processes are taken by a "check now", a long report or another page. Raise
 `WEB_CONCURRENCY`. `status_build_stopped`: the page takes more than 20 s to build, which
-means many thousand public monitors, or days not stored yet ([ADR 0072](docs/adr/0072-status-page-builds.md)).
+means well over 5,000 public monitors, or days not stored yet. The next visitor's build starts
+a minute later ([ADR 0072](docs/adr/0072-status-page-builds.md)).
+
+**A large status page shows an incident late.** A page whose build took one of the API's
+places is not built again for three times as long as that build, 60 s at most, so that other
+organizations' "check now" and long reports find the place. `generated_at` in its JSON says
+from when it is.
 
 ## A deleted monitor is not purged
 

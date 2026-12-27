@@ -2886,7 +2886,10 @@ status code: `304`. Without the header the same request prints `200`.
 changes. Then one visitor's request makes it again, and everybody who asks meanwhile gets
 the page before it, at once: `generated_at` says from when it is. A monitor made private or
 deleted, or an old name, is never on such a page. So after one of those three, and when there
-is no page yet, the answer meanwhile is a `503` with `Retry-After: 1`, and the live page asks again after that second
+is no page yet, the answer meanwhile is a `503` with `Retry-After: 1`, and the live page asks again after that second.
+A page that takes over half a second to make is not made again for three times as long, so
+that other organizations' long requests get their turn. An incident then shows later on it:
+up to about 5 s with 1,000 public monitors, 20 to 25 s with 5,000, 80 s at most
 ([ADR 0072](docs/adr/0072-status-page-builds.md)).
 
 Polling and not Server-Sent Events, because with sync gunicorn workers every open

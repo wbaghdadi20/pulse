@@ -680,7 +680,7 @@ def test_a_private_monitor_not_checked_changes_nothing_on_the_page(monitor):
 
 # --- the cached page across releases ------------------------------------------------
 
-PLAIN = (dict, list, str, int, float, bool, type(None), datetime)
+PLAIN = (dict, list, str, bytes, int, float, bool, type(None), datetime)
 
 
 def plain(value: Any) -> bool:
