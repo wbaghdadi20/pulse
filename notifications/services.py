@@ -80,6 +80,11 @@ def list_deleted() -> QuerySet[Destination]:
     return _restorable().order_by("id")
 
 
+def has_active_destination() -> bool:
+    """Whether an incident that opens now is told to anyone."""
+    return Destination.objects.usable().filter(scope=Scope.ORGANIZATION).exists()
+
+
 def destination_by_id(pk: int) -> Destination:
     found = _alive().filter(pk=pk).first()
     if found is None:

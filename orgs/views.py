@@ -13,7 +13,7 @@ from accounts.permissions import sensitive
 from core.pagination import DefaultPagination
 from teams import services as team_services
 
-from . import departures, invites, members, openapi, services
+from . import departures, invites, members, openapi, organization_warnings, services
 from .permissions import (
     Allows,
     RoleAllows,
@@ -91,11 +91,14 @@ class OrganizationView(APIView):
     @openapi.organization_retrieve
     def get(self, request: Request) -> Response:
         key = current_key(request)
+        warnings = organization_warnings.of_this_organization()
         if key is not None:
-            seen = AsSeen.by_key(key.organization, key.key)
+            seen = AsSeen.by_key(key.organization, key.key, warnings)
         else:
             membership = current_membership(request)
-            seen = AsSeen.by_member(membership, team_services.teams_of(membership))
+            seen = AsSeen.by_member(
+                membership, team_services.teams_of(membership), warnings
+            )
         return Response(OrganizationSerializer(seen).data)
 
     @openapi.organization_destroy

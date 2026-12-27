@@ -33,7 +33,7 @@ PATHS = ["/", "/monitors/", "/monitors/1/", "/status", "/status/live", "/no/such
 # As before deleted organizations existed: the member's join reads the organization's
 # row already.
 MEMBER_MONITORS_QUERIES = 3
-MEMBER_ORGANIZATION_QUERIES = 3
+MEMBER_ORGANIZATION_QUERIES = 4  # whether a destination is active, too
 CALLERS = [
     "member",
     "outsider",
