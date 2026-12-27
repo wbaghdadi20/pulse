@@ -750,6 +750,24 @@ revisit_). When Postgres cancelled a statement for it, the line before is
 `pipeline: the budget ran out in <organization>`, with the cancelled statement's
 error.
 
+## A healthy target's checks fail now and then
+
+First see whether the worker itself stood still: a cloud host moved to another machine, a paused container, a host that
+swaps. In the checkout the stack runs from:
+
+```bash
+docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.message | test("stood still")) | [.time, .organization, .message]'
+```
+
+prints, for example,
+`["2026-12-27T13:00:00.123456+00:00","acme","monitor 7: the worker stood still for 1503 ms during its check (timeout), checking again"]`.
+
+- **Lines at the times of the failures**: the host pauses. Pulse checked again each time and saved the second result
+  ([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27), so a failure saved then failed twice, or its
+  `timeout_s` left no time for a second one (above 20 s). Lines on most days are the host's to solve: its provider's
+  maintenance log, and `vmstat 5` on the host, whose `si` and `so` above 0 mean it swaps.
+- **No line**: the worker ran, so the failure is the target's or the network's.
+
 ## An alert did not reach a destination
 
 First, the destination's `health` (`GET /t/<slug>/destinations/<id>/`, owner or

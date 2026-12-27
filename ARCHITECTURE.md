@@ -530,6 +530,7 @@ flowchart TB
         incidents["<b>monitors/incidents.py</b><br/>[Pure function]<br/>decide: open, resolve or nothing"]
         alerting["<b>monitors/alerting.py</b><br/>Record an alert, sign it, deliver it,<br/>retry policy"]
         checks["<b>monitors/checks.py</b><br/>probe: one HTTP call with a deadline,<br/>what came back as an Observation,<br/>no verdict"]
+        standstill["<b>monitors/standstill.py</b><br/>watched: how long this process<br/>stood still during a probe"]
         audit["<b>audit/recording.py</b><br/>record: one entry in the organization's<br/>schema, in the change's transaction;<br/>the actor's email or key prefix read once;<br/>only the fields that changed"]
         oplog["<b>orgs/operator_log.py</b><br/>record: one operator event in public,<br/>in the act's transaction"]
         sealed["<b>orgs/sealed.py</b><br/>reencrypt_secrets, check_secrets: public,<br/>then every organization; batches of 500<br/>under FOR NO KEY UPDATE, 2 s lock bound"]
@@ -688,6 +689,7 @@ flowchart TB
     rollup --> models
     rollup --> db
     services --> checks
+    services -- "around each scheduled probe" --> standstill
     services --> thresholds
     services --> verdict
     services -- "check_monitor, a hand-opened incident" --> incidentrules
@@ -2319,6 +2321,11 @@ passed is `degraded` when its `latency_ms` is above the threshold that
 `thresholds.degraded_latency` resolves: the monitor's `degraded_latency_ms`, else
 its team's.
 
+A failed or slow check during which the worker itself stood still for more than half
+of the time (`monitors/standstill.py`) is made again at once, and the second result is
+the one saved. An answer that failed (a wrong status, a refused connection) is not
+([ADR 0010](docs/adr/0010-check-deadline.md), amended 2026-12-27).
+
 ### A run of slow answers (ADR 0038)
 
 The threshold is the monitor's `degraded_latency_ms`, else its team's; with
@@ -2810,7 +2817,7 @@ table after them lists every record.
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis; amended: "check now" stays outside the lock, and records nothing |
 | [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes; amended: a window that ends by itself shows `maintenance` up to one TTL longer |
-| [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037); amended: a body is read up to 1 MiB, decompressed; amended: one "check now" at a time in an organization, and one API process always left free |
+| [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait; amended: an answer after `timeout_s` is judged a timeout (ADR 0037); amended: a body is read up to 1 MiB, decompressed; amended: one "check now" at a time in an organization, and one API process always left free; amended: a worker that stood still during a check checks again |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset |
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor |
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin; amended: the token names a session |
@@ -2878,6 +2885,7 @@ request.
 | `checking` sees check tasks end, not results recorded | a worker whose database writes fail, or that lets messages expire unrun, stays `ok`; monitors turn `unknown` on the status pages | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)): a backlog signal from the broker if it happens |
 | A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |
 | The check deadline is only looked at between reads | a connect and a first read can add up to twice `timeout_s`, and trickled headers run to the 75 s kill, which records no check; either can skip slots (ADR 0010) | not scheduled: an async client under one deadline |
+| A worker that stands still in both probes of one check, or in one with a `timeout_s` above 20 s | a healthy target's check is saved as `down`; an incident needs 3 in a row | accepted: ADR 0010, amended 2026-12-27 |
 | A worker that crashes mid-check leaves its lock for up to 90 s | that monitor is not checked until the lock expires | accepted: the price of a TTL that never expires under a live check |
 | A crash between claiming a monitor and queueing its check | that interval's check is lost, the next one runs | accepted: at most once per interval |
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
