@@ -37,7 +37,7 @@ applied migration, and never add to that list to make a new migration pass.
 2. **Name every constraint and index.** The code maps violations by name, and clones of the template keep its names
    (django-tenants 4.1+; `restore_constraint_names` is the guard that gives back any a clone did not keep).
 3. **The lock order** (ADRs 0034, 0040): the organization row (`orgs.members.lock_organization`, or
-   `lock_this_organization()` for an `Actor` that may be an API key; `lock_organization_if_any` where the row may have
+   `lock_this_organization()`, `FOR NO KEY UPDATE`, for an `Actor` that may be an API key, or where the change may then wait: a mail's row references the organization; `lock_organization_if_any` where the row may have
    been dropped meanwhile, as `invites.claim` and `orgs.onboarding` do), then invites, then memberships by ascending id,
    then, in the organization's schema, the team row, then team member rows (`select_for_update(of=("self",))`). After
    the first lock, re-read the caller (`members.read_again` / `require_again`, or `members.again(actor)` then
@@ -50,7 +50,8 @@ applied migration, and never add to that list to make a new migration pass.
    (ADR 0054): the organization's claim lock (`pg_advisory_xact_lock(CLAIM_LOCK, id)`), then the destination row
    (`FOR SHARE` to claim and to retry by hand; `FOR NO KEY UPDATE` to record, which writes its health, to test it, and
    to change or delete it; ADR 0063), then the alert routes to it by id (`FOR NO KEY UPDATE`, `monitors/routes.py`; an
-   opening reads routes without a lock; ADR 0070), then delivery rows (a manual retry: every row of its order, in id order), then
+   opening reads routes without a lock; making or changing a route takes the organization row, then the monitor
+   `FOR KEY SHARE` and the destination `FOR SHARE` it names, then the route; ADR 0070), then delivery rows (a manual retry: every row of its order, in id order), then
    attempt rows.
    Deleting an organization locks only its row; restoring one locks its row, then, in its schema, its live
    monitors in id order (`FOR NO KEY UPDATE`), their open interval periods (ADR 0065: a period is locked only after its

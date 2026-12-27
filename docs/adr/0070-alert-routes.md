@@ -1,10 +1,11 @@
 # 70. Alert routes
 
 - Status: accepted. Built 2026-12-26: the tables, who an opening goes to, an incident's
-  severity, what a purge does to a route. No endpoint yet: until there is one, every
-  destination has one route without filters and receives everything, as before. Changed
-  2026-12-27, before the merge: filters are judged before a destination's state, and a
-  destination's purge leaves the routes to it enabled.
+  severity, what a purge does to a route; then the organization's routes and a monitor's
+  severity through the API, the default route and its warning. Not built: tags, teams,
+  personal and monitors' own routes, fallback, `alert_mode`.
+  Changed 2026-12-27, before the merge: filters are judged before a destination's state,
+  and a destination's purge leaves the routes to it enabled.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database holds),
   [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then contract),
   [ADR 0044](0044-audit-log.md) (audit), [ADR 0046](0046-destinations.md)
@@ -70,6 +71,87 @@ route sends to. In this order:
 
 `monitors.routing.Routes.decide` is the one function that decides, for a real opening and
 for whatever will show in advance who would be told.
+
+### Who manages the organization's routes
+
+The owner and admins, behind their second factor (`MANAGE_ROUTES`), at
+`/t/<slug>/routes/`; members may not list them. Never an API key: a leaked one could
+silence the on-call receiver, or send it nothing but noise. **No recent password**: a
+route sends only to a destination the organization has, and adding one, or giving one a
+new address, asks for it (ADR 0046). A stolen session can still disable routes, as it can
+switch a destination off; the warning and the audit log show it.
+
+A `PATCH` may change the destination and any filter, never the layer.
+
+### The default route
+
+The first destination of an organization, when no other is live, gets a route without
+filters in its own transaction; a later one gets none. Nothing refuses to remove the last
+route without filters: `GET /t/<slug>/` then has the warning `no_default_destination`,
+which every member and key sees.
+
+| Option for a new destination | Gives | Costs |
+| --- | --- | --- |
+| **Only the first gets a route** (chosen) | alerts arrive with no more setup; a second receiver gets only what somebody chose | a script that adds destinations must also add routes, said in the upgrade notes |
+| Every one gets a route without filters | as before the upgrade | an on-call receiver made for critical alerts gets everything until its route is changed |
+| None does | the simplest rule | a new organization is not alerted until somebody finds routes |
+
+So that a silent destination does not look like a working one, every answer that shows a
+destination has `routed`, whether an enabled route names it, and so does its test,
+as it is when the test is sent. It says nothing of filters: a route to a monitor that
+never fails counts.
+
+Who is first is decided under the organization's row lock, which also makes the counts
+below hold. It is `FOR NO KEY UPDATE`: a change that waits here for a purge must not hold
+up what only names the organization. With `FOR UPDATE`, a mail of that organization
+waited for its row, under the lock every organization's mail shares, so others' mail
+waited too (reproduced beside a purge held open; `test_route_races.py` holds it). The deletion of a destination does not take that lock: when the only one is
+deleted while another is made, the new one may count the old as live and get no route.
+The warning says so; locking every deletion for it is not worth it.
+
+### What a change names
+
+Under the organization's lock, a change locks the monitor it names (`FOR KEY SHARE`, so
+a purge skips it until the next night), then its destination (`FOR SHARE`, so a deletion
+waits), then the route. A deleted or unknown one is a `400` on its field, the same for
+another organization's.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Lock what is named** (chosen) | a deleted row is seen, not only one that is gone; nothing to map from a database error | one short lock each |
+| Check the foreign keys at each statement | no lock | a destination deleted (its row stays) a moment before would be accepted |
+
+### Deleting a destination that routes name
+
+An enabled route that names a destination says that somebody counts on it. Its deletion
+answers `409` `destination_in_use` unless the request has `?confirm=true`; while an
+incident is open, `open_incidents` comes first, as before. Both carry `count` (open
+incidents), `routes` (enabled ones) and `fallback_routes` (of those).
+
+| Request without `?confirm=true` | Answer |
+| --- | --- |
+| New address, open incidents | `409` `open_incidents` |
+| New address, only routes | goes ahead: nobody loses an alert, and it asks for a recent password already |
+| Delete, open incidents | `409` `open_incidents` |
+| Delete, none open, an enabled route names it | `409` `destination_in_use` |
+| Switch off | goes ahead: the way to stop a leaked URL at once. The warning shows the effect |
+
+| Option for a deletion | Gives | Costs |
+| --- | --- | --- |
+| **Ask for a confirmation** (chosen) | nobody loses an alert without being told how many routes stop | a script that deletes destinations must send `?confirm=true`, said in the upgrade notes |
+| Refuse until the routes are gone | no route to nothing | the default route makes every deletion two requests, and a restore brings no route back |
+| Say nothing | as before | an on-call receiver goes, and the first outage shows it |
+
+The routes are counted under the destination's lock, which a new route shares, so one
+made meanwhile is either counted or refused. One enabled in that very moment may be
+missed: the deletion then goes ahead unasked, and the route sends nothing until the
+destination is restored.
+
+### Enabling a route that lost its monitor
+
+A route that a purge disabled is enabled only by a request that says `monitor_id` again,
+`null` for every monitor on purpose: its filter is gone, and enabling it as it is would
+send every monitor's alerts there.
 
 ## Options
 
@@ -139,7 +221,7 @@ An opening reads its routes in one query and its monitor's tags in another.
 
 | Option for a route to a purged destination | Gives | Costs |
 | --- | --- | --- |
-| **Leave it enabled** (chosen) | the opening goes to the backup the day after the purge as the day before: the route matches, its destination is not usable | an enabled route to a destination that is gone; what lists routes must show that it cannot be used |
+| **Leave it enabled** (chosen) | the opening goes to the backup the day after the purge as the day before: the route matches, its destination is not usable | an enabled route to a destination that is gone; the API shows it with `destination.usable` false |
 | Disable it | an admin sees what stopped | the reason turns from `destination_not_usable` to `no_matching_route` that night, and the backup stops with it |
 | Disable it, and match it all the same for that reason | both | one reason with two meanings: a route that lost its monitor must never match |
 
@@ -251,8 +333,19 @@ step waits at most 5 s for its lock, then `migrate_all` stops and can be run aga
 
 ## Limits
 
-Defaults in `orgs/limits.py`, per organization later. Only named now: each is enforced
-by the change that lets people create the thing.
+Defaults in `orgs/limits.py`, per organization later. All are product policy, not safety
+rules: they may differ per organization. Each is enforced by the change that lets people
+create the thing: the first two are, counted under the organization's lock when one is made
+or restored, `409` `limit_reached`. An organization already over one keeps what it has. A
+deleted destination does not count, one switched off does; a disabled route counts.
+
+What is a safety rule, and never negotiable, is in the database: one delivery per
+destination and event (`uq_delivery_notification_destination`), at most one opening and
+one ending per incident (`uq_alert_incident_kind`).
+
+The first destination of an organization whose routes are at the limit is refused with
+that limit's `409`: made and deleted again and again, it would otherwise add a route each
+time, without bound.
 
 | Limit | Default | Evidence, or the assumption and how to check it |
 | --- | --- | --- |
@@ -280,14 +373,18 @@ What they add up to:
 
 - Whoever may change a monitor may lower its severity, and so take it out of a
   critical-only route. They could already change its URL or put it in maintenance.
-- Nothing shows a route, nor a tag, nor changes a severity, through the API yet.
-- **A purged destination's emptied row stays, with its name**, even one that no delivery
-  names, which the previous release deletes: its route still names it, and nobody can
-  delete a route yet. The deliveries' retention does not release it. Its secret and its
-  configuration are gone. It ends when an admin can delete a route.
-- `alert_routes.contact_id` is a membership id in another schema, with no foreign key.
-  Nothing writes one yet: the change that does also checks it, and disables the route
-  when the person leaves.
+  `monitor.updated` records it.
+- Nothing shows in advance who a monitor's alert would reach. The warning says only that
+  no route takes everything: critical-only and warning-only routes may still cover every
+  monitor there is.
+- **A purged destination's emptied row stays, with its name**, while a route names it:
+  an admin deletes the route, and the next night's purge the row, unless a delivery
+  names it too. Its secret and its configuration are gone at the first purge.
+- `alert_routes.contact_id` is a membership id in another schema, with no foreign key
+  (ADR 0026). It is checked when written and when the route is enabled. Nothing ends a
+  membership yet: the change that does also disables the routes that name it.
+- A route changes who hears of the next opening only. Who was told an opening still
+  hears its ending, even with the route deleted.
 - An `incidents` row from before this release, or written by the previous one, is
   `critical`.
 

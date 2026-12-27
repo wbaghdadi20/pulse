@@ -361,6 +361,12 @@ Accepted 2026-12-02 as planned, built by "Teams and the monitors they own"
   a LEFT JOIN and the column is nullable. `tests/conftest.py::api_key_creator_problems`
   checks that it is empty or a membership of the key's organization, active or
   not.
+- **A fourth (2026-12-26)**: `alert_routes.contact_id`, nullable, the contact a route
+  filters by ([ADR 0070](0070-alert-routes.md)). `monitors.routes.create_route` and
+  `change_route` write it, checked with `require_active_member` after the
+  organization's row lock; `tests/conftest.py::route_contact_problems` checks it.
+  Removing a person from the organization, when it is built, disables these routes in
+  the same transaction.
 - **A foreign key inside a schema, made immediate by name.** `monitors.team_id`
   references `teams`; Django creates it `DEFERRABLE INITIALLY DEFERRED`, checked at
   the commit. `create_monitor` sets that one constraint `IMMEDIATE` by its name,
@@ -392,6 +398,10 @@ UNION ALL
 SELECT 'monitors', contact_id FROM monitors c
 WHERE contact_id IS NOT NULL AND NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o ON o.id = m.organization_id
                   WHERE m.id = c.contact_id AND m.user_id IS NOT NULL AND o.schema_name = current_schema())
+UNION ALL
+SELECT 'alert_routes', contact_id FROM alert_routes r
+WHERE contact_id IS NOT NULL AND NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o ON o.id = m.organization_id
+                  WHERE m.id = r.contact_id AND m.user_id IS NOT NULL AND o.schema_name = current_schema())
 UNION ALL
 SELECT 'api_keys', created_by_id FROM api_keys k
 WHERE created_by_id IS NOT NULL AND NOT EXISTS (SELECT FROM public.memberships m JOIN public.organizations o ON o.id = m.organization_id

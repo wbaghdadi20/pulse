@@ -40,8 +40,8 @@ info:
     `403` comes first, before the body or the id is read. Putting someone in a team
     names them by email, and whether an email is a member's is theirs and the team's
     lead's to learn: the `400` of an email no active member has comes after the
-    `403`. The organization's API keys and its alert destinations are the owner's and
-    admins' too, with the same `403` first: a member may not even list them.
+    `403`. The organization's API keys, its alert destinations and its alert routes are
+    the owner's and admins' too, with the same `403` first: a member may not even list them.
 
     An owner or admin changes nothing, and reads none of what only they read, from a
     session that has not proven their second factor, in a team they lead too: `403`
@@ -96,7 +96,7 @@ info:
 
     A key may do what a person with its role may, except act on people (the member
     list, invites, roles, the people of teams, naming a monitor's contact by id), on
-    keys, on alert destinations or on ownership, or anything that needs a recent password: those answer `403` `{"detail": "An API key cannot do this.",
+    keys, on alert destinations or routes, or on ownership, or anything that needs a recent password: those answer `403` `{"detail": "An API key cannot do this.",
     "code": "key_not_allowed"}`. Where an answer names people, a team's leads and
     roster or a monitor's contact, a key gets each by membership id with `email`
     null, in membership id order; a key still names a contact by email. A key works until it is revoked
@@ -2221,7 +2221,9 @@ paths:
         that keeps a slug can compare `organization_id` with the one it stored before
         acting: a slug may be given to another organization once its organization
         is gone. With an API key: the key''s role here, null for a team key, and `teams`
-        its one team with its role there, or `[]`.'
+        its one team with its role there, or `[]`. `warnings` says what needs an owner
+        or admin: `no_default_destination` while no active destination has an enabled
+        route without filters.'
       summary: Get the organization
       parameters:
       - in: path
@@ -2266,6 +2268,25 @@ paths:
                     - id: 4
                       name: Payroll
                       role: member
+                    warnings: []
+                NoDestinationTakesEveryAlert:
+                  value:
+                    organization_id: 0b9c6f2e-5d1a-4c7e-9f3b-2a6d8e4c1f07
+                    slug: acme
+                    name: Acme
+                    role: owner
+                    created_at: '2026-11-25T09:00:00Z'
+                    teams:
+                    - id: 3
+                      name: ERP
+                      role: lead
+                    - id: 4
+                      name: Payroll
+                      role: member
+                    warnings:
+                    - code: no_default_destination
+                      detail: Alerts that match no route are not delivered.
+                  summary: No destination takes every alert
           description: ''
         '401':
           headers:
@@ -4033,6 +4054,7 @@ paths:
                       time_to_detect_s: 180
                       time_to_resolve_s: 120
                       assertions: null
+                      severity: critical
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4075,6 +4097,7 @@ paths:
                       time_to_detect_s: 180
                       time_to_resolve_s: 120
                       assertions: null
+                      severity: critical
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4255,6 +4278,7 @@ paths:
                   availability_target: '99.5'
                   timeout_s: 10
                   interval_s: 60
+                  severity: warning
                 summary: erp-login, in a team
         required: true
       security:
@@ -4291,6 +4315,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: null
@@ -4330,6 +4355,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: warning
                     is_public: false
                     created_at: '2026-12-01T10:15:02Z'
                     last_checked_at: null
@@ -4647,6 +4673,7 @@ paths:
                       time_to_detect_s: 180
                       time_to_resolve_s: 120
                       assertions: null
+                      severity: critical
                       is_public: true
                       created_at: '2026-11-25T09:00:00Z'
                       last_checked_at: '2026-11-25T09:41:00Z'
@@ -4798,6 +4825,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -4895,6 +4923,8 @@ paths:
 
         Availability target: `availability_target`, a percent from 90 to 99.999, is what the reliability report judges this monitor by; `null` removes it. Its team's target does not apply to it. A change is dated from the next UTC day, `availability_target_from`; the last one of a day replaces those before it, and sending the target in force cancels it.
 
+        Severity: `severity` applies to the incidents that open after the change; one already open keeps its own. The organization's routes read it: lowering it can take the monitor's alerts away from a destination that gets only the more severe.
+
         Around a deploy: before it, send `maintenance_until`, a time in the future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks go on and are recorded as run during maintenance, which uptime leaves out, and no incident opens until then. An incident open since before the window still resolves when checks pass, and its checks still count in uptime: an outage that began before the window is still an outage. One opened by hand during the window stays open until it ends. After the window, an incident opens once checks made after it fail, as many as always. After the deploy, send `null` to end it sooner.
 
         A member of the monitor's team may set an end at most 24 hours after the window's start, `maintenance_started_at`, which moving the end keeps: renewing a window does not go past it. A later end needs the lead of the team, an admin or the owner. Anyone who may change the monitor may shorten or end any window. Nobody sets an end more than 92 days from now.
@@ -4953,6 +4983,10 @@ paths:
                 value:
                   degraded_latency_ms: 1500
                 summary: slow above 1.5 s
+              NotWorthWakingAnyone:
+                value:
+                  severity: info
+                summary: not worth waking anyone
               A99.9%Target:
                 value:
                   availability_target: '99.9'
@@ -4991,6 +5025,7 @@ paths:
                     time_to_detect_s: 900
                     time_to_resolve_s: 600
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5423,6 +5458,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5634,6 +5670,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -5856,6 +5893,7 @@ paths:
                     time_to_detect_s: 180
                     time_to_resolve_s: 120
                     assertions: null
+                    severity: critical
                     is_public: true
                     created_at: '2026-11-25T09:00:00Z'
                     last_checked_at: '2026-11-25T09:41:00Z'
@@ -7257,6 +7295,944 @@ paths:
           description: 'No such organization, or the caller is not a member of it:
             both answer the same status, body and headers. Or no such monitor in this
             organization.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/routes/:
+    get:
+      operationId: routes_list
+      description: 'Which alerts go to which destination, oldest route first. When
+        an incident opens, each enabled route whose filters all match it sends it
+        to its destination, if that one is active; a destination several routes match
+        is told once. How the incident ended goes to whoever was told it opened, whatever
+        the routes say by then. Pages: `?after=<last id>&limit=`; follow `next` until
+        it is null. For the owner and admins; the role is checked before any lookup
+        or body. An API key gets 403 `key_not_allowed`.'
+      summary: List the routes
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: query
+        name: after
+        schema:
+          type: integer
+          minimum: 0
+        description: 'The page after this route id: `0`, or none, for the first.'
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          default: 20
+        description: Routes per page, 20 unless given. Above 100 counts as 100; 0,
+          a negative number or not a number counts as 20.
+      tags:
+      - routes
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoutePage'
+              examples:
+                EverythingToOne,TheCriticalToAnother,AndOneSwitchedOffByAPurge:
+                  value:
+                    next: null
+                    results:
+                    - id: 12
+                      layer: organization
+                      destination:
+                        id: 6
+                        name: general
+                        usable: true
+                      monitor_id: null
+                      contact_id: null
+                      incident_kind: null
+                      min_severity: info
+                      enabled: true
+                      disabled_reason: null
+                      is_default: true
+                      created_at: '2027-01-11T09:00:00Z'
+                    - id: 13
+                      layer: organization
+                      destination:
+                        id: 7
+                        name: On-call
+                        usable: true
+                      monitor_id: null
+                      contact_id: null
+                      incident_kind: null
+                      min_severity: critical
+                      enabled: true
+                      disabled_reason: null
+                      is_default: false
+                      created_at: '2027-01-11T09:00:00Z'
+                    - id: 14
+                      layer: organization
+                      destination:
+                        id: 6
+                        name: general
+                        usable: true
+                      monitor_id: null
+                      contact_id: null
+                      incident_kind: null
+                      min_severity: info
+                      enabled: false
+                      disabled_reason: target_purged
+                      is_default: false
+                      created_at: '2027-01-11T09:00:00Z'
+                  summary: Everything to one, the critical to another, and one switched
+                    off by a purge
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                BadAfter:
+                  value:
+                    after:
+                    - Must be the id of the last row seen, or 0 to start.
+                  summary: bad after
+          description: '`after` is not a number of 0 or more.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    post:
+      operationId: routes_create
+      description: Sends the alerts that match all the filters given to one destination;
+        with no filter, every alert. It applies to the incidents that open from then
+        on. An organization has at most 200 routes by default. For the owner and admins;
+        the role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.
+      summary: Add a route
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      tags:
+      - routes
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RouteWriteRequest'
+            examples:
+              Everything:
+                value:
+                  destination_id: 6
+                summary: everything
+              CriticalOnly:
+                value:
+                  destination_id: 7
+                  min_severity: critical
+                summary: critical only
+              OneMonitor,WhenItIsDown:
+                value:
+                  destination_id: 7
+                  monitor_id: 5
+                  incident_kind: availability
+                summary: one monitor, when it is down
+        required: true
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Route'
+              examples:
+                CriticalOnly:
+                  value:
+                    id: 13
+                    layer: organization
+                    destination:
+                      id: 7
+                      name: On-call
+                      usable: true
+                    monitor_id: null
+                    contact_id: null
+                    incident_kind: null
+                    min_severity: critical
+                    enabled: true
+                    disabled_reason: null
+                    is_default: false
+                    created_at: '2027-01-11T09:00:00Z'
+                  summary: critical only
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                UnknownDestination:
+                  value:
+                    destination_id:
+                    - No destination of this organization has this id.
+                  summary: unknown destination
+                UnknownMonitor:
+                  value:
+                    monitor_id:
+                    - No monitor of this organization has this id.
+                  summary: unknown monitor
+                NotAMember:
+                  value:
+                    contact_id:
+                    - Membership 99 is not an active member of this organization.
+                  summary: not a member
+                UnknownSeverity:
+                  value:
+                    min_severity:
+                    - '"fatal" is not a valid choice.'
+                  summary: unknown severity
+          description: '`destination_id` is missing, or no live destination of this
+            organization has it; no live monitor has `monitor_id`; `contact_id` is
+            no active member''s; or a value is not one of its field''s.'
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NotFound:
+                  value:
+                    detail: Not found.
+                  summary: not found
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers.'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LimitReached'
+              examples:
+                LimitReached:
+                  value:
+                    detail: This organization has reached its limit of 200 for max_organization_routes.
+                    code: limit_reached
+                    limit: max_organization_routes
+                    value: 200
+                  summary: limit reached
+          description: 'The organization has as many routes as it may: delete one
+            first.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/routes/{id}/:
+    get:
+      operationId: routes_retrieve
+      description: One of the organization's routes. For the owner and admins; the
+        role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.
+      summary: Read a route
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The route's `id`, from `GET /t/<slug>/routes/`.
+        required: true
+        examples:
+          '12':
+            value: 12
+      tags:
+      - routes
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Route'
+              examples:
+                CriticalOnly:
+                  value:
+                    id: 13
+                    layer: organization
+                    destination:
+                      id: 7
+                      name: On-call
+                      usable: true
+                    monitor_id: null
+                    contact_id: null
+                    incident_kind: null
+                    min_severity: critical
+                    enabled: true
+                    disabled_reason: null
+                    is_default: false
+                    created_at: '2027-01-11T09:00:00Z'
+                  summary: critical only
+          description: ''
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoRoute:
+                  value:
+                    detail: Route 12 not found.
+                  summary: no route
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no route of this organization
+            has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    patch:
+      operationId: routes_partial_update
+      description: 'Changes the fields sent, the others stay. It applies to the incidents
+        that open from then on. A route Pulse switched off because the monitor it
+        named was purged (`disabled_reason` `target_purged`) is enabled only with
+        `monitor_id` in the same request, null for every monitor: enabled as it is,
+        it would send every monitor''s alerts there. Nothing refuses to change or
+        delete the last route without filters; `GET /t/<slug>/` then warns. For the
+        owner and admins; the role is checked before any lookup or body. An API key
+        gets 403 `key_not_allowed`.'
+      summary: Change a route
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The route's `id`, from `GET /t/<slug>/routes/`.
+        required: true
+        examples:
+          '12':
+            value: 12
+      tags:
+      - routes
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedRouteWriteRequest'
+            examples:
+              SwitchItOff:
+                value:
+                  enabled: false
+                summary: switch it off
+              EnableOneAPurgeSwitchedOff,ForAnotherMonitor:
+                value:
+                  enabled: true
+                  monitor_id: 5
+                summary: enable one a purge switched off, for another monitor
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Route'
+              examples:
+                CriticalOnly:
+                  value:
+                    id: 13
+                    layer: organization
+                    destination:
+                      id: 7
+                      name: On-call
+                      usable: true
+                    monitor_id: null
+                    contact_id: null
+                    incident_kind: null
+                    min_severity: critical
+                    enabled: true
+                    disabled_reason: null
+                    is_default: false
+                    created_at: '2027-01-11T09:00:00Z'
+                  summary: critical only
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+              examples:
+                UnknownDestination:
+                  value:
+                    destination_id:
+                    - No destination of this organization has this id.
+                  summary: unknown destination
+                UnknownMonitor:
+                  value:
+                    monitor_id:
+                    - No monitor of this organization has this id.
+                  summary: unknown monitor
+                NotAMember:
+                  value:
+                    contact_id:
+                    - Membership 99 is not an active member of this organization.
+                  summary: not a member
+                UnknownSeverity:
+                  value:
+                    min_severity:
+                    - '"fatal" is not a valid choice.'
+                  summary: unknown severity
+                LostItsTarget:
+                  value:
+                    monitor_id:
+                    - Pulse switched this route off because the monitor it named was
+                      purged. To enable it, send the monitor_id it is for, or null
+                      for every monitor.
+                  summary: lost its target
+          description: As on create; or a route switched off by a purge was enabled
+            without saying what it is for.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoRoute:
+                  value:
+                    detail: Route 12 not found.
+                  summary: no route
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no route of this organization
+            has this id.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+    delete:
+      operationId: routes_destroy
+      description: Its destination stays, and gets only what its other routes send.
+        Alerts already being sent are not stopped. For the owner and admins; the role
+        is checked before any lookup or body. An API key gets 403 `key_not_allowed`.
+      summary: Delete a route
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The route's `id`, from `GET /t/<slug>/routes/`.
+        required: true
+        examples:
+          '12':
+            value: 12
+      tags:
+      - routes
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: No response body
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoRoute:
+                  value:
+                    detail: Route 12 not found.
+                  summary: no route
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no route of this organization
+            has this id.'
         '429':
           headers:
             Retry-After:
@@ -10103,11 +11079,11 @@ paths:
   /t/{slug}/destinations/:
     get:
       operationId: destinations_list
-      description: 'Where the organization''s alerts go, oldest first, deleted ones
-        left out. Never a sealed URL or a secret: a webhook''s and a Slack destination''s
-        URL show only their scheme and host. Pages: `?after=<last id>&limit=`; follow
-        `next` until it is null. For the owner and admins; the role is checked before
-        any lookup or body. An API key gets 403 `key_not_allowed`.'
+      description: 'Where the organization''s alerts can go, by its routes, oldest
+        first, deleted ones left out. Never a sealed URL or a secret: a webhook''s
+        and a Slack destination''s URL show only their scheme and host. Pages: `?after=<last
+        id>&limit=`; follow `next` until it is null. For the owner and admins; the
+        role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.'
       summary: List the destinations
       parameters:
       - in: path
@@ -10170,6 +11146,7 @@ paths:
                       status_reason: ''
                       secret_created_at: '2026-12-14T09:00:00Z'
                       created_at: '2026-12-14T09:00:00Z'
+                      routed: true
                       last_ping:
                         at: '2026-12-14T09:00:01Z'
                         status_code: 200
@@ -10191,6 +11168,7 @@ paths:
                       status_reason: ''
                       secret_created_at: null
                       created_at: '2026-12-14T09:00:00Z'
+                      routed: true
                       last_ping:
                         at: '2026-12-14T09:00:01Z'
                         status_code: 404
@@ -10212,6 +11190,7 @@ paths:
                       status_reason: ''
                       secret_created_at: null
                       created_at: '2026-12-14T09:00:00Z'
+                      routed: false
                       last_ping: null
                       health:
                         state: untested
@@ -10328,14 +11307,10 @@ paths:
             `limit` for any key.
     post:
       operationId: destinations_create
-      description: 'A `webhook` (`url`), a `slack` incoming webhook (`url`) or an
-        `email` address (`to`). A URL must be http or https on a public address, judged
-        as monitors'' are, and is kept sealed; a Slack URL must start with this Pulse''s
-        Slack base and have three parts. A webhook''s signing secret is in `secret`,
-        in this answer only. Email needs mail set up on this Pulse. Needs a recent
-        password, asked before the body is read: a new destination receives every
-        alert. For the owner and admins; the role is checked before any lookup or
-        body. An API key gets 403 `key_not_allowed`.'
+      description: |-
+        A `webhook` (`url`), a `slack` incoming webhook (`url`) or an `email` address (`to`). A URL must be http or https on a public address, judged as monitors' are, and is kept sealed; a Slack URL must start with this Pulse's Slack base and have three parts. A webhook's signing secret is in `secret`, in this answer only. Email needs mail set up on this Pulse. Needs a recent password, asked before the body is read: it adds a receiver.
+
+        The organization's first live destination gets a route without filters, so it receives every alert. A later one is silent: it gets a test and no alert until a route names it (`POST /t/<slug>/routes/` with its `id` as `destination_id`). `routed` in the answer says which, and so does the test. For the owner and admins; the role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.
       summary: Add a destination
       parameters:
       - in: path
@@ -10408,6 +11383,7 @@ paths:
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
                     created_at: '2026-12-14T09:00:00Z'
+                    routed: true
                     last_ping:
                       at: '2026-12-14T09:00:01Z'
                       status_code: 200
@@ -10433,6 +11409,7 @@ paths:
                     status_reason: ''
                     secret_created_at: null
                     created_at: '2026-12-14T09:00:00Z'
+                    routed: true
                     last_ping:
                       at: '2026-12-14T09:00:01Z'
                       status_code: 404
@@ -10458,6 +11435,7 @@ paths:
                     status_reason: ''
                     secret_created_at: null
                     created_at: '2026-12-14T09:00:00Z'
+                    routed: false
                     last_ping: null
                     health:
                       state: untested
@@ -10589,13 +11567,23 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/DestinationNotAdded'
               examples:
                 NameTaken:
                   value:
                     detail: A destination named "On-call" exists.
                   summary: name taken
-          description: A live destination of the organization has this name.
+                LimitReached:
+                  value:
+                    detail: This organization has reached its limit of 40 for max_organization_destinations.
+                    code: limit_reached
+                    limit: max_organization_destinations
+                    value: 40
+                  summary: limit reached
+          description: 'A live destination of the organization has this name. `limit_reached`:
+            the organization has as many live destinations as it may, 40 by default
+            (`max_organization_destinations`), or, for its first one, as many routes
+            (`max_organization_routes`): delete one first.'
         '429':
           headers:
             Retry-After:
@@ -10724,6 +11712,7 @@ paths:
                       status_reason: ''
                       secret_created_at: '2026-12-14T09:00:00Z'
                       created_at: '2026-12-14T09:00:00Z'
+                      routed: true
                       last_ping:
                         at: '2026-12-14T09:00:01Z'
                         status_code: 200
@@ -10906,6 +11895,7 @@ paths:
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
                     created_at: '2026-12-14T09:00:00Z'
+                    routed: true
                     last_ping:
                       at: '2026-12-14T09:00:01Z'
                       status_code: 200
@@ -11061,8 +12051,9 @@ paths:
         schema:
           type: boolean
           default: false
-        description: '`true` to go ahead while the destination has open incidents;
-          without it, 409 `open_incidents`.'
+        description: '`true` to go ahead while the destination has open incidents,
+          or to delete one an enabled route names; without it, 409 `open_incidents`
+          or `destination_in_use`.'
       tags:
       - destinations
       requestBody:
@@ -11106,6 +12097,7 @@ paths:
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
                     created_at: '2026-12-14T09:00:00Z'
+                    routed: true
                     last_ping:
                       at: '2026-12-14T09:00:01Z'
                       status_code: 200
@@ -11263,6 +12255,8 @@ paths:
                       to go ahead.
                     code: open_incidents
                     count: 2
+                    routes: 1
+                    fallback_routes: 0
                   summary: open incidents
           description: 'A live destination of the organization has this name, or a
             new URL was sent for a webhook whose sealed URL no configured key opens:
@@ -11335,9 +12329,10 @@ paths:
       description: 'It stops receiving anything and can be restored until `purge_after`,
         `PULSE_GRACE_DAYS` later; its deliveries not yet sent are skipped, and restoring
         it brings none back. Needs a recent password, asked before the lookup. Order
-        of answers: 403 `reauth_required`, then 400 for `confirm`, then 404, then
-        409 `open_incidents`. No body. For the owner and admins; the role is checked
-        before any lookup or body. An API key gets 403 `key_not_allowed`.'
+        of answers: 403 `reauth_required`, then 404, then 400 for `confirm`, then
+        409 `open_incidents`, then 409 `destination_in_use`, both only without `?confirm=true`.
+        No body. For the owner and admins; the role is checked before any lookup or
+        body. An API key gets 403 `key_not_allowed`.'
       summary: Delete a destination
       parameters:
       - in: path
@@ -11370,8 +12365,9 @@ paths:
         schema:
           type: boolean
           default: false
-        description: '`true` to go ahead while the destination has open incidents;
-          without it, 409 `open_incidents`.'
+        description: '`true` to go ahead while the destination has open incidents,
+          or to delete one an enabled route names; without it, 409 `open_incidents`
+          or `destination_in_use`.'
       tags:
       - destinations
       security:
@@ -11476,7 +12472,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OpenIncidents'
+                $ref: '#/components/schemas/NeedsConfirm'
               examples:
                 OpenIncidents:
                   value:
@@ -11484,11 +12480,24 @@ paths:
                       to go ahead.
                     code: open_incidents
                     count: 2
+                    routes: 1
+                    fallback_routes: 0
                   summary: open incidents
+                DestinationInUse:
+                  value:
+                    detail: 3 routes send alerts to this destination. Send ?confirm=true
+                      to go ahead.
+                    code: destination_in_use
+                    count: 0
+                    routes: 3
+                    fallback_routes: 1
+                  summary: destination in use
           description: '`open_incidents`: the destination was told of incidents that
             have not ended, and the change would send their end elsewhere or nowhere;
             `count` says how many. Send the request again with `?confirm=true` to
-            go ahead.'
+            go ahead. `destination_in_use`: no incident is open, and enabled routes
+            send to it (`routes`, `fallback_routes` of them fallback): what they match
+            may then reach nobody. They stay, and send to it again once it is restored.'
         '429':
           headers:
             Retry-After:
@@ -11524,11 +12533,12 @@ paths:
       operationId: destinations_ping
       description: 'Queues one test message to an active destination and answers 202
         at once; the worker sends it the way it sends alerts (a webhook a signed `ping`
-        event, Slack and mail a line naming the destination) and writes the result
-        on the destination: `last_ping`, and `health`. Nothing appears in the delivery
-        log. A new destination is tested once by itself. At most 1 test of a destination
-        a clock minute and 10 a clock hour. No body. For the owner and admins; the
-        role is checked before any lookup or body. An API key gets 403 `key_not_allowed`.'
+        event, Slack and mail a line naming the destination, each with whether a route
+        sends it alerts) and writes the result on the destination: `last_ping`, and
+        `health`. Nothing appears in the delivery log. A new destination is tested
+        once by itself. At most 1 test of a destination a clock minute and 10 a clock
+        hour. No body. For the owner and admins; the role is checked before any lookup
+        or body. An API key gets 403 `key_not_allowed`.'
       summary: Send a destination a test
       parameters:
       - in: path
@@ -11707,10 +12717,10 @@ paths:
   /t/{slug}/destinations/{id}/restore/:
     post:
       operationId: destinations_restore
-      description: Back as it was when deleted, an inactive one inactive. Until its
-        `purge_after`; after that, 404. Needs a recent password, asked before the
-        lookup. No body. For the owner and admins; the role is checked before any
-        lookup or body. An API key gets 403 `key_not_allowed`.
+      description: Back as it was when deleted, an inactive one inactive, its routes
+        with it. Until its `purge_after`; after that, 404. Needs a recent password,
+        asked before the lookup. No body. For the owner and admins; the role is checked
+        before any lookup or body. An API key gets 403 `key_not_allowed`.
       summary: Restore a deleted destination
       parameters:
       - in: path
@@ -11767,6 +12777,7 @@ paths:
                     status_reason: ''
                     secret_created_at: '2026-12-14T09:00:00Z'
                     created_at: '2026-12-14T09:00:00Z'
+                    routed: true
                     last_ping:
                       at: '2026-12-14T09:00:01Z'
                       status_code: 200
@@ -11863,13 +12874,23 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/DestinationNotAdded'
               examples:
                 NameTaken:
                   value:
                     detail: A destination named "On-call" exists.
                   summary: name taken
-          description: A live destination of the organization has this name.
+                LimitReached:
+                  value:
+                    detail: This organization has reached its limit of 40 for max_organization_destinations.
+                    code: limit_reached
+                    limit: max_organization_destinations
+                    value: 40
+                  summary: limit reached
+          description: 'A live destination of the organization has this name. `limit_reached`:
+            the organization has as many live destinations as it may, 40 by default
+            (`max_organization_destinations`), or, for its first one, as many routes
+            (`max_organization_routes`): delete one first.'
         '429':
           headers:
             Retry-After:
@@ -13458,6 +14479,12 @@ components:
           type: string
           format: date-time
           readOnly: true
+        routed:
+          type: boolean
+          readOnly: true
+          description: 'Whether an enabled route names it. `false`: it gets its tests
+            and no alert, until one does (`POST /t/<slug>/routes/`). `true` says nothing
+            of that route''s filters, nor of `status`.'
         last_ping:
           allOf:
           - $ref: '#/components/schemas/DestinationPing'
@@ -13490,6 +14517,7 @@ components:
       - layer
       - name
       - purge_after
+      - routed
       - secret_created_at
       - status
       - status_reason
@@ -13642,6 +14670,13 @@ components:
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'How much an incident of it matters: `info`, `warning` or `critical`
+            (a new monitor''s, unless sent). An incident keeps the one its monitor
+            had when it opened. The organization''s routes can send only the more
+            severe to a destination.'
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -13738,6 +14773,7 @@ components:
       - name
       - next_check_at
       - purge_after
+      - severity
       - stale
       - state
       - team
@@ -14202,6 +15238,12 @@ components:
           type: string
           format: date-time
           readOnly: true
+        routed:
+          type: boolean
+          readOnly: true
+          description: 'Whether an enabled route names it. `false`: it gets its tests
+            and no alert, until one does (`POST /t/<slug>/routes/`). `true` says nothing
+            of that route''s filters, nor of `status`.'
         last_ping:
           allOf:
           - $ref: '#/components/schemas/DestinationPing'
@@ -14221,6 +15263,7 @@ components:
       - last_ping
       - layer
       - name
+      - routed
       - secret_created_at
       - status
       - status_reason
@@ -14230,7 +15273,7 @@ components:
     DestinationChangeConflict:
       anyOf:
       - $ref: '#/components/schemas/Error'
-      - $ref: '#/components/schemas/OpenIncidents'
+      - $ref: '#/components/schemas/NeedsConfirm'
     DestinationCreateRequest:
       type: object
       properties:
@@ -14296,6 +15339,10 @@ components:
       - failing
       - untested
       type: string
+    DestinationNotAdded:
+      anyOf:
+      - $ref: '#/components/schemas/Error'
+      - $ref: '#/components/schemas/LimitReached'
     DestinationPage:
       type: object
       properties:
@@ -14351,6 +15398,11 @@ components:
       - webhook
       - slack
       - email
+      type: string
+    DisabledReasonEnum:
+      enum:
+      - target_purged
+      - contact_removed
       type: string
     EndedStatusEnum:
       enum:
@@ -14857,6 +15909,12 @@ components:
       - ok
       - outcome
       - status_code
+    LayerEnum:
+      enum:
+      - organization
+      - personal
+      - monitor
+      type: string
     LimitReached:
       type: object
       description: 'A limit of the organization is reached: which, and its value.'
@@ -15147,6 +16205,13 @@ components:
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'How much an incident of it matters: `info`, `warning` or `critical`
+            (a new monitor''s, unless sent). An incident keeps the one its monitor
+            had when it opened. The organization''s routes can send only the more
+            severe to a destination.'
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -15227,6 +16292,7 @@ components:
       - method
       - name
       - next_check_at
+      - severity
       - stale
       - state
       - team
@@ -15382,6 +16448,13 @@ components:
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'How much an incident of it matters: `info`, `warning` or `critical`
+            (a new monitor''s, unless sent). An incident keeps the one its monitor
+            had when it opened. The organization''s routes can send only the more
+            severe to a destination.'
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -15431,6 +16504,31 @@ components:
             null for organization level, in no team.
       required:
       - team_id
+    NeedsConfirm:
+      type: object
+      description: The 409 of a change that goes ahead only with `?confirm=true`.
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+          description: '`open_incidents` or `destination_in_use`.'
+        count:
+          type: integer
+          description: The incidents this destination was told of and not yet told
+            the end of; 0 with `destination_in_use`.
+        routes:
+          type: integer
+          description: The enabled routes that send to this destination.
+        fallback_routes:
+          type: integer
+          description: How many of `routes` are fallback routes.
+      required:
+      - code
+      - count
+      - detail
+      - fallback_routes
+      - routes
     NewApiKey:
       type: object
       description: 'The key just made, and the key itself: shown in this answer only.'
@@ -15532,6 +16630,12 @@ components:
           type: string
           format: date-time
           readOnly: true
+        routed:
+          type: boolean
+          readOnly: true
+          description: 'Whether an enabled route names it. `false`: it gets its tests
+            and no alert, until one does (`POST /t/<slug>/routes/`). `true` says nothing
+            of that route''s filters, nor of `status`.'
         last_ping:
           allOf:
           - $ref: '#/components/schemas/DestinationPing'
@@ -15557,6 +16661,7 @@ components:
       - last_ping
       - layer
       - name
+      - routed
       - secret
       - secret_created_at
       - status
@@ -15626,28 +16731,11 @@ components:
       required:
       - email
       - role
-    OpenIncidents:
-      type: object
-      description: The 409 of a destination with open incidents.
-      properties:
-        detail:
-          type: string
-        code:
-          type: string
-          description: '`open_incidents`.'
-        count:
-          type: integer
-          description: The incidents this destination was told of and not yet told
-            the end of.
-      required:
-      - code
-      - count
-      - detail
     Organization:
       type: object
       description: |-
         The organization as you see it: its public id, slug and name, your role and
-        your teams, and when it was created.
+        your teams, when it was created, and its warnings.
       properties:
         organization_id:
           type: string
@@ -15683,6 +16771,13 @@ components:
           readOnly: true
           description: The teams you are in, by name, with your role in each. `[]`
             for none.
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrganizationWarning'
+          readOnly: true
+          description: What needs an owner or admin; every member and API key sees
+            it. `[]` for none.
       required:
       - created_at
       - name
@@ -15690,6 +16785,7 @@ components:
       - role
       - slug
       - teams
+      - warnings
     OrganizationMember:
       type: object
       description: A person in the organization, their role there, and who invited
@@ -15750,6 +16846,21 @@ components:
       - next
       - previous
       - results
+    OrganizationWarning:
+      type: object
+      description: Something in the organization that needs an owner or admin.
+      properties:
+        code:
+          type: string
+          description: '`no_default_destination`: no active destination has an enabled
+            route without filters, so an alert that matches no other route goes to
+            nobody. Values may be added.'
+        detail:
+          type: string
+          description: The same in words.
+      required:
+      - code
+      - detail
     OutcomeCounts:
       type: object
       description: |-
@@ -15918,6 +17029,13 @@ components:
             asks for JSON, ignores the status code and passes only if every key has
             its value. A body over 1 MiB, decompressed, fails: only its first MiB
             is read. null: judge by `expected_status`.'
+        severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'How much an incident of it matters: `info`, `warning` or `critical`
+            (a new monitor''s, unless sent). An incident keeps the one its monitor
+            had when it opened. The organization''s routes can send only the more
+            severe to a destination.'
         is_public:
           type: boolean
           description: Shown on the organization's public status page, with the incidents
@@ -15935,6 +17053,39 @@ components:
             hours after the window''s start (`maintenance_started_at`), and shorten
             or end any window; its lead, an admin or the owner, further; nobody more
             than 92 days from now.'
+    PatchedRouteWriteRequest:
+      type: object
+      description: |-
+        A route: its destination and any filters. An incident must match them all;
+        one left out matches any.
+      properties:
+        destination_id:
+          type: integer
+          description: One of the organization's destinations, from `GET /t/<slug>/destinations/`;
+            an inactive one is accepted, and gets nothing until it is active.
+        monitor_id:
+          type: integer
+          nullable: true
+          description: Only this monitor's incidents; null for any. To enable a route
+            with `disabled_reason` `target_purged`, send it in the same request.
+        contact_id:
+          type: integer
+          nullable: true
+          description: Only monitors whose contact, when the incident opens, is this
+            active membership (`GET /t/<slug>/members/`); null for any.
+        incident_kind:
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          nullable: true
+          description: Only incidents of this kind; null for any.
+        min_severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'Only incidents at least this severe: `warning` takes `warning`
+            and `critical`; `info` takes any.'
+        enabled:
+          type: boolean
+          description: 'false: it sends nothing. true on a new route.'
     PatchedTeamRequest:
       type: object
       description: What a change to a team may send.
@@ -16752,6 +17903,145 @@ components:
       - email
       - id
       - role
+    Route:
+      type: object
+      description: Sends the alerts that match all its filters to one destination.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        layer:
+          allOf:
+          - $ref: '#/components/schemas/LayerEnum'
+          readOnly: true
+          description: 'Whose it is: `organization` for every route here.'
+        destination:
+          allOf:
+          - $ref: '#/components/schemas/RouteDestination'
+          readOnly: true
+        monitor_id:
+          type: integer
+          nullable: true
+          readOnly: true
+          description: Only this monitor's incidents; null for any.
+        contact_id:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: Only monitors whose contact, when the incident opens, is this
+            membership; null for any.
+        incident_kind:
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          readOnly: true
+          nullable: true
+          description: Only incidents of this kind; null for any.
+        min_severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          readOnly: true
+          description: Only incidents at least this severe; `info` for any.
+        enabled:
+          type: boolean
+          readOnly: true
+          description: 'false: it sends nothing.'
+        disabled_reason:
+          allOf:
+          - $ref: '#/components/schemas/DisabledReasonEnum'
+          readOnly: true
+          nullable: true
+          description: 'Why Pulse switched it off: `target_purged`, the monitor it
+            named was removed for good. null when Pulse did not. Values may be added.'
+        is_default:
+          type: boolean
+          readOnly: true
+          description: 'Whether it sends every alert: enabled, no filter, and its
+            destination active and not deleted.'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - contact_id
+      - created_at
+      - destination
+      - disabled_reason
+      - enabled
+      - id
+      - incident_kind
+      - is_default
+      - layer
+      - min_severity
+      - monitor_id
+    RouteDestination:
+      type: object
+      description: Where a route sends.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        name:
+          type: string
+          readOnly: true
+        usable:
+          type: boolean
+          readOnly: true
+          description: 'Whether it can be sent to: active and not deleted. false:
+            this route sends nothing until it is, or until it names another one.'
+      required:
+      - id
+      - name
+      - usable
+    RoutePage:
+      type: object
+      description: A page of routes, by id.
+      properties:
+        next:
+          type: string
+          format: uri
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Route'
+      required:
+      - next
+      - results
+    RouteWriteRequest:
+      type: object
+      description: |-
+        A route: its destination and any filters. An incident must match them all;
+        one left out matches any.
+      properties:
+        destination_id:
+          type: integer
+          description: One of the organization's destinations, from `GET /t/<slug>/destinations/`;
+            an inactive one is accepted, and gets nothing until it is active.
+        monitor_id:
+          type: integer
+          nullable: true
+          description: Only this monitor's incidents; null for any. To enable a route
+            with `disabled_reason` `target_purged`, send it in the same request.
+        contact_id:
+          type: integer
+          nullable: true
+          description: Only monitors whose contact, when the incident opens, is this
+            active membership (`GET /t/<slug>/members/`); null for any.
+        incident_kind:
+          allOf:
+          - $ref: '#/components/schemas/KindEnum'
+          nullable: true
+          description: Only incidents of this kind; null for any.
+        min_severity:
+          allOf:
+          - $ref: '#/components/schemas/SeverityEnum'
+          description: 'Only incidents at least this severe: `warning` takes `warning`
+            and `critical`; `info` takes any.'
+        enabled:
+          type: boolean
+          description: 'false: it sends nothing. true on a new route.'
+      required:
+      - destination_id
     Session:
       type: object
       description: 'One open session: a login, on one device or client, until it is
@@ -16794,6 +18084,12 @@ components:
       - id
       - label
       - last_used_at
+    SeverityEnum:
+      enum:
+      - info
+      - warning
+      - critical
+      type: string
     SignedUp:
       type: object
       description: The new account, and the organization it now owns or the invite's
@@ -17456,6 +18752,8 @@ tags:
   description: Keys that scripts use instead of a person's token.
 - name: destinations
   description: 'Where an organization''s alerts go: webhooks, Slack and email.'
+- name: routes
+  description: Which alerts go to which destination.
 - name: deliveries
   description: What was sent to each destination, each attempt, and what was not sent.
 - name: status

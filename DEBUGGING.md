@@ -570,7 +570,9 @@ docker compose logs worker | grep "purge"
   before it: that monitor's transaction rolled back; the others were purged.
 
 An emptied destination (`purged_at` set) that stays is not stuck: it is kept, by
-name, while a delivery names it (docs/OPERATIONS.md, _The purge_).
+name, while a delivery or a route names it (docs/OPERATIONS.md, _The purge_). An
+owner or admin finds the routes in `GET /t/<slug>/routes/`, by its `destination`, and
+deletes them; the deliveries stay until their retention, which is not built yet.
 
 To see what the next run would do, without changing anything: `make
 purge-dry-run`. To run it now: `make purge` (docs/OPERATIONS.md, _The purge_).
@@ -752,7 +754,8 @@ error.
 
 ## An alert did not reach a destination
 
-First, the destination's `health` (`GET /t/<slug>/destinations/<id>/`, owner or
+First, its `routed`: `false`, no enabled route names it, so it gets its tests and no
+alert (README, _Alert routes_). Then its `health` (`GET /t/<slug>/destinations/<id>/`, owner or
 admin): `failing` with its `reason` says how the last attempt or test failed and
 `since` since when; `POST /t/<slug>/destinations/<id>/ping/` sends it a test, whose
 result shows as `last_ping` a few seconds later (README, _Alert destinations_). A
@@ -788,8 +791,10 @@ SELECT a.id, a.kind, a.incident_id, a.notification_id, count(d.id) AS deliveries
 ```
 
 One line per alert, newest first, with how many deliveries its notification has.
-`deliveries` 0 on an `opened`: the organization had no usable destination then,
-so nobody was told (README, _Alert destinations_). 0 on a `resolved` or `closed`:
+`deliveries` 0 on an `opened`: no route sent it to a usable destination, so nobody was
+told. The line `alert_not_routed` has the reason (`destination_not_usable`: a route
+matched, and its `destination.usable` is `false`), `GET /t/<slug>/` a warning while no
+route takes everything, and `GET /t/<slug>/routes/` lists them (README, _Alert routes_). 0 on a `resolved` or `closed`:
 no destination was told its opening, as for an incident open across the upgrade
 to destinations. `notification_id` empty: an alert of the previous release, which
 it sent itself to `PULSE_WEBHOOK_URL`.

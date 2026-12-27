@@ -7,8 +7,9 @@ from django.db import transaction
 
 from accounts.models import User
 from core import mail
+from monitors import routes
 from monitors import services as monitors
-from monitors.models import Monitor
+from monitors.models import AlertRoute, Monitor
 from notifications import services as notifications
 from notifications.models import Destination
 from orgs import lookup, members, services
@@ -138,9 +139,15 @@ class Command(BaseCommand):
                 if fields["type"] == "email" and not mail.mail_on():
                     self.stdout.write("  destination 'on-call' left out: mail is off")
                     continue
-                created = notifications.create_destination(
-                    Actor.of(owner, SecondFactor.PROVEN), fields
-                )
+                actor = Actor.of(owner, SecondFactor.PROVEN)
+                created = notifications.create_destination(actor, fields)
+                # The first has its route: each of the demo's hears everything.
+                if not AlertRoute.objects.filter(
+                    destination=created.destination
+                ).exists():
+                    routes.create_route(
+                        actor, {"destination_id": created.destination.pk}
+                    )
                 self.stdout.write(f"  destination {fields['name']!r}")
                 if created.secret is not None:
                     self._inbox(f"{slug}-general", created.secret)

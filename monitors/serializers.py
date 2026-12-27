@@ -28,6 +28,7 @@ from .models import (
     CheckOutcome,
     Incident,
     Monitor,
+    Severity,
     StatusClass,
 )
 from .reliability import WINDOWS_DAYS as RELIABILITY_DAYS
@@ -126,6 +127,19 @@ MAX_ASSERTIONS_BYTES = 2048  # docs/adr/0023-json-assertions.md, amended 2026-12
 )
 class AssertionsField(serializers.JSONField):
     """Any JSON here; validate_assertions refuses all but a flat object of strings."""
+
+
+class SeverityField(serializers.ChoiceField):
+    """A Severity, stored as a number, by its name."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(choices=[(name, name) for name in Severity.labels], **kwargs)
+
+    def to_internal_value(self, data: Any) -> Severity:  # type: ignore[override]
+        return Severity[super().to_internal_value(data).upper()]
+
+    def to_representation(self, value: int) -> str:  # type: ignore[override]
+        return str(Severity(value).label)
 
 
 class ListInEveryWrite(serializers.ListField):
@@ -243,6 +257,14 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
         "timeout."
     )
 
+    severity = SeverityField(
+        required=False,
+        help_text="How much an incident of it matters: `info`, `warning` or "
+        "`critical` (a new monitor's, unless sent). An incident keeps the one its "
+        "monitor had when it opened. The organization's routes can send only the "
+        "more severe to a destination.",
+    )
+
     state = serializers.SerializerMethodField(help_text=STATE_HELP)
     stale = serializers.SerializerMethodField(help_text=STALE_HELP)
 
@@ -289,6 +311,7 @@ class MonitorSerializer(serializers.ModelSerializer[Monitor]):
             "time_to_detect_s",
             "time_to_resolve_s",
             "assertions",
+            "severity",
             "is_public",
             "created_at",
             "last_checked_at",

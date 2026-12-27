@@ -11,6 +11,7 @@ from accounts import services as accounts
 from accounts.authentication import current_access, current_user
 from accounts.permissions import sensitive
 from core.pagination import DefaultPagination
+from monitors import routes
 from teams import services as team_services
 
 from . import invites, members, openapi, services
@@ -23,6 +24,7 @@ from .permissions import (
 )
 from .policy import Action
 from .serializers import (
+    NO_DEFAULT_DESTINATION,
     AsSeen,
     DeletedOrganizationSerializer,
     InviteCreateSerializer,
@@ -91,11 +93,14 @@ class OrganizationView(APIView):
     @openapi.organization_retrieve
     def get(self, request: Request) -> Response:
         key = current_key(request)
+        warnings = [] if routes.has_default() else [NO_DEFAULT_DESTINATION]
         if key is not None:
-            seen = AsSeen.by_key(key.organization, key.key)
+            seen = AsSeen.by_key(key.organization, key.key, warnings)
         else:
             membership = current_membership(request)
-            seen = AsSeen.by_member(membership, team_services.teams_of(membership))
+            seen = AsSeen.by_member(
+                membership, team_services.teams_of(membership), warnings
+            )
         return Response(OrganizationSerializer(seen).data)
 
     @openapi.organization_destroy

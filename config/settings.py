@@ -304,6 +304,10 @@ SPECTACULAR_SETTINGS = {
             "email.",
         },
         {
+            "name": "routes",
+            "description": "Which alerts go to which destination.",
+        },
+        {
             "name": "deliveries",
             "description": "What was sent to each destination, each attempt, and what "
             "was not sent.",
@@ -370,6 +374,7 @@ SPECTACULAR_SETTINGS = {
         "DeliveryStatusEnum": "notifications.models.DeliveryStatus",
         "AlertKindEnum": ["opened", "resolved", "closed"],
         "KindEnum": "monitors.models.IncidentKind",
+        "SeverityEnum": ["info", "warning", "critical"],
     },
     # A reload forgets the token pasted into Authorize.
     "SWAGGER_UI_SETTINGS": {"deepLinking": True, "persistAuthorization": False},

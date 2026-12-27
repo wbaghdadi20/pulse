@@ -2,6 +2,8 @@ from enum import StrEnum
 
 from core.errors import ConflictError, InvalidInputError, NotFoundError
 
+from .router import RouteCounts
+
 
 class DestinationNotFound(NotFoundError):
     def __init__(self, pk: int) -> None:
@@ -39,14 +41,35 @@ class OpenIncidents(ConflictError):
     deletion changes who hears that they ended. Asked again with confirm, it goes
     ahead."""
 
-    def __init__(self, count: int) -> None:
+    def __init__(self, count: int, named_by: RouteCounts) -> None:
         incidents = "open incident" if count == 1 else "open incidents"
         super().__init__(
             f"This destination has {count} {incidents}. Send ?confirm=true to go ahead.",
             code="open_incidents",
             count=count,
+            routes=named_by.routes,
+            fallback_routes=named_by.fallback_routes,
         )
         self.count = count
+
+
+class DestinationInUse(ConflictError):
+    """No incident is open, and enabled routes send to the destination: deleted, what
+    they match may reach nobody. Asked again with confirm, it goes ahead."""
+
+    def __init__(self, named_by: RouteCounts) -> None:
+        routes = (
+            "1 route sends"
+            if named_by.routes == 1
+            else f"{named_by.routes} routes send"
+        )
+        super().__init__(
+            f"{routes} alerts to this destination. Send ?confirm=true to go ahead.",
+            code="destination_in_use",
+            count=0,
+            routes=named_by.routes,
+            fallback_routes=named_by.fallback_routes,
+        )
 
 
 class DeliveryNotFound(NotFoundError):

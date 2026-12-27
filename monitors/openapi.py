@@ -79,6 +79,7 @@ SHOP = {
     "time_to_detect_s": 180,
     "time_to_resolve_s": 120,
     "assertions": None,
+    "severity": "critical",
     "is_public": True,
     "created_at": "2026-11-25T09:00:00Z",
     "last_checked_at": "2026-11-25T09:41:00Z",
@@ -113,6 +114,7 @@ ERP_LOGIN = {
     "availability_target": "99.5",
     "timeout_s": 10,
     "interval_s": 60,
+    "severity": "warning",
 }
 
 FIELD_ERROR_EXAMPLES: dict[str, dict[str, Any]] = {
@@ -473,6 +475,10 @@ monitors_partial_update = extend_schema(
         "Its team's target does not apply to it. A change is dated from the next UTC "
         "day, `availability_target_from`; the last one of a day replaces those before "
         "it, and sending the target in force cancels it.\n\n"
+        "Severity: `severity` applies to the incidents that open after the change; "
+        "one already open keeps its own. The organization's routes read it: lowering "
+        "it can take the monitor's alerts away from a destination that gets only the "
+        "more severe.\n\n"
         "Around a deploy: before it, send `maintenance_until`, a time in the "
         "future (`2026-11-25T10:30:00Z`; a time without an offset is UTC). Checks "
         "go on and are recorded as run during maintenance, which uptime leaves "
@@ -520,6 +526,9 @@ monitors_partial_update = extend_schema(
         ),
         OpenApiExample(
             "slow above 1.5 s", request_only=True, value={"degraded_latency_ms": 1500}
+        ),
+        OpenApiExample(
+            "not worth waking anyone", request_only=True, value={"severity": "info"}
         ),
         OpenApiExample(
             "a 99.9% target", request_only=True, value={"availability_target": "99.9"}

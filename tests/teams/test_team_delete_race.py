@@ -15,6 +15,9 @@ from django.db import connection, transaction
 from rest_framework.test import APIClient
 
 from accounts.models import User
+from core import mail
+from core.models import MailKind, OutgoingMail
+from monitors import purge as monitor_purge
 from monitors.models import Monitor
 from orgs import members
 from orgs.models import Membership, Organization
@@ -26,6 +29,8 @@ from tests.conftest import (
     create_team,
     membership_of,
 )
+from tests.core.test_mail_limits import mail_rows  # noqa: F401
+from tests.monitors.test_purge import days_stored, deleted
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
 
 EMAILS = {
@@ -99,6 +104,41 @@ def while_the_first_holds(
     assert not thread.is_alive(), "the second request never ended"
     (answer,) = answers
     assert not isinstance(answer, Exception), repr(answer)
+    return answer
+
+
+def mail_goes_out_while_a_change_waits(
+    hold: Callable[[], Any], change: Callable[[], Any]
+) -> Any:
+    """`hold` in an open transaction, and `change` waiting on a second connection for
+    a lock of it: on a third, a mail of each organization takes its place in the
+    limits before that transaction ends. What `change` answered after it."""
+    answers: list[Any] = []
+
+    def run() -> None:
+        try:
+            answers.append(change())
+        finally:
+            connection.close()
+
+    waiting = threading.Thread(target=run)
+
+    def hold_and_be_waited_for() -> None:
+        hold()
+        waiting.start()
+        wait_until_someone_waits_for_us()
+
+    def mail_of_each() -> int:
+        for org in Organization.objects.filter(slug__in=["acme", "globex"]):
+            mail.reserve(MailKind.ALERT, org, "example.com")
+        return OutgoingMail.objects.count()
+
+    assert (
+        while_the_first_holds(hold_and_be_waited_for, mail_of_each, second_waits=False)
+        == 2
+    )
+    waiting.join(timeout=10)
+    (answer,) = answers
     return answer
 
 
@@ -213,3 +253,17 @@ def test_a_caller_who_may_not_delete_never_waits_for_the_organizations_lock(at_o
     )
 
     assert answer.status_code == 403
+
+
+def test_a_deletion_that_waits_for_a_purge_holds_up_no_mail(at_once, mail_rows):  # noqa: F811
+    """It holds the organization's row meanwhile. A mail's row names that row, and is
+    written under a lock that every organization's mail shares."""
+    days_stored()
+    monitor = deleted(create_monitor(None, team=at_once.team))
+
+    answer = mail_goes_out_while_a_change_waits(
+        lambda: monitor_purge.purge(monitor.pk),
+        lambda: delete(at_once.other, at_once.team),
+    )
+
+    assert answer.status_code == 204

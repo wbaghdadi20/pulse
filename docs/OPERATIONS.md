@@ -601,9 +601,8 @@ not touched: other destinations share them, and their deliveries are still sent
 and retried as before. The row is deleted when no delivery and no route names it, else emptied
 (its sealed URL and secret, its key id and its configuration removed) and kept by
 name, type and scope while one does, then deleted by the run after the
-last one is gone (the deliveries' retention and deleting a route, neither built yet,
-remove them). Every destination of the organization has a route, so until then each
-purged one stays, even one no delivery names. The organization's and a monitor's routes to it stay
+last one is gone: an admin deletes the routes; the deliveries' retention is not built
+yet, so one that a delivery names stays. The organization's and a monitor's routes to it stay
 enabled, so that an alert they match goes to the fallback routes as before the purge; a
 person's own routes go with their destination. A route that named a purged monitor loses
 that filter and is disabled, `target_purged`
@@ -683,7 +682,7 @@ changes nothing (a `PATCH` sending the stored values) writes nothing either
 | `member.promoted`, `member.demoted`, `organization.ownership_transferred` | roles and the transfer of ownership |
 | `api_key.created`, `api_key.revoked` | an API key made or revoked (never the key) |
 | `destination.created`, `destination.updated`, `destination.deleted`, `destination.restored`, `destination.purged` | a destination made, changed, deleted, restored, or emptied or removed by the purge (by `system`); never its URL or secret |
-| `route.updated`, `route.deleted` | the purge (by `system`) disabled a route that named a monitor it removed, or removed the route with its monitor or its owner's destination |
+| `route.created`, `route.updated`, `route.deleted` | an alert route made (by hand, or with the organization's first destination), changed or deleted; by `system`, the purge disabled a route that named a monitor it removed, or removed the route with its monitor or its owner's destination |
 | `delivery.retried` | a failed or expired delivery sent again by hand |
 | `organization.deleted`, `organization.restored` | the owner deleted the organization, or restored it before its `purge_after` |
 | `organization.created` | a signup, or the operator creating it (by `system`), in the new organization's log |

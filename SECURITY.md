@@ -429,6 +429,16 @@ deleting, moving and opening an incident by hand re-read the monitor's team, nam
 and `is_public` under a row lock, so a change committed meanwhile (a lead
 publishing it) is the one judged.
 
+**Alert routes** ([ADR 0070](docs/adr/0070-alert-routes.md)) decide who hears of an
+outage: the owner and admins list and change them, behind their second factor; a member
+gets `403` before any lookup or body, and an API key `key_not_allowed`. A route names a
+monitor, a destination and a contact by id. An id of another organization, of a deleted
+row and of none answer the same `400`, and a route of another organization the same `404`
+as none. Each service checks the role again under the organization's lock, so an admin
+demoted meanwhile changes nothing; so do making and restoring a destination.
+`tests/monitors/test_routes_api.py` and `tests/notifications/test_destinations.py` demote
+one between the two checks, for each of the five changes.
+
 **The tests.** `tests/orgs/test_policy.py` writes the role table out a second
 time and checks each cell. `tests/orgs/test_route_actions.py` calls each use of
 each changing route as the six callers above, on a team's monitor and on one in
@@ -1027,6 +1037,12 @@ there.
 `team` in a body is not read, and `team_id` is read when a monitor is created,
 never on a `PATCH`: a change cannot move a monitor to another team. Moving is its
 own call, `PUT /t/<slug>/monitors/<id>/team/`, for the owner and admins only.
+
+**Since alert routes (2026-12-26).** A route's `layer`, `is_fallback`, `team_id`,
+`tag_ids`, `disabled_reason`, `is_default` and `created_at` are not read from the body:
+nobody makes another layer's route, or a fallback one, through `/routes/`, and enabling
+one a purge disabled needs its `monitor_id` again
+([ADR 0070](docs/adr/0070-alert-routes.md)). `tests/monitors/test_routes_api.py`.
 
 ## 6. SQL injection
 
@@ -1786,7 +1802,9 @@ row's lock, so one switched off meanwhile is not revived without it
 (`tests/notifications/test_destination_races.py`). While the destination has open
 incidents, a new URL or address and a delete also need `?confirm=true` (409
 `open_incidents` otherwise), since its endings would go to the new address or
-nowhere.
+nowhere. So does deleting one that an enabled route names (409 `destination_in_use`).
+Both answers hold counts only, after the role's `403` and the `404`. Switching a
+destination off never asks: it is the way to stop a leaked URL at once.
 
 The delivery log ([ADR 0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md))
 shows where each attempt went as the destination shows it: a webhook's scheme and
@@ -1894,6 +1912,7 @@ A restore must not hand an organization's data or access to someone else
 | A host's digests rest on GitHub | `deploy/release` trusts GitHub's TLS, immutable releases (a repository setting: turned off, the asset becomes editable) and the checkout's `origin`. Only an admin can create a `v*` tag (a ruleset, which an admin can edit or delete), so only an admin can start a release. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it: with digests of their choosing, and for as long as a failed run stays failed. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen access token less than 5 minutes after its owner's password can add a receiver of alerts | an admin's token from a password login counts as a recent password until then: it can make, restore or switch back on a destination, or give one a new URL. After that, or from a refresh, each of those answers `reauth_required` ([ADR 0046](docs/adr/0046-destinations.md)) |
+| A stolen access token of an owner or admin can silence alerts | while it works and its session has proven the second factor, it can disable or delete routes, or switch destinations off, with no recent password; it cannot send them anywhere new without one. The audit log records each, and `GET /t/<slug>/` warns every member once no route takes everything ([ADR 0070](docs/adr/0070-alert-routes.md)) |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |
 | Someone failing on a known email delays its owner's login | 10 wrong passwords a minute on it keep every ordinary login on it waiting, the owner's too, for as long as they keep failing. Open sessions keep working and can still confirm the password. An owner with no open session left asks the operator, who verifies them and issues a recovery proof (_An owner kept out by a flood_, above). A password reset by email does not help: the new password meets the same count. There is no remembered-device credential; [ADR 0016](docs/adr/0016-rate-limiting.md) says when each is due |
 | Whoever can run commands in the `api` container can issue a recovery proof | that is a host administrator, who already holds the database. The proof still needs the person's password. The `issued_by` and `ran_by` the proof's row keeps are what the operator typed and the host's login, kept 30 days past the proof's end: the host's own audit trail is the authority. Issuing and ending a proof also write an operator event, with the same two names and the proof's id, which outlives the row ([ADR 0044](docs/adr/0044-audit-log.md)) |

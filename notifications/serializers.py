@@ -181,6 +181,12 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
     last_ping = serializers.SerializerMethodField(
         help_text="The last test sent to it (POST .../ping/); null before the first."
     )
+    routed = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether an enabled route names it. `false`: it gets its tests and "
+        "no alert, until one does (`POST /t/<slug>/routes/`). `true` says nothing of "
+        "that route's filters, nor of `status`.",
+    )
     health = DestinationHealthSerializer(
         source="*",
         read_only=True,
@@ -200,6 +206,7 @@ class DestinationSerializer(serializers.ModelSerializer[Destination]):
             "status_reason",
             "secret_created_at",
             "created_at",
+            "routed",
             "last_ping",
             "health",
         ]
@@ -262,23 +269,31 @@ class DeletedDestinationPageSerializer(serializers.Serializer[Any]):
 
 
 class ConfirmSerializer(serializers.Serializer[Any]):
-    """The query of a change that would cut a destination off its open incidents."""
+    """The query of a change that would cut a destination off its open incidents, or
+    of a deletion that routes would notice."""
 
     confirm = serializers.BooleanField(
         default=False,
-        help_text="`true` to go ahead while the destination has open incidents; "
-        "without it, 409 `open_incidents`.",
+        help_text="`true` to go ahead while the destination has open incidents, or "
+        "to delete one an enabled route names; without it, 409 `open_incidents` or "
+        "`destination_in_use`.",
     )
 
 
-class OpenIncidentsSerializer(serializers.Serializer[Any]):
-    """The 409 of a destination with open incidents."""
+class NeedsConfirmSerializer(serializers.Serializer[Any]):
+    """The 409 of a change that goes ahead only with `?confirm=true`."""
 
     detail = serializers.CharField()
-    code = serializers.CharField(help_text="`open_incidents`.")
+    code = serializers.CharField(help_text="`open_incidents` or `destination_in_use`.")
     count = serializers.IntegerField(
         help_text="The incidents this destination was told of and not yet told the "
-        "end of.",
+        "end of; 0 with `destination_in_use`.",
+    )
+    routes = serializers.IntegerField(
+        help_text="The enabled routes that send to this destination."
+    )
+    fallback_routes = serializers.IntegerField(
+        help_text="How many of `routes` are fallback routes."
     )
 
 

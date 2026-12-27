@@ -228,8 +228,10 @@ tests/core/test_system_checks.py
 tests/test_project_files.py
 # Jobs that delete data for good, and the holds on a deleted organization's slug
 monitors/purge.py
-# What a purge does to an alert route: never widened
+# Who hears an organization's alerts; what a purge does to a route: never widened
 monitors/routes.py
+monitors/route_views.py
+monitors/route_serializers.py
 monitors/retention.py
 orgs/management/commands/purge.py
 orgs/management/commands/purge_dry_run.py

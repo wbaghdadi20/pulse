@@ -1,5 +1,6 @@
 from django.urls import path
 
+from .route_views import RouteDetailView, RouteListView
 from .views import (
     DeletedMonitorListView,
     MonitorAlertListView,
@@ -59,6 +60,8 @@ urlpatterns = [
         MonitorAlertListView.as_view(),
         name="monitor-alerts",
     ),
+    path("routes/", RouteListView.as_view(), name="route-list"),
+    path("routes/<int:pk>/", RouteDetailView.as_view(), name="route-detail"),
     path("reliability/", ReliabilityView.as_view(), name="reliability"),
     path(
         "reliability/teams/",

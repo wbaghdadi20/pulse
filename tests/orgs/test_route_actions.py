@@ -21,7 +21,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
-from monitors.models import Monitor
+from monitors.models import AlertRoute, Monitor
 from notifications import ping
 from notifications import services as notifications
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
@@ -288,6 +288,7 @@ class OrganizationUse:
     body: dict[str, Any] | Callable[[Rows], dict[str, Any]] | None = None
     path: Callable[[Rows], dict[str, Any]] = field(default=lambda rows: {})
     on_erp: bool = False
+    query: str = ""
 
     def body_for(self, rows: Rows) -> dict[str, Any] | None:
         return self.body(rows) if callable(self.body) else self.body
@@ -465,6 +466,7 @@ ORGANIZATION_USES = [
         frozenset({C.MANAGE_DESTINATIONS}),
         204,
         path=lambda rows: {"pk": rows.destination},
+        query="?confirm=true",
     ),
     OrganizationUse(
         "destination-restore",
@@ -479,6 +481,28 @@ ORGANIZATION_USES = [
         frozenset({C.MANAGE_DESTINATIONS}),
         202,
         path=lambda rows: {"pk": rows.destination},
+    ),
+    OrganizationUse(
+        "route-list",
+        "post",
+        frozenset({C.MANAGE_ROUTES}),
+        201,
+        lambda rows: {"destination_id": rows.destination},
+    ),
+    OrganizationUse(
+        "route-detail",
+        "patch",
+        frozenset({C.MANAGE_ROUTES}),
+        200,
+        {"enabled": False},
+        path=lambda rows: {"pk": rows.alert_route},
+    ),
+    OrganizationUse(
+        "route-detail",
+        "delete",
+        frozenset({C.MANAGE_ROUTES}),
+        204,
+        path=lambda rows: {"pk": rows.alert_route},
     ),
     OrganizationUse(
         "delivery-retry",
@@ -557,6 +581,7 @@ class Rows:
     key: int  # a key no caller holds
     destination: int
     deleted_destination: int
+    alert_route: int  # to `destination`
     failed_delivery: int  # to `destination`
 
 
@@ -626,6 +651,7 @@ def rows(acme, fake_check, monkeypatch) -> Rows:
         other_key.pk,
         destination.pk,
         create_destination("Old", deleted=True).pk,
+        AlertRoute.objects.get(destination=destination).pk,
         failed_delivery_to(destination),
     )
 
@@ -693,7 +719,7 @@ def test_each_use_of_each_organization_route_answers_by_the_role_table(rows):
         for caller, client in rows.clients.items():
             with transaction.atomic():
                 response = getattr(client, use.method)(
-                    reverse(use.route, kwargs=use.path(rows)),
+                    reverse(use.route, kwargs=use.path(rows)) + use.query,
                     use.body_for(rows),
                     format="json",
                 )
@@ -790,7 +816,7 @@ def test_every_organization_route_an_owner_or_admin_may_use_needs_it_too(rows):
                 continue
             with transaction.atomic():
                 response = getattr(client, use.method)(
-                    reverse(use.route, kwargs=use.path(rows)),
+                    reverse(use.route, kwargs=use.path(rows)) + use.query,
                     use.body_for(rows),
                     format="json",
                 )

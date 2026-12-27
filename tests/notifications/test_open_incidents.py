@@ -1,5 +1,6 @@
 """A destination told of incidents that have not ended: a new address or a deletion
-answers 409 `open_incidents` unless confirmed; switching it off or deleting it skips
+answers 409 `open_incidents` unless confirmed; a deletion, 409 `destination_in_use`
+while an enabled route names it; switching it off or deleting it skips
 what it has not been sent yet."""
 
 import logging
@@ -7,9 +8,13 @@ from datetime import UTC, datetime
 
 import pytest
 
+from audit.models import AuditEvent
+from monitors.models import AlertRoute
 from notifications import services
 from notifications.models import Delivery, DeliveryStatus, Destination, Reason
 from notifications.secrets import credentials_of
+from orgs.models import Membership
+from tests.conftest import create_destination, create_route
 from tests.notifications.test_destinations import client_of, person
 
 pytestmark = pytest.mark.django_db
@@ -25,6 +30,8 @@ def open_conflict(count: int) -> dict[str, object]:
         "go ahead.",
         "code": "open_incidents",
         "count": count,
+        "routes": 1,
+        "fallback_routes": 0,
     }
 
 
@@ -40,8 +47,6 @@ def stale_admin(acme):
 
 @pytest.fixture
 def destination(acme):
-    from tests.conftest import create_destination
-
     return create_destination()
 
 
@@ -154,6 +159,76 @@ def test_deleting_while_incidents_are_open_is_a_409_then_confirmed_skips(
     )
 
 
+def in_use(detail: str, routes: int, fallback_routes: int) -> dict[str, object]:
+    return {
+        "detail": f"{detail} alerts to this destination. Send ?confirm=true to go "
+        "ahead.",
+        "code": "destination_in_use",
+        "count": 0,
+        "routes": routes,
+        "fallback_routes": fallback_routes,
+    }
+
+
+def test_deleting_one_a_route_names_is_a_409_that_changes_nothing_then_confirmed(
+    admin, destination
+):
+    path = f"/destinations/{destination.pk}/"
+    before = admin.get(path).json()
+
+    refused = admin.delete(path)
+
+    assert (refused.status_code, refused.json()) == (
+        409,
+        in_use("1 route sends", 1, 0),
+    )
+    assert admin.get(path).json() == before
+    assert not AuditEvent.objects.exists()
+
+    assert admin.delete(path + "?confirm=true").status_code == 204
+    assert [e.action for e in AuditEvent.objects.all()] == ["destination.deleted"]
+    assert AlertRoute.objects.get(destination=destination).enabled
+
+
+def test_the_409_counts_the_enabled_routes_and_which_are_fallback(admin, destination):
+    create_route(destination, min_severity=30)
+    create_route(destination, is_fallback=True)
+    create_route(destination, is_fallback=True, enabled=False)
+    create_route(create_destination("other", routed=False))
+
+    refused = admin.delete(f"/destinations/{destination.pk}/")
+
+    assert refused.json() == in_use("3 routes send", 3, 1)
+
+
+def test_one_no_enabled_route_names_is_deleted_without_a_confirmation(
+    admin, destination
+):
+    AlertRoute.objects.update(enabled=False)
+
+    assert admin.delete(f"/destinations/{destination.pk}/").status_code == 204
+
+
+def test_routes_alone_do_not_hold_up_a_new_url_or_a_switch_off(admin, destination):
+    path = f"/destinations/{destination.pk}/"
+
+    assert admin.patch(path, NEW_URL, format="json").status_code == 200
+    assert admin.patch(path, {"status": "inactive"}, format="json").status_code == 200
+
+
+def test_the_role_and_the_password_come_before_the_routes(stale_admin, destination):
+    member = client_of(person("member@example.com", Membership.Role.MEMBER))
+    path = f"/destinations/{destination.pk}/"
+
+    by_member, stale = member.delete(path), stale_admin.delete(path)
+
+    assert (by_member.status_code, by_member.json()["code"]) == (
+        403,
+        "role_not_allowed",
+    )
+    assert (stale.status_code, stale.json()["code"]) == (403, "reauth_required")
+
+
 def test_the_order_of_answers_on_a_delete(admin, destination):
     """The house order: the object, then the query, then the conflict."""
     opened(destination, 1)
@@ -214,10 +289,9 @@ def test_a_destination_of_another_organization_is_not_counted(
     admin, destination, globex
 ):
     with globex:
-        from tests.conftest import create_destination
-
         theirs = create_destination()
         opened(theirs, 1)
+    AlertRoute.objects.filter(destination=destination).delete()
 
     response = admin.delete(f"/destinations/{destination.pk}/")
 

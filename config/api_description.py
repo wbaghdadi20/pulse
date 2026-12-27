@@ -38,8 +38,8 @@ and admins': its member list, its invites, promoting and demoting. There the sam
 `403` comes first, before the body or the id is read. Putting someone in a team
 names them by email, and whether an email is a member's is theirs and the team's
 lead's to learn: the `400` of an email no active member has comes after the
-`403`. The organization's API keys and its alert destinations are the owner's and
-admins' too, with the same `403` first: a member may not even list them.
+`403`. The organization's API keys, its alert destinations and its alert routes are
+the owner's and admins' too, with the same `403` first: a member may not even list them.
 
 An owner or admin changes nothing, and reads none of what only they read, from a
 session that has not proven their second factor, in a team they lead too: `403`
@@ -94,7 +94,7 @@ else it is a `401`.
 
 A key may do what a person with its role may, except act on people (the member
 list, invites, roles, the people of teams, naming a monitor's contact by id), on
-keys, on alert destinations or on ownership, or anything that needs a recent password: those answer `403` `{"detail": "An API key cannot do this.",
+keys, on alert destinations or routes, or on ownership, or anything that needs a recent password: those answer `403` `{"detail": "An API key cannot do this.",
 "code": "key_not_allowed"}`. Where an answer names people, a team's leads and
 roster or a monitor's contact, a key gets each by membership id with `email`
 null, in membership id order; a key still names a contact by email. A key works until it is revoked
