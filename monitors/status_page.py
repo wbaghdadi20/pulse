@@ -132,7 +132,7 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
     # Joins through monitor__ are not filtered by its manager: said here.
     public = Q(monitor__is_public=True, monitor__deleted_at__isnull=True)
     stats = uptime.totals(public, WINDOW_DAYS, now)
-    times = uptime.time_per_day(Q(is_public=True), WINDOW_DAYS, now)
+    times = uptime.time_in_all(Q(is_public=True), WINDOW_DAYS, now)
     open_kinds: defaultdict[int, set[str]] = defaultdict(set)
     for monitor_id, kind in Incident.objects.filter(
         public, resolved_at__isnull=True
@@ -158,7 +158,7 @@ def build_status_page(now: datetime | None = None) -> dict[str, Any]:
             "id": monitor.pk,
             "name": monitor.name,
             **_state(monitor, open_kinds[monitor.pk], now),
-            **_uptime(stats.get(monitor.pk), uptime.in_all(times.get(monitor.pk))),
+            **_uptime(stats.get(monitor.pk), times.get(monitor.pk, uptime.NO_TIME)),
             "incidents": incidents.get(monitor.pk, []),
         }
         for monitor in Monitor.objects.filter(is_public=True)
