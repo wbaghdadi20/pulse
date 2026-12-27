@@ -36,6 +36,8 @@ def two_processes(settings) -> None:
 def another_session() -> Iterator[psycopg.Connection]:
     with psycopg.connect(**connection.get_connection_params(), autocommit=True) as c:
         yield c
+        # Closing alone frees them only once Postgres notices, too late for the next line.
+        c.execute("SELECT pg_advisory_unlock_all()")
 
 
 def place_is_free() -> bool:
