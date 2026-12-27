@@ -117,8 +117,27 @@ within `PULSE_STATUS_CACHE_SECONDS`, as a window that ends by itself does.
 
 ## Amended 2026-12-27: only what the page shows drops it
 
-An incident drops the page only when its monitor is public, judged on the monitor's row,
-locked: one made public a moment before counts. A change to a public monitor drops it only
-when it touches the name, the visibility, the interval or the maintenance window. The page's
-`generated_at` moves with every build, so it told outsiders when something they are not shown
-had happened. It also cost a build each time.
+The page's `generated_at` moves with every build. Any incident dropped the page, and so did
+any change to a public monitor, so outsiders could tell when something they are not shown had
+happened.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Drop it at every incident and change, as before | no rule to keep | outsiders see that something happened; a build each time |
+| Take `generated_at` off the page | nothing to read there | a field of the public API goes; the build each time stays |
+| Judge by the monitor the caller read before | no lock | one published at that moment can stay `down` after its incident ended, for up to one TTL |
+| **Judge by the monitor's row, locked** (chosen) | a private monitor moves nothing, and one published a moment before counts | below |
+
+An incident drops the page only when its monitor is public. A change to a public monitor drops
+it only when it touches the name, the visibility, the interval (it decides `unknown`) or the
+maintenance window; any change of the window counts, also one the page does not show, such as
+its end. Creating, deleting and restoring a public monitor drop it as before.
+
+What it costs: ending an incident takes one more query, which locks the monitor's row to the
+end of that short transaction, as opening one already did. It waits for a change of the same
+monitor under way, and the scheduler leaves the monitor to its next tick meanwhile. The lock
+order is the deletion's, the monitor then the incident. And a new field on the page has to be
+named in `_shown_on_the_page` (`monitors/services.py`), or its changes show up to one TTL late.
+
+**When to revisit.** The page shows another field of a monitor, or incidents are seen to end
+late because they wait for the monitor's row.
