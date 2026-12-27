@@ -472,7 +472,10 @@ they ask of `.env` is done in step 2, before step 4 checks it.
 6. `make up`: `migrate_all` in a one-off container of the new image migrates
    `public`, the template and every organization while the running version serves
    them, then `up -d --build --wait` replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`
-   with the new images, one by one, and waits for each to be healthy. Undo: _Rolling back_.
+   with the new images, one by one, and waits for each to be healthy. Requests to the API fail while
+   `api` is replaced: 5 to 6 s, measured on v0.2.0 to v0.3.0. Not while a backup's dump runs, which
+   makes `migrate_all` stop as below: dumps start at 02:00 UTC and then every
+   `PULSE_BACKUP_INTERVAL_HOURS`. Undo: _Rolling back_.
 7. `make deployed`: for `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`, the image each runs
    and its digest in the registry
    (`api: ghcr.io/<owner>/pulse:v0.3.0@sha256:… ghcr.io/<owner>/pulse@sha256:…`).
@@ -591,7 +594,7 @@ The version before runs on the newer schema, so going back is running it again.
    digests recorded when that release last ran on this host, and stops with
    `cannot be read` on a host that never ran it. Nothing to undo.
 3. `make up`: replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup` with the previous
-   images. Back to v0.2.0, from before the `scheduler` container, the
+   images; requests to the API fail for about 5 s meanwhile. Back to v0.2.0, from before the `scheduler` container, the
    checkout's `compose.yaml` still starts it with the previous image:
    that release's beat queues the tick on the default queue, so `worker` runs it and
    `scheduler` waits, idle. Data
