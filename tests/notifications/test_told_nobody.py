@@ -218,7 +218,7 @@ def test_switched_off_between_the_claim_and_the_request_it_is_said_once(
     committed, actor, published, caplog, receiver
 ):
     destination = create_destination()
-    notification = opening(destination)
+    incident_rules.open_incident_for(create_monitor(None))
     claimed = deliveries.claim(committed, Delivery.objects.get().pk)
     assert isinstance(claimed, deliveries.Claimed)
 
@@ -228,5 +228,5 @@ def test_switched_off_between_the_claim_and_the_request_it_is_said_once(
 
     assert receiver.requests == []
     (line,) = said(caplog)
-    assert field(line, "notification") == notification.pk
+    assert field(line, "notification") == Notification.objects.get().pk
     assert field(line, "reason") == "destination_inactive"
