@@ -2847,8 +2847,9 @@ its schema), for
 there is one, otherwise builds it, stores it and returns it. When a public
 monitor's incident opens or resolves the key is deleted, with the previous release's while both
 serve during a roll, so the next visitor sees the change at
-once instead of up to 15 s later; so does a change to a public monitor's name,
-visibility, interval or maintenance window. Nothing about a private monitor moves the
+once instead of up to 15 s later; so does a public
+monitor created, deleted or restored, and a change to its name, visibility, interval or
+maintenance window. Nothing about a private monitor moves the
 page, not even its `generated_at`. A window that ends by itself, at
 its `maintenance_until`, drops nothing: the page can show `maintenance` up to
 15 s after it. Options and trade-offs:
