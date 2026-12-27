@@ -59,6 +59,7 @@ same code as offset pagination (default 20, at most 100).
 Logs read newest first: the delivery log and a monitor's alerts take
 `core.pagination.BeforeIdPagination`, `?before=<id>&limit=`, the same keyset in the
 other direction, with no offset form (ADR 0063, D2).
+Since 2026-12-27 the delivery log finds its page's ids first (below).
 
 ## One owner's rows (2026-12-27)
 
@@ -94,7 +95,55 @@ other monitors', a page of 20 (21 rows). Pages of 8 kB, warm:
   slow plan back, and nobody asked for it.
 - `tests/monitors/test_incident_page_plan.py` fails without the index, and without the ids first.
 
-Not changed here: `GET /monitors/<id>/alerts/` has the same problem, one table further away. On
-the same rows, with one alert each, its first page takes 0.67 s.
+The delivery log had the same plan for `?destination=`, and already has the index on
+`(destination_id, id)`: it takes the same paginator. Of 600,000 deliveries, a page of a
+destination with 120,000, all older: 39 ms before, 0.1 ms after. In the cases measured, no other
+filter got slower by more than 0.1 ms. With `kind`, `since` or `until` next to it the old plan can stay, and a rare
+`?kind=` alone takes 0.2 s: the kind is the notification's, in another table.
 
-When to revisit: that list, or another one of one owner's rows, is slow for a real monitor.
+### A monitor's alerts: planned, not built
+
+`GET /monitors/<id>/alerts/` still walks back through the newer alerts of all monitors. An alert
+names its incident, and the incident its monitor, so no index holds a monitor's alerts by id, and
+finding the ids first changes nothing.
+
+Measured on 1,100,000 incidents with two alerts each, 11 monitors with 100 to 100,000 incidents and one
+with none: still busy, quiet since the oldest fifth, or quiet for the newest 50,000. Vacuumed and
+warm, planning and execution, median of 3, in ms:
+
+| The monitor's incidents | Page | Today | Sort its own alerts | Newest 20,000 alerts, then sort its own | `monitor_id` on `alerts` |
+| --- | --- | --- | --- | --- | --- |
+| none | first | 767 | 0.3 | 0.3 | 0.1 |
+| 5,000, long quiet | first | 591 | 18 | 20 | 0.3 |
+| 10,000, long quiet | first | 1,390 | 119 | 117 | 0.2 |
+| 10,000, busy | first | 1.8 | **114** | 4.5 | 0.2 |
+| 10,000, busy | middle | 1.7 | **79** | 4.4 | 0.2 |
+| 100,000, busy | first | 0.5 | **154** | 0.6 | 0.2 |
+| 100,000, lately quiet | first | 78 | **158** | **163** | 0.2 |
+| 100,000, busy | last | 0.4 | 0.5 | 0.5 | 0.3 |
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Leave it (until the column) | right for a busy monitor | up to 1.4 s for a quiet one, 0.8 s for one without alerts, growing with the organization's alerts |
+| Sort the monitor's own alerts | 0.3 to 148 ms for the long quiet ones | from about 1% of the organization's incidents on Postgres reads all its alerts: a busy monitor's first page, the one people open during an incident, takes 60 times as long |
+| The newest 20,000 alerts first, then sort | both of the above, mostly | two statements and a threshold, and twice today's time for a large monitor that went quiet lately |
+| Walk back through its incidents | 0.3 to 112 ms for the first page | up to 267 ms further back, where today takes 0.3 ms: `before` names an alert, and nothing says at which incident to begin. Right only while alerts are written in the order of their incidents, which no constraint holds |
+| **`monitor_id` on `alerts`, with an index on `(monitor_id, id)`** (chosen) | 0.1 to 0.3 ms for all 31 pages measured, with the paginator above | a copied column, a trigger and a migration that fills it in |
+
+The plan, for a pull request of its own:
+
+1. Add `monitor_id`, nullable and without a foreign key: the incident has one, and an incident never
+   changes its monitor. A `BEFORE INSERT` trigger fills it from the incident, so the previous
+   release fills it too, while a release rolls and after a rollback (ADR 0041). Only
+   `alerting.queue_alert` creates alerts, and it needs no change.
+2. Fill in the older rows, 10,000 ids a transaction, then build the index concurrently.
+3. The list filters on `monitor_id` and takes `IdsFirstPagination`.
+4. In the release after, once no row can be null: `NOT NULL`.
+
+Measured for 2,200,000 alerts: 20 s to fill in, 0.12 s for the longest batch, which holds its rows' locks; 1 s for
+the index, 66 MB. The table goes from 177 to 372 MB until later rows reuse the space. A new alert
+costs 0.09 ms more.
+
+When to revisit: the plan, if it is not built, once an organization passes some 200,000 alerts: a
+tenth of the measured size, so about a tenth of those times, estimated. The rest, when another list
+of one owner's rows is slow for a real monitor.

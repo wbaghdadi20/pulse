@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from accounts import services as accounts
 from accounts.authentication import current_access
 from accounts.permissions import RecentPassword
-from core.pagination import AfterIdPagination, BeforeIdPagination
+from core.pagination import AfterIdPagination, IdsFirstPagination
 from orgs.permissions import current_actor
 from orgs.policy import Action
 from orgs.views import ActionsByMethod
@@ -183,7 +183,7 @@ class DeliveryListView(ActionsByMethod):
         # From a QueryDict, DRF reads an empty value as none.
         query = DeliveryFilterSerializer(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
-        paginator = BeforeIdPagination()
+        paginator = IdsFirstPagination()
         page = paginator.paginate_queryset(
             log.list_deliveries(query.validated_data), request, view=self
         )
