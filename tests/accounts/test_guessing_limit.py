@@ -243,7 +243,9 @@ def test_attempts_at_once_cannot_get_past_the_limit(clock):
     assert allowed.count(True) == 10
 
 
-def test_over_the_limit_no_password_is_checked(bob, clock, monkeypatch):
+def test_over_the_limit_no_password_is_checked(
+    bob, clock, one_address_may_retry, monkeypatch
+):
     issued = services.start_session(bob)
     wrong_logins("bob@example.com", 10)
     for i in range(10):
