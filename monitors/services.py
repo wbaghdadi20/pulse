@@ -750,16 +750,26 @@ def check_monitor(monitor: Monitor) -> CheckResult:
     return _result(observation, found)
 
 
+# A second probe with the old values of these would be judged by outdated rules.
+_READ_BY_A_CHECK = (
+    "url",
+    "method",
+    "timeout_s",
+    "assertions",
+    "expected_status_codes",
+    "expected_status_classes",
+    "degraded_latency_ms",
+)
+
+
 def _why_not_again(monitor: Monitor, first: Observation) -> str | None:
     """Why no second probe follows the first; None: it may (docs/adr/0010). Both must
     fit in what one probe with the longest timeout may take, twice its timeout_s: the
     task's time limit allows for that."""
     if first.latency_ms / 1000 + 2 * monitor.timeout_s > 2 * MAX_TIMEOUT_S:
         return "no time to check again"
-    same_target = Monitor.objects.filter(
-        pk=monitor.pk, url=monitor.url, method=monitor.method
-    )
-    if not same_target.exists():
+    now = Monitor.objects.filter(pk=monitor.pk).values(*_READ_BY_A_CHECK).first()
+    if now != {name: getattr(monitor, name) for name in _READ_BY_A_CHECK}:
         return "not checking again: the monitor changed meanwhile"
     return None
 

@@ -2,6 +2,7 @@
 not save its own pause as the target's failure, and must still save a real one."""
 
 import ctypes
+import json
 import logging
 import signal
 import subprocess
@@ -15,7 +16,7 @@ import pytest
 
 from core import outbound
 from core.db import database_clock
-from monitors import services, standstill
+from monitors import checks, services, standstill
 from monitors.models import Check, Incident
 from tests.conftest import FakeTransport, create_monitor
 
@@ -236,15 +237,21 @@ def test_a_failure_that_is_not_about_time_stands(target, answer, error):
     assert asked.requests == 1
 
 
-def test_reading_a_large_answer_is_not_a_standstill(target):
-    """No thread runs while Python parses it: 50 ms, after an answer in 10."""
-    nested = b"[" * 50 + b"]" * 50
-    body = b'{"status": "ok", "rows": [' + b",".join([nested] * 10_000) + b"]}"
-    asked = target(slow(lambda request: httpx.Response(200, content=body), 0.01))
+def test_reading_a_large_answer_is_not_a_standstill(target, monkeypatch):
+    """No thread runs while Python parses it."""
+    target(lambda request: httpx.Response(200, json={"status": "ok"}))
+    parse = json.loads
 
-    saved = check(assertions={"status": "ok"}, degraded_latency_ms=1)
+    def long_parse(body: bytes) -> Any:
+        stand_still(0.5)
+        return parse(body)
 
-    assert (saved.outcome, asked.requests) == ("degraded", 1)
+    monkeypatch.setattr("monitors.checks.json.loads", long_parse)
+
+    seen = checks.probe(create_monitor(assertions={"status": "ok"}))
+
+    assert seen.assertions_held
+    assert seen.stood_still_ms < 250
 
 
 # --- the time a check may take ----------------------------------------------------
