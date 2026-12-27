@@ -681,6 +681,10 @@ class Incident(models.Model):
 
     class Meta:
         db_table = "incidents"
+        indexes = [
+            # A page of a monitor's incidents, newest first (docs/adr/0011).
+            models.Index(fields=["monitor", "id"], name="ix_incident_monitor_id"),
+        ]
         constraints = [
             # At most one open incident per (monitor, kind), enforced by Postgres:
             # a partial unique index over rows where resolved_at IS NULL. Two kinds
@@ -727,6 +731,13 @@ class Incident(models.Model):
         if self.resolved_at is None:
             return None
         return self.closed_reason or IncidentClosedReason.RECOVERED
+
+    @property
+    def opened_by_hand(self) -> bool | None:
+        """None: opened by v0.2.0, which stored neither column."""
+        if self.pattern is not None:
+            return False
+        return None if self.recovery_passes is None else True
 
 
 class PurgedMonitor(models.Model):

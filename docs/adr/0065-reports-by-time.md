@@ -3,7 +3,8 @@
 - Status: accepted. Part 1, the interval history, built 2026-12-25; part 2, the time
   each check stands for, stored per hour, part 3, dated targets and the verdicts by
   them, part 4, the coverage each day requires, part 5, the report in pages, and part 6,
-  how long a report may keep an API process, built 2026-12-26.
+  how long a report may keep an API process, built 2026-12-26; part 7, how much of an
+  incident Pulse saw, built 2026-12-27.
 - Builds on: [ADR 0003](0003-database-enforced-rules.md) (rules the database
   holds), [ADR 0041](0041-releases-that-stay-compatible.md) (expand, then
   contract), [ADR 0048](0048-soft-deleted-monitors.md) (soft deletion),
@@ -917,3 +918,58 @@ An organization of 100 monitors asked for its report all along: every one was an
 - The same line with `organization`, or `check_now_refused` during somebody's reports, on most
   days; or 503s "took too long" while the hourly job is up to date: keep the figures of the
   days not stored yet instead of computing them for each request.
+
+## Part 7: how much of an incident Pulse saw
+
+2026-12-27. An incident ends when enough checks in a row pass. When Pulse stops checking
+meanwhile, the incident goes on: an outage of 2 minutes whose next 20 checks were lost is stored
+as 22 minutes. The times are right, they are when Pulse opened and ended it, but nothing said
+that nobody was looking. The detail of an incident now does, in `unobserved_minutes`.
+
+It is part 2's rule cut at the incident's two ends: its length, less the time its checks stand
+for. A check in maintenance is an observation; an `invalid` one is not.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Say it in the description only | nothing to build | 22 minutes still read as an outage of 22 |
+| **Read it from the checks and the hourly sums, in the detail** (chosen) | right or null for every incident; nothing stored, so nothing to migrate or to keep in step | null for those older than a week or than the interval history |
+| Store it when the incident ends | known for good, so the reliability report could add it up | a column, and a read of the checks in the transaction that ends an incident; incidents that ended before have none |
+| End the incident at the first pass, or at the gap | shorter incidents | a guess: nobody knows when it ended |
+
+**What is read.** Raw checks for the hours the incident begins and ends in, `check_hours` for the
+whole hours between. So a long incident costs what a short one does: 7 to 12 ms on a 10 s monitor, for 28
+minutes, 3 hours and 6 days (median of 31 runs, 60,000 raw checks).
+
+**When it is null.** The figure is exact or absent, never a guess:
+
+- fewer checks are left in those hours than were summed up: the prune has begun on them. It
+  counts, and does not compare dates: the prune spares a few checks an open incident needs, and
+  `PULSE_RAW_CHECK_DAYS` can have changed. The check that stands for the start of an hour can
+  be a day older, so its hour counts too;
+- it opened before the monitor's interval history began, at the upgrade from v0.2.0 (part 1), or
+  the check that stands for its opening was made before. The history's first interval may not be the
+  one those checks were made at: with it, 40 minutes checked on time every 5 minutes read as 31
+  unobserved after a change to 60 s;
+- an hour between has only an estimate of its time;
+- there are whole hours between, and any hour of the organization that v0.2.0 summed up still waits
+  for the hourly job. v0.2.0 wrote no row for an hour without a check, so the hours a daily
+  monitor's check covers look like hours nobody watched, and only another monitor's row says that they
+  wait. After an upgrade this lasts three hourly runs at most;
+- more than a day of it is not summed up, because the hourly job stands still (below);
+- the interval was changed several times inside one of its two hours, already folded;
+- the hourly sums are gone, after 91 days.
+
+**At most a day from raw checks.** While the hourly job runs, an hour or two of an incident is not summed
+up. If it stands still, nothing else would end the reading. On a 10 s monitor, the shortest interval, a
+day takes 30 ms and six days 178 ms (median of 21). A day lets the job miss a night's runs before the figure is
+gone, for no more than a twentieth of a second of an API process.
+
+Checked by two random-history tests against the plain-Python reading of part 2's rule. In the first the
+history is whole: whole hours agree, a stretch cut anywhere adds up, and after the roll-up, the
+prune and the fold the answer is the same or null. In the second v0.2.0 ran before, and again after a rollback:
+after every hourly job the answer is right or null.
+
+### When to revisit
+
+- **Somebody wants it for older incidents, or in the report**: store it when the incident ends (the
+  third option), from this same function.

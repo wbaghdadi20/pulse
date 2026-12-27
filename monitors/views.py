@@ -15,6 +15,7 @@ from typing import Any
 from django.http import Http404, HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import render
+from django.utils import timezone
 from django.utils.cache import get_conditional_response
 from rest_framework import status
 from rest_framework.request import Request
@@ -25,6 +26,7 @@ from core.pagination import (
     AfterIdPagination,
     BeforeIdPagination,
     DefaultPagination,
+    IdsFirstPagination,
     ReportPagination,
 )
 from core.views import PublicAPIView, get_only
@@ -36,6 +38,8 @@ from .serializers import (
     AlertSerializer,
     BreakdownQuerySerializer,
     DeletedMonitorSerializer,
+    IncidentDetailSerializer,
+    IncidentListQuerySerializer,
     IncidentSerializer,
     MonitorContactSerializer,
     MonitorCreateSerializer,
@@ -45,6 +49,7 @@ from .serializers import (
     ReliabilityQuerySerializer,
     UptimeQuerySerializer,
 )
+from .unobserved import unobserved_ms
 
 # How often the live page asks. Most answers are a 304, so asking often is cheap.
 LIVE_POLL_SECONDS = 5
@@ -272,7 +277,24 @@ class ReliabilityMonitorListView(APIView):
 
 
 class MonitorIncidentListView(APIView):
-    """/monitors/<pk>/incidents/ : open an incident by hand (e.g. planned outage)."""
+    """/monitors/<pk>/incidents/ : its incidents, newest first; open one by hand
+    (e.g. planned outage)."""
+
+    @openapi.monitors_incidents_list
+    def get(self, request: Request, pk: int) -> Response:
+        monitor = services.get_monitor(pk, current_actor(request))
+        # From a QueryDict, DRF reads an empty value as none.
+        query = IncidentListQuerySerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        paginator = IdsFirstPagination()
+        page = paginator.paginate_queryset(
+            services.incidents_of(monitor, only_open="open" in query.validated_data),
+            request,
+            view=self,
+        )
+        return paginator.get_paginated_response(
+            IncidentSerializer(page, many=True).data
+        )
 
     @openapi.monitors_incidents_create
     def post(self, request: Request, pk: int) -> Response:
@@ -285,6 +307,21 @@ class MonitorIncidentListView(APIView):
         )
         return Response(
             IncidentSerializer(incident).data, status=status.HTTP_201_CREATED
+        )
+
+
+class MonitorIncidentDetailView(APIView):
+    """/monitors/<pk>/incidents/<incident_id>/ : one, with what its alerts came to."""
+
+    @openapi.monitors_incidents_retrieve
+    def get(self, request: Request, pk: int, incident_id: int) -> Response:
+        monitor = services.get_monitor(pk, current_actor(request))
+        incident = services.get_incident(monitor, incident_id)
+        unobserved = unobserved_ms(incident, timezone.now())
+        return Response(
+            IncidentDetailSerializer(
+                incident, context={"unobserved_ms": unobserved}
+            ).data
         )
 
 

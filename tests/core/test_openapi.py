@@ -78,7 +78,12 @@ OPERATIONS = {
     ("post", "/t/{slug}/monitors/{id}/restore/"): "monitors_restore",
     ("get", "/t/{slug}/monitors/{id}/uptime/"): "monitors_uptime",
     ("get", "/t/{slug}/monitors/{id}/breakdown/"): "monitors_breakdown",
+    ("get", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_list",
     ("post", "/t/{slug}/monitors/{id}/incidents/"): "monitors_incidents_create",
+    (
+        "get",
+        "/t/{slug}/monitors/{id}/incidents/{incident_id}/",
+    ): "monitors_incidents_retrieve",
     ("get", "/t/{slug}/monitors/{id}/alerts/"): "monitors_alerts_list",
     ("get", "/t/{slug}/reliability/"): "reliability_report",
     ("get", "/t/{slug}/reliability/teams/"): "reliability_teams_list",
@@ -157,7 +162,9 @@ ERRORS = {
     "monitors_check": {"401", "403", "404", "429"},
     "monitors_uptime": {"400", "401", "404", "429"},
     "monitors_breakdown": {"400", "401", "404", "429"},
+    "monitors_incidents_list": {"400", "401", "404", "429"},
     "monitors_incidents_create": {"400", "401", "403", "404", "409", "429"},
+    "monitors_incidents_retrieve": {"401", "404", "429"},
     "monitors_alerts_list": {"400", "401", "404", "429"},
     "reliability_report": {"400", "401", "404", "429", "503"},
     "reliability_teams_list": {"400", "401", "404", "429", "503"},
@@ -533,6 +540,8 @@ def test_every_tenant_operation_has_the_slug_and_the_same_404(schema):
                 expected = {"Not found.", f"{example} not found."}
                 if "{membership_id}" in path:
                     expected.add("Membership 14 is not in team 3.")
+                if "{incident_id}" in path:
+                    expected.add("Incident 17 not found.")
                 assert details == expected, where
 
 
@@ -930,6 +939,24 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
             api.post(f"/monitors/{monitor.pk}/incidents/", {"kind": "latency"}, "json"),
             "post",
             one + "incidents/",
+        ),
+        (api.get(f"/monitors/{monitor.pk}/incidents/"), "get", one + "incidents/"),
+        (
+            api.get(f"/monitors/{monitor.pk}/incidents/?open=no"),
+            "get",
+            one + "incidents/",
+        ),
+        (
+            api.get(
+                f"/monitors/{monitor.pk}/incidents/{monitor.incidents.latest('pk').pk}/"
+            ),
+            "get",
+            one + "incidents/{incident_id}/",
+        ),
+        (
+            api.get(f"/monitors/{monitor.pk}/incidents/999999/"),
+            "get",
+            one + "incidents/{incident_id}/",
         ),
         (anon.get("/status"), "get", "/t/{slug}/status"),
         (api.get("/teams/"), "get", "/t/{slug}/teams/"),

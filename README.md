@@ -1957,6 +1957,32 @@ Each incident also keeps what it opened on: its first failed check, the last one
 error and status code, how many failures it took and the interval. Raw checks are
 gone after a week; these stay with the incident.
 
+#### Reading a monitor's incidents
+
+Everyone who reads the monitor reads them, API keys too:
+
+```bash
+curl "localhost:8100/t/my-team/monitors/5/incidents/?open=true" -H "Authorization: Bearer $TOKEN"
+curl localhost:8100/t/my-team/monitors/5/incidents/17/ -H "Authorization: Bearer $TOKEN"
+```
+
+- **The list**, newest first, in pages of 20 (`?limit=` up to 100); follow `next`
+  (`?before=<id>`) until it is null. Each incident with when and how it ended and what
+  it opened on. `?open=true` leaves only those that have not ended.
+- **One incident** adds what its alerts came to (each delivery's id and `status`; where
+  it went is in `/monitors/<id>/alerts/`) and `unobserved_minutes`.
+- **`opened_by_hand`**: `true` for one a person or an API key opened (the audit log
+  keeps who), `false` for one Pulse opened, `null` for one v0.2.0 opened.
+- **`unobserved_minutes`**: how much of the incident no check stands for, because checks
+  were late, lost or invalid. An outage of 2 minutes whose next 20 checks were lost is
+  an incident of 22 minutes, about 20 of them unobserved: it may have ended sooner. Counted as
+  the reports count it ([ADR 0065](docs/adr/0065-reports-by-time.md), part 7), and
+  `null` whenever that is not known for sure: once the checks around its opening are gone, after a week
+  (`PULSE_RAW_CHECK_DAYS`); for one that opened before the upgrade from v0.2.0; for a few hours after
+  that upgrade; and while the hourly job is more than a day behind.
+- A deleted monitor's incidents answer 404 until it is restored, and for good once it is
+  purged.
+
 ### Deleting a monitor
 
 `DELETE /t/<slug>/monitors/<id>/`, by whoever may delete it (its team's lead, an

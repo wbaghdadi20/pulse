@@ -35,6 +35,7 @@ from .report_sums import LOW_NAMED
 from .services import NO_CONTACT, NO_TEAM
 from .state import State, Status, state_of
 from .thresholds import ThresholdSource
+from .uptime import minutes_up_to
 from .verdict import passed
 
 OUTCOME_HELP = (
@@ -536,8 +537,7 @@ EVIDENCE_HELP = {
     "pattern": "How it opened: `outage`, checks failing in a row; `repeat`, the same "
     "soon after the previous incident of this kind ended; `intermittent`, failures "
     "scattered among passes. null: opened by hand, or by a release that did not "
-    "record it. Only an incident Pulse opens has one, and no route lists those yet. "
-    "Values may be added.",
+    "record it (`opened_by_hand`). Values may be added.",
     "recovery_passes": "How many checks in a row must pass, or be fast for "
     "`latency`, to end it. Set when it opens and never changed. null: opened by a "
     "release that did not record it.",
@@ -556,6 +556,12 @@ EVIDENCE_HELP = {
 class IncidentSerializer(serializers.ModelSerializer[Incident]):
     """An incident: a time the monitor was down or slow, by `kind`."""
 
+    opened_by_hand = serializers.BooleanField(
+        read_only=True,
+        allow_null=True,
+        help_text="Whether a person or an API key opened it, not Pulse's checks; the "
+        "audit log keeps who. null: opened by v0.2.0, which did not record it.",
+    )
     closed_reason = serializers.ChoiceField(
         choices=Incident.ClosedReason.choices,
         source="ending",
@@ -574,6 +580,7 @@ class IncidentSerializer(serializers.ModelSerializer[Incident]):
             "resolved_at",
             "closed_reason",
             "cause",
+            "opened_by_hand",
             *EVIDENCE_HELP,
         ]
         read_only_fields = ["id", "monitor", "opened_at", "resolved_at", *EVIDENCE_HELP]
@@ -592,6 +599,22 @@ class IncidentSerializer(serializers.ModelSerializer[Incident]):
             "resolved_at": {"help_text": ENDED_HELP},
             **{name: {"help_text": help} for name, help in EVIDENCE_HELP.items()},
         }
+
+
+class IncidentListQuerySerializer(serializers.Serializer[Any]):
+    """Validates the query string of GET /monitors/<id>/incidents/, given as a plain
+    dict."""
+
+    # No "false": the index that makes a page cheap does not know what has ended.
+    open = serializers.ChoiceField(["true"], required=False)
+
+
+# core.pagination.IdsFirstPagination.
+class IncidentPageSerializer(serializers.Serializer[Any]):
+    next = serializers.URLField(
+        allow_null=True, help_text="null on the last page. Follow it until then."
+    )
+    results = IncidentSerializer(many=True)
 
 
 UPTIME_WINDOWS_DAYS = [7, 30, 90]
@@ -1483,3 +1506,60 @@ class AlertPageSerializer(serializers.Serializer[Any]):
         allow_null=True, help_text="null on the last page. Follow it until then."
     )
     results = AlertSerializer(many=True)
+
+
+class IncidentAlertDeliverySerializer(serializers.ModelSerializer[Delivery]):
+    """One delivery of the alert, by its id: `GET /t/<slug>/monitors/<id>/alerts/`
+    says where it went and why it was not sent."""
+
+    class Meta:
+        model = Delivery
+        fields = ["id", "status"]
+        read_only_fields: list[Any] = fields
+        extra_kwargs = AlertDeliverySerializer.Meta.extra_kwargs
+
+
+class IncidentAlertSerializer(AlertSerializer):
+    """What one of the incident's alerts came to."""
+
+    class Meta(AlertSerializer.Meta):
+        fields = ["id", "kind", "created_at", "routed", "deliveries"]
+        read_only_fields: list[Any] = fields
+
+    @extend_schema_field(IncidentAlertDeliverySerializer(many=True))
+    def get_deliveries(self, alert: Alert) -> list[dict[str, Any]]:
+        if alert.notification is None:
+            return []
+        deliveries = alert.notification.deliveries.all()
+        return cast(
+            list[dict[str, Any]],
+            IncidentAlertDeliverySerializer(deliveries, many=True).data,
+        )
+
+
+class IncidentDetailSerializer(IncidentSerializer):
+    """One incident, with what Pulse did not see of it and what its alerts came to."""
+
+    unobserved_minutes = serializers.SerializerMethodField(
+        help_text="Of the minutes from `opened_at` to `resolved_at` (to now while it "
+        "is open), those no check stands for: Pulse was not looking, so nobody knows "
+        "what the monitor did then, and it may have recovered sooner than the incident "
+        "says. Each check stands for the time until the next one, at most its interval "
+        "and 10 s, as in the reports. 0 when every check was made on time. null when it is "
+        "not known for sure: the checks around its opening are no longer kept "
+        "(`PULSE_RAW_CHECK_DAYS`, 7 days unless the server is set otherwise); it opened "
+        "before the server was upgraded from v0.2.0, which did not record a monitor's "
+        "interval; or its hours are not summed up yet, or kept no exact times."
+    )
+    alerts = IncidentAlertSerializer(
+        many=True,
+        read_only=True,
+        help_text="Its events, oldest first: at most its opening and its ending.",
+    )
+
+    class Meta(IncidentSerializer.Meta):
+        fields = [*IncidentSerializer.Meta.fields, "unobserved_minutes", "alerts"]
+
+    def get_unobserved_minutes(self, incident: Incident) -> float | None:
+        ms = self.context["unobserved_ms"]
+        return None if ms is None else minutes_up_to(ms)

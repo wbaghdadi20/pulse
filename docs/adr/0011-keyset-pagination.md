@@ -59,3 +59,42 @@ same code as offset pagination (default 20, at most 100).
 Logs read newest first: the delivery log and a monitor's alerts take
 `core.pagination.BeforeIdPagination`, `?before=<id>&limit=`, the same keyset in the
 other direction, with no offset form (ADR 0063, D2).
+
+## One owner's rows (2026-12-27)
+
+A monitor's incidents are a page of one owner's rows in a table all monitors share, and
+incidents are kept for good. With the foreign key's index only, Postgres walks the primary
+key back until it has met enough of this monitor's rows, past every newer one of the others:
+its guess assumes that they are spread evenly, and those of a monitor repaired a year ago are not.
+
+Measured on Postgres 16: 1,105,300 incidents of 503 monitors, the newest 1,000,000 of them
+other monitors', a page of 20 (21 rows). Pages of 8 kB, warm:
+
+| The monitor has | Foreign key's index only | Index on `(monitor_id, id)` | The index, ids first |
+| --- | --- | --- | --- |
+| 100,000 incidents, all older | 21,976 pages, 88 to 99 ms | the same plan: 21,976 pages, 82 to 91 ms | 91 pages, 0.1 ms |
+| 5,000, all older | 21,869 pages, 89 to 94 ms | 5 pages, 0.03 ms | 88 pages, 0.1 ms |
+| 2,000, spread evenly | 231 pages, 1 ms | 25 pages, 0.04 ms | 89 pages, 0.1 ms |
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| No index | nothing to build or keep | each page of a monitor without recent incidents reads what the whole organization had since |
+| The index alone | right for nearly every monitor | not for the one with most incidents, the one people look at: 21 rows of a large share look cheap to find by the primary key |
+| **The index, and the page's ids found first** (chosen) | the ids come from the index alone, which costs less than either plan above | a second paginator; 33 MB of index for 1.1 million incidents |
+| `?before=` on `opened_at` | the primary key can't serve it | a cursor of two values, unlike every other list |
+
+- `core.pagination.IdsFirstPagination` is `BeforeIdPagination` with the page's ids in a
+  subquery. The cursor and the answer are the same, and so is what the list loads along or
+  leaves out.
+- "The index alone" needs pages that are vacuumed. An incident is written twice and then left
+  alone, so autovacuum keeps up; on a table where every row had just been rewritten the
+  slow plan came back (0.4 s), until the next vacuum.
+- `?open=true` is answered by `uq_one_open_incident_per_kind`: two rows at most. There is no
+  filter for those that ended: the index does not hold `resolved_at`, so it brings the
+  slow plan back, and nobody asked for it.
+- `tests/monitors/test_incident_page_plan.py` fails without the index, and without the ids first.
+
+Not changed here: `GET /monitors/<id>/alerts/` has the same problem, one table further away. On
+the same rows, with one alert each, its first page takes 0.67 s.
+
+When to revisit: that list, or another one of one owner's rows, is slow for a real monitor.
