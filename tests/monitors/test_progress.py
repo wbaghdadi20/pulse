@@ -1,7 +1,7 @@
 """The worker's record of finished checks, which /ready/pipeline's `checking`
 reads (docs/adr/0058). Against a real Redis: the scripts read its clock."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -24,6 +24,27 @@ def forgotten() -> Iterator[None]:
     pipeline.forget()
 
 
+NOW = 1_800_000_000
+REDIS_CLOCK = "redis.call('TIME')[1]"
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
+    """Pins the scripts' clock at NOW; call it to move it. The real one can pass to the
+    next second between a write and a read."""
+    scripts = {name: getattr(progress, name) for name in ("QUEUED", "DONE", "READ")}
+
+    def at(moment: int) -> None:
+        for name, script in scripts.items():
+            assert REDIS_CLOCK in script
+            monkeypatch.setattr(
+                progress, name, script.replace(REDIS_CLOCK, f"'{moment}'")
+            )
+
+    at(NOW)
+    return at
+
+
 def queued_ago(redis_db: Any, seconds: int) -> None:
     now = int(redis_db.time()[0])
     redis_db.set(progress.WAITING, now - seconds)
@@ -33,23 +54,38 @@ def test_nothing_recorded_is_nothing_waiting(redis_db):
     assert progress.read() == Progress(waiting_s=None, finished_s=None)
 
 
-def test_a_queue_waits_until_a_check_finishes(redis_db):
+def test_a_queue_waits_until_a_check_finishes(redis_db, clock):
     progress.queued()
 
     assert progress.read() == Progress(waiting_s=0, finished_s=None)
 
+    clock(NOW + 7)
     progress.finished()
 
     assert progress.read() == Progress(waiting_s=None, finished_s=0)
+    clock(NOW + 10)
+    assert progress.read() == Progress(waiting_s=None, finished_s=3)
 
 
-def test_a_later_queue_keeps_the_first_ones_time(redis_db):
-    queued_ago(redis_db, 90)
+def test_the_times_recorded_are_of_rediss_own_clock(redis_db):
+    before = redis_db.time()[0]
+    progress.finished()
+    progress.queued()
+    after = redis_db.time()[0]
+
+    for key in (progress.FINISHED, progress.WAITING):
+        assert before <= int(redis_db.get(key)) <= after
+
+
+def test_a_later_queue_keeps_the_first_ones_time(redis_db, clock):
+    progress.queued()
+    redis_db.expire(progress.WAITING, 100)
+    clock(NOW + 90)
 
     progress.queued()
 
     assert progress.read().waiting_s == 90
-    assert 0 < redis_db.ttl(progress.WAITING) <= progress.KEPT_S
+    assert 100 < redis_db.ttl(progress.WAITING) <= progress.KEPT_S
 
 
 def test_both_keys_belong_to_the_installation_and_expire(redis_db):
@@ -66,7 +102,7 @@ def test_both_keys_belong_to_the_installation_and_expire(redis_db):
 
 
 @pytest.mark.django_db
-def test_the_tick_records_that_it_queued_checks(redis_db, monkeypatch):
+def test_the_tick_records_that_it_queued_checks(redis_db, clock, monkeypatch):
     monkeypatch.setattr(tasks.run_check, "apply_async", lambda *a, **k: None)
     create_monitor(None, name="due now")
 
@@ -134,7 +170,7 @@ def ran(task: Any) -> None:
     task_postrun.send(sender=task, task_id="1", task=task)
 
 
-def test_a_check_ending_either_way_is_recorded(redis_db):
+def test_a_check_ending_either_way_is_recorded(redis_db, clock):
     ran(tasks.run_check)
     assert progress.read().finished_s == 0
 
@@ -179,7 +215,7 @@ def test_a_stopped_worker_fails_checking(redis_db, anon, monkeypatch):
     assert anon.get("/ready/pipeline").status_code == 503
 
 
-def test_a_kill_is_told_by_task_failure_alone(redis_db):
+def test_a_kill_is_told_by_task_failure_alone(redis_db, clock):
     """Celery's own path: no task_postrun is sent for a kill, so the record rests
     on task_failure."""
     seen: list[str] = []
