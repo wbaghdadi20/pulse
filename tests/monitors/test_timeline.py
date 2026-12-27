@@ -4,6 +4,7 @@ histories against a second, plain-Python reading of the rule."""
 
 import random
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -525,11 +526,11 @@ def a_history(r: random.Random) -> tuple[int, list[Period], list[Seen]]:
     return now, periods, sorted(checks.values())
 
 
-def expected(
+def slots(
     now: int, periods: list[Period], checks: list[Seen]
-) -> dict[datetime, tuple[int, int, int, int]]:
-    """Judged, down, slow and maintenance ms per hour, check by check."""
-    found: dict[int, Counter[str]] = {}
+) -> Iterator[tuple[int, int, str, bool]]:
+    """What each check stands for, check by check: from, until, its outcome and
+    whether it was in maintenance."""
     for n, (began, outcome, in_maintenance) in enumerate(checks):
         index = next(
             i
@@ -549,6 +550,16 @@ def expected(
             checks[n + 1][0] if n + 1 < len(checks) else now,
         )
         start = max(began, periods[first][1] + grace(periods[first][0]))
+        if start < stop:
+            yield start, stop, outcome, in_maintenance
+
+
+def expected(
+    now: int, periods: list[Period], checks: list[Seen]
+) -> dict[datetime, tuple[int, int, int, int]]:
+    """Judged, down, slow and maintenance ms per hour."""
+    found: dict[int, Counter[str]] = {}
+    for start, stop, outcome, in_maintenance in slots(now, periods, checks):
         while start < stop:
             hour = start // HOUR_MS
             cut = min(stop, (hour + 1) * HOUR_MS)
