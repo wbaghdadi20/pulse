@@ -300,6 +300,7 @@ def test_another_organizations_delivery_is_404(api, acme, globex):
 
     assert response.status_code == 404
     assert theirs.pk not in ids(log(api))
+    assert ids(log(api, destination=theirs.destination_id)) == []
 
 
 # --- filters and pages ---------------------------------------------------------------

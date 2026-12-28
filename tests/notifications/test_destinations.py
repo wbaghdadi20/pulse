@@ -13,11 +13,13 @@ from cryptography.fernet import Fernet
 from django.db import connection
 from django.db.models.functions import Now
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from accounts.models import User
 from audit.models import AuditEvent
 from core import encryption
+from notifications import urls
 from notifications.models import Destination
 from notifications.secrets import SECRET_PREFIX, credentials_of
 from orgs.models import Membership
@@ -245,6 +247,26 @@ def test_an_admin_api_key_is_refused_every_route(acme, method, path, body):
     assert (response.status_code, response.json()) == (403, KEY_NOT_ALLOWED)
 
 
+def test_a_member_and_an_api_key_are_refused_every_read_there_is(member_in_no_team):
+    """Read from notifications/urls.py, so that a new read is called too."""
+    _, secret = create_api_key("admin")
+    refusals = (
+        (member_in_no_team, ROLE_NOT_ALLOWED),
+        (client_with_key(secret), KEY_NOT_ALLOWED),
+    )
+    reads = [e for e in urls.urlpatterns if hasattr(e.callback.cls, "get")]  # type: ignore[attr-defined]
+    problems = []
+    for entry in reads:
+        ids = dict.fromkeys(entry.pattern.converters, 999_999)
+        for client, refusal in refusals:
+            response = client.get(reverse(str(entry.name), kwargs=ids))
+            if (response.status_code, response.json()) != (403, refusal):
+                problems.append(f"{entry.name}: {response.status_code}")
+
+    assert problems == []
+    assert reads
+
+
 def test_each_organization_lists_only_its_own(admin, globex):
     create_destination("acme-hook")
     theirs = User.objects.create_user("globex-admin@example.com")
@@ -331,7 +353,13 @@ def test_a_slack_url_shows_its_team_and_channel_never_its_token(
     assert made.status_code == 201
     assert shown["url"] == "https://hooks.slack.com/services/T0123/B0456/…"
     row = Destination.objects.get(pk=shown["id"])
-    seen = [str(row.config), *logged(caplog), *(str(e.changes) for e in entries())]
+    seen = [
+        str(row.config),
+        made.content.decode(),
+        str(shown),
+        *logged(caplog),
+        *(str(e.changes) for e in entries()),
+    ]
     assert secrets_in(seen, "abcSlackToken") == []
     assert digests_in(seen, SLACK_URL) == []
 
@@ -583,6 +611,7 @@ def test_a_deleted_destination_waits_its_grace_period_and_comes_back_as_it_was(
     made = create(admin, url=WEBHOOK_URL).json()
     admin.patch(f"/destinations/{made['id']}/", {"status": "inactive"}, format="json")
     place = f"/destinations/{made['id']}/"
+    before = Destination.objects.filter(pk=made["id"]).values().get()
 
     assert admin.delete(place).status_code == 204
 
@@ -600,6 +629,7 @@ def test_a_deleted_destination_waits_its_grace_period_and_comes_back_as_it_was(
 
     assert restored.status_code == 200
     assert restored.json()["status"] == "inactive"
+    assert Destination.objects.filter(pk=made["id"]).values().get() == before
     assert [r["id"] for r in admin.get("/destinations/").json()["results"]] == [
         made["id"]
     ]
@@ -678,10 +708,12 @@ def test_each_change_writes_one_entry_with_only_what_changed(admin):
     place = f"/destinations/{made['id']}/"
     admin.patch(place, {"name": "Pager"}, format="json")
     admin.patch(place, {"url": "https://hooks.example.com/new"}, format="json")
+    admin.patch(place, {"status": "inactive"}, format="json")
+    admin.patch(place, {"status": "active"}, format="json")
     admin.delete(place)
     admin.post(f"{place}restore/")
 
-    created, renamed, moved, deleted, restored = entries()
+    created, renamed, moved, off, on, deleted, restored = entries()
 
     assert {e.target_id for e in entries()} == {made["id"]}
     assert {e.actor_email for e in entries()} == {"admin@example.com"}
@@ -692,6 +724,8 @@ def test_each_change_writes_one_entry_with_only_what_changed(admin):
     }
     assert renamed.changes == {"name": {"before": "On-call", "after": "Pager"}}
     assert moved.changes == {"credentials_changed": {"after": True}}
+    assert off.changes == {"status": {"before": "active", "after": "inactive"}}
+    assert on.changes == {"status": {"before": "inactive", "after": "active"}}
     assert (deleted.action, restored.action) == (
         "destination.deleted",
         "destination.restored",
