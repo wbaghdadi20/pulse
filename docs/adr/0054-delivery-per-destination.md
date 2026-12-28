@@ -5,7 +5,7 @@
   2026-12-14; Slack and email sending the same day (section "Slack and
   email"); alerts through destinations, retiring `PULSE_WEBHOOK_URL`, the same
   day (section "Alerts through destinations"). The
-  ticket's choices (at least once, a claim with a lease, a 30-minute retry window,
+  choices settled before it (at least once, a claim with a lease, a 30-minute retry window,
   pacing, a queue and a container of their own, sanitized reasons, the "resolved"
   rule) were accepted by the owner with the phase 2 plan on 2026-12-10; the
   engineering choices below are this ADR's.
@@ -60,6 +60,12 @@ a delivery.
 - Every `public_id` is a random UUID (v4) made when the row is inserted and never
   written again: every attempt, takeover and restart reads the stored one, so a
   receiver can drop repeats by it.
+
+Two reasons settled before this record, written down here on 2026-12-28. An attempt's row is
+inserted at the claim, not after the answer, so that a crash still leaves a trace of an
+attempt the receiver may have got. The `webhook-id` is the delivery's, not the
+notification's, because two destinations can lead to one receiver, and each delivery is one
+of its own.
 
 ### Producing
 

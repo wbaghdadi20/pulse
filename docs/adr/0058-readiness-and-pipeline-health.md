@@ -2,7 +2,8 @@
 
 - Status: accepted; the `scheduler` container and `GET /ready/pipeline` with the
   signals `scheduler`, `checking`, `redis` and `delivering` (over delivery per
-  destination, [ADR 0054](0054-delivery-per-destination.md)) built 2026-12-15. The ticket's choices
+  destination, [ADR 0054](0054-delivery-per-destination.md)) built 2026-12-15. The
+  choices settled before it
   (pipeline health on its own endpoint, apart from `/ready`; the status code public and
   the details behind the metrics token; the tick in its own container; fixed
   thresholds as constants; delivery failure judged installation-wide; no outbound
@@ -63,9 +64,9 @@ finish (ADR 0021).
 
 ### Where pipeline health is answered
 
-The ticket decides it: `GET /ready/pipeline`, apart from `/ready`, so a delivery
-backlog never takes the API out of a load balancer (ADR 0018 amended). What follows is
-how.
+Settled before this record: `GET /ready/pipeline`, apart from `/ready`, so a delivery
+backlog never takes the API out of a load balancer (ADR 0018 amended). Metrics alone, the
+other option, need a scraper, which an installation may not have. What follows is how.
 
 ### Where the signals live
 

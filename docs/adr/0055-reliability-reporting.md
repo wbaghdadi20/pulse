@@ -2,7 +2,7 @@
 
 - Status: accepted, built 2026-12-15 in three parts: a monitor's team history,
   daily figures, and the report.
-  The ticket's product rules (availability by checks, a team's figure as the mean
+  The product rules settled before it (availability by checks, a team's figure as the mean
   of its monitors, a deleted monitor still counting for the time it existed, a
   monitor's history staying with the team it was in then) were accepted by the
   owner with the phase 2 plan on 2026-12-10, and UTC days and months on
@@ -293,6 +293,9 @@ the last 12.
   every monitor by its time, not its interval.
 - (b) Pooled checks: one large monitor decides the team's figure.
 - (c) Weights per monitor: a setting nobody asked for.
+
+A deleted monitor counts for the time it existed: deleting a failing monitor must not
+improve a past report (reason written down on 2026-12-28).
 
 The mean is taken over exact fractions and only then made a float, so a team's
 `"100.00"` can only come from monitors with no judged check down.

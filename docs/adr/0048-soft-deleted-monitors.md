@@ -6,7 +6,7 @@
   incidents). Part 3 built 2026-12-14 (the deleted list and restore).
   Amended 2026-12-15: the purge removes a monitor past `purge_after`
   ([ADR 0059](0059-purge.md)). Amended 2026-12-25: the grace period is 30 days.
-  The ticket's product rules (deletion keeps everything for a grace period, frees
+  The product rules settled before it (deletion keeps everything for a grace period, frees
   the name at once, closes open incidents as "closed because the monitor was
   deleted", never as recovered, and tells the receiver once) were accepted by the
   owner with the phase 2 plan on 2026-12-10; the engineering choices are this
@@ -30,6 +30,17 @@ must arrive without breaking the previous release, which keeps resolving
 incidents while a release rolls and after a rollback.
 
 ### Options
+
+#### What becomes of an incident open at the deletion
+
+Settled before this record; its options were written down here on 2026-12-28.
+
+- (a) It is closed with a reason of its own, and the receiver gets `incident.closed`.
+  Chosen: the receiver ends its alert, and nothing reads it as a recovery.
+- (b) It is closed and the receiver gets `incident.resolved`. A receiver or a report would
+  count it as recovered.
+- (c) It stays open. The receiver keeps an alert open for ever, for a monitor that no
+  longer exists.
 
 #### Where the ending is stored
 

@@ -4,7 +4,7 @@
   2026-12-14), the encryption, the `notifications` app and its table, and the
   endpoints (section "The endpoints") on 2026-12-14. Sending to a destination is
   not built here (section "Not done here"). The
-  ticket's choices (three types, every credential encrypted, `scope`, one outbound
+  choices settled before it (three types, every credential encrypted, `scope`, one outbound
   path, a separate allow list, a password for a URL change, soft delete) were
   accepted by the owner with the phase 2 plan on 2026-12-10; the engineering
   choices below are this ADR's.
@@ -47,7 +47,7 @@ from inside its own network, with the same SSRF risk as a monitor's URL.
    paging API later is one more strategy. The field is named `type`: in deliveries
    `kind` will name an event (`incident.opened`).
 
-### What is encrypted (the ticket's options for webhook URLs)
+### What is encrypted
 
 1. **Webhook URLs encrypted like Slack's** (chosen, owner's review 2026-12-10): a
    token in a path or a query is protected in dumps and backups. Cost: admins see
@@ -58,6 +58,27 @@ from inside its own network, with the same SSRF risk as a monitor's URL.
 
 An email address is not a credential: it stays in clear, as personal data shown
 only to those who manage destinations.
+
+### The other choices settled before this record
+
+Their reasons were written down here on 2026-12-28.
+
+- **Three types:** a webhook serves a receiver someone writes; Slack and email reach
+  people who have none.
+- **One outbound path for checks and destinations:** two copies of the address guard
+  would drift apart.
+- **A list of private hosts of their own:** the monitors' list may hold `api`, Pulse
+  itself, which no destination may call.
+- **`scope` from the first version:** the table does not change when another kind of owner
+  is added, and `notifications` still knows nothing of monitors.
+- **A webhook's secret is made by Pulse and shown once:** a secret a person picks is often
+  one used elsewhere, and showing it again would put it on more screens and in more logs.
+- **Slack only under `PULSE_SLACK_WEBHOOK_BASE`:** a fixed host keeps a Slack destination
+  from being a POST to anywhere; any other URL is a webhook. Cost: tools that accept
+  Slack's format on another host are refused.
+- **An email address without a confirmation code:** while sign-up is closed nobody can make
+  an organization only to send mail, those who manage destinations see the address, and
+  mail is limited per organization. Cost: an admin can make Pulse mail any address.
 
 ### The cipher
 

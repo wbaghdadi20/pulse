@@ -1,6 +1,6 @@
 # 45. Outgoing email: one SMTP relay, exact limits, every outcome recorded
 
-- Status: accepted and built, 2026-12-11. The ticket's own choices (SMTP to one
+- Status: accepted and built, 2026-12-11. The choices settled before it (SMTP to one
   relay, Mailpit, the in-memory backend in tests, plain text, headers made safe in
   one place, TLS outside development, the outcome table, the limits, no mail in a
   request) were accepted by the owner with the phase 2 plan on 2026-12-10; the
@@ -41,6 +41,26 @@ never in a request.
 | **Mailpit** | a maintained catcher with a page and an HTTP API, no code of ours | a third-party image in compose, pinned by digest like the others |
 | An SMTP listener in `catcher` | no new image | code to write and keep |
 | MailHog | the same as Mailpit | no longer maintained |
+
+### The other choices settled before this record
+
+Their reasons were written down here on 2026-12-28.
+
+| Where a message's outcome is recorded | Gives | Costs |
+|---|---|---|
+| **A table, `outgoing_mail`** | failures are counted from Postgres like every other figure; the limits are exact without Redis | a table to keep and to empty |
+| Log lines only | no table | seen only where the logs are collected |
+| Counters in Redis | fast | lost with Redis, approximate |
+
+- **Plain text, one connection a message:** mails are few, each is bounded by its
+  caller's timeout, and there is no pool to manage.
+- **Headers made safe in one place:** every later sender (invites, resets) gets the same
+  protection.
+- **TLS outside development:** the relay's login and every message would otherwise cross
+  the network in clear.
+- **The in-memory backend in tests:** no network, and `mail.outbox` shows every message.
+- **60 a minute for the installation, 100 an hour for an organization:** the first is meant
+  to be set to the relay's own limit. How the two defaults were chosen isn't recorded.
 
 ### Django's settings (D1)
 

@@ -1,6 +1,6 @@
 # 47. Truthful status: unknown, stale and late results
 
-- Status: accepted and built, 2026-12-14. The ticket's choices (`unknown` is a
+- Status: accepted and built, 2026-12-14. The choices settled before it (`unknown` is a
   state, never an incident; an open incident and a maintenance window win over
   `unknown`; `stale` on an open incident no longer checked; one freshness rule,
   the larger of 3 × `interval_s` and 180 s, as constants; freshness from the last
@@ -30,6 +30,27 @@ last. Pulse's first promise is a truthful status (the product brief): saying
 `up` when nobody is watching breaks it.
 
 ## Options
+
+### The choices settled before this record
+
+Their reasons were written down here on 2026-12-28.
+
+- **`unknown` is a state, never an incident:** nobody knows whether the service is down,
+  and an incident would alert people about Pulse, not about their service.
+- **An open incident and a maintenance window win over `unknown`, and an incident no longer
+  checked is `stale`:** the incident is known and must not vanish; saying it is still
+  watched would mislead.
+- **3 × `interval_s`, at least 180 s:** a monitor is not expected more often than its
+  interval, and the floor keeps one checked every 10 s from turning `unknown` after one slow
+  check (its hard limit is 75 s). Why three intervals rather than two or four isn't recorded.
+- **From the last valid result, not the last attempt:** a check that never finished, or
+  that judged nothing, must not keep a monitor looking healthy.
+
+| How a late result is kept from overriding a newer one | Gives | Costs |
+|---|---|---|
+| **A check dated at its probe's start, `last_checked_at` never moving back** (chosen) | "newest" means the newest observation; no new column or index | each check's time is earlier by its duration, 75 s at most |
+| "Check now" takes the monitor's Redis lock | one check at a time | it fails whenever Redis is down |
+| The monitor's row locked during the probe | one check at a time | a database lock held for up to 75 s |
 
 ### Where the rule lives
 

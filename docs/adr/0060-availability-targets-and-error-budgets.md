@@ -6,7 +6,7 @@
   ([ADR 0065](0065-reports-by-time.md), part 3), and the report judges each stretch
   of days by its own target: that part replaces part 2's `target` by `targets`, "the
   target set now", and a team's verdict on its pooled coverage.
-  The ticket's product rules (a target per monitor and per team, from 90 to
+  The product rules settled before it (a target per monitor and per team, from 90 to
   99.999, no default, a verdict of met, missed or not enough data, the budget used
   and left, information and not a contractual SLA) were accepted with the phase 2
   plan on 2026-12-10; the engineering choices are this ADR's.
@@ -60,7 +60,7 @@ target; part 2 judges it.
 
 The bounds are constraints, not settings: a setting cannot move a check
 constraint, and 100 would leave a budget of zero, which part 2 divides by. Below
-90 is outside the ticket's range; a "when to revisit" signal below covers it.
+90 is outside the range settled before this record, whose reason isn't recorded; a "when to revisit" signal below covers it.
 
 #### A monitor without a target in a team with one
 

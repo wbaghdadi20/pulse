@@ -1,7 +1,7 @@
 # 40. Invites without email: a one-time token the inviter hands over
 
 - Status: accepted and built, 2026-12-03 ("Invites and role changes"). The
-  decisions of the ticket are the owner's; the choices made while building it
+  choices settled before it are the owner's; the choices made while building it
   are engineering, each with its options below.
 - Design: [docs/design/teams-roles-and-signals.md](../design/teams-roles-and-signals.md),
   sections 4.3 to 4.5 and 8.2. Roles: [ADR 0035](0035-roles-in-two-scopes.md).
@@ -23,7 +23,7 @@ own password and lands in Acme, in no team, with no organization of his own.
 She also invites `erin@example.com`, who already has an account in Globex: Erin
 logs in and accepts her token; Globex is untouched.
 
-## Options decided by the ticket
+## Options settled before this record
 
 | How an invite reaches the person | Gives | Costs |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ logs in and accepts her token; Globex is untouched.
 
 The token is the proof, not the email: nothing verifies that the invitee owns
 the email; the account's email must equal the invite's. An invite works 7 days
-(`INVITE_TTL`). Several pending invites for one email may exist; the first used
+(`INVITE_TTL`; why seven isn't recorded). Several pending invites for one email may exist; the first used
 joins, the others then answer 409 as for an active member. A demoted admin's
 pending invites are revoked with the demotion: they were made with a power the
 person no longer has.

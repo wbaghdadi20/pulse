@@ -10,7 +10,7 @@ error bodies and which calls need a token were spread over the README, the ADRs
 and the code, and nothing checked that they agreed. Most of phase 2's endpoints are
 still to come, and each needs documenting when it is built.
 
-## Options decided by the ticket
+## Options settled before this record
 
 | Option | Gives | Costs |
 | --- | --- | --- |

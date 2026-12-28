@@ -5,7 +5,7 @@
   - part 2, the sweep that queues again every delivery whose queue message was lost:
     this release.
 
-  The ticket's choices (a sweep of old rows rather than late acknowledgement, every
+  The choices settled before this record (a sweep of old rows rather than late acknowledgement, every
   60 seconds on the `deliveries` queue, 2 minutes overdue, at most 1000 rows per
   organization and run, `failed` and `expired` kept apart, an outage ending nothing
   by itself, after-commit work made robust) were approved on 2026-12-10. The
@@ -118,7 +118,7 @@ failed, or a worker died after its claim (messages are acknowledged early, ADR 0
 The row stays `pending`, or `sending` past its lease, and holds back its incident's
 ending for that destination.
 
-Settled by the ticket: a sweep of old rows rather than late acknowledgement (late
+Settled before this record: a sweep of old rows rather than late acknowledgement (late
 acknowledgement covers neither the broker down at the commit nor Redis emptied, and
 redelivers only after the broker's visibility timeout, an hour); every 60 seconds on
 the `deliveries` queue; a `pending` delivery 2 minutes past due is taken as lost; at
@@ -126,6 +126,31 @@ most 1000 rows per organization and run of each kind, the oldest first, as
 constants; an outage ends nothing by itself; `PULSE_DELIVERY_MAX_AGE_HOURS` (48)
 read when it is used; `failed` (tried and refused) and `expired` (never tried, or
 not again, in time) kept apart.
+
+#### Why 48 hours, and the "delayed" mark
+
+Written down on 2026-12-28 from the design of 2026-11-22 and the plan of 2026-12-10; until
+then this record gave the value without its reason.
+
+| Age limit of an unsent delivery | Gives | Costs |
+|---|---|---|
+| 48 hours for a delivery made to wait on purpose, 60 minutes for any other | no late alert after a technical outage | two rules; an outage of two hours loses alerts |
+| **48 hours, whatever the delivery waited for** (chosen) | one rule; an alert outlasts a night or a day of the weekend without Pulse | after a long outage a receiver gets alerts up to two days old |
+
+It is a setting, so that it can be raised during a long outage, and it is read when it is
+used, so that raising it applies to the deliveries already waiting. No measurement stands
+behind 48, and why the setting stops at 168 hours isn't recorded.
+
+The design of 2026-11-22 chose the 48 hours together with a "delayed" mark on every late
+alert. What was built on 2026-12-14 is [ADR 0054](0054-delivery-per-destination.md)'s "What a
+message says": more than 2 minutes after the event, Slack's line and a mail say "Sent 7
+minutes after the event.", and each attempt words the incident as it is then. A webhook's
+body has no mark of its own: it carries `incident_state`, the incident's state at the
+attempt, beside the event's own times. The reason recorded: a late alert must not read as a
+current one. Why a webhook got no mark isn't recorded.
+
+The two endings were kept apart on 2026-12-10 for what each says: `failed`, the receiver kept
+rejecting the delivery; `expired`, it never got through in time.
 
 ### Decision
 

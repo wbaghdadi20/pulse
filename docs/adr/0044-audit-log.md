@@ -49,12 +49,22 @@ every change the code can make today and fixes the pattern the later tickets fol
 The organization role recorded is the actor's role then (a team key: `member`); the
 team role is the actor's role in the target's team, or empty.
 
-### Where the entries live (ticket, kept)
+### Where the entries live
 
 In the organization's schema (`audit_events`), with copied emails and roles and no
 foreign key to `public`: deleting an organization's schema deletes its log, and a
 query can never read another organization's entries. Operator acts go to
 `public.operator_events`, which outlives a purged organization.
+
+Settled before this record; the reasons and options were written down here on 2026-12-28.
+Emails and roles are copied so that an entry stays readable after the membership is removed
+or the account deactivated.
+
+| Where the operator's acts are recorded | Gives | Costs |
+|---|---|---|
+| **A shared table in `public`** (chosen) | an organization's creation, deletion and purge stay on record after its schema is dropped; a command needs no membership | a second log to read |
+| The organization's own log | one log | gone with the schema at the purge |
+| Log lines only | nothing to build | not kept by Pulse |
 
 ### Signup in the operator log (D6)
 
