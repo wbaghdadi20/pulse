@@ -1,10 +1,16 @@
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-from django.db import DatabaseError, IntegrityError, connection, transaction
+from django.db import (
+    DatabaseError,
+    IntegrityError,
+    OperationalError,
+    connection,
+    transaction,
+)
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import (
     Aggregate,
@@ -217,6 +223,28 @@ def lock_not_granted(exc: BaseException) -> bool:
 def idled_too_long(exc: BaseException) -> bool:
     """Whether `time_out_idling` ended the session, through Django's wrapping."""
     return _caused_by(exc, errors.IdleInTransactionSessionTimeout)
+
+
+def again_if_lost[T](
+    connection: BaseDatabaseWrapper, work: Callable[[], T], pauses_s: Iterable[float]
+) -> T:
+    """What `work` returns, run again on a new connection, after each pause, when it
+    failed because its own was lost or refused. It must be safe to repeat: a commit
+    whose answer was lost may have happened."""
+    for pause_s in pauses_s:
+        used = None
+        try:
+            connection.ensure_connection()
+            used = connection.connection
+            return work()
+        except OperationalError:
+            # atomic() has replaced a dead connection by now; outside it, it is still there.
+            same = used is not None and connection.connection is used
+            if connection.in_atomic_block or (same and connection.is_usable()):
+                raise
+            connection.close()
+            time.sleep(pause_s)
+    return work()
 
 
 def _caused_by(exc: BaseException, error: type[errors.Error]) -> bool:

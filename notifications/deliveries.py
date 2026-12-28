@@ -19,11 +19,18 @@ from enum import StrEnum
 from typing import Any
 
 from django.conf import settings
-from django.db import DatabaseError, IntegrityError, connection, transaction
+from django.db import (
+    DatabaseError,
+    IntegrityError,
+    OperationalError,
+    connection,
+    transaction,
+)
 from django.db.models import Case, Exists, F, OuterRef, Q, QuerySet, Value, When
 
 from core import mail
 from core.db import (
+    again_if_lost,
     database_clock,
     lock_not_granted,
     time_out_lock_waits,
@@ -95,6 +102,9 @@ HOUR = timedelta(hours=1)
 FIRST_DELAY = timedelta(seconds=15)
 MAX_DELAY = timedelta(minutes=5)
 MAX_RETRY_AFTER = timedelta(minutes=60)
+# A result whose connection was lost is recorded on a new one after these: Postgres is
+# away 1 to 3.3 s when it restarts (docs/adr/0054).
+RECORD_AGAIN_S = (0, 1, 2, 4)
 AUTH_REFUSALS = frozenset({401, 403})
 _rng = random.Random()
 
@@ -482,7 +492,11 @@ def _send(claimed: Claimed) -> Outcome | None:
         message = messages.render(claimed.notification, claimed.now)
     except Exception as exc:
         return _send_failed(claimed, exc)
-    if not still_holds(claimed):
+    try:
+        holds = still_holds(claimed)
+    except OperationalError as exc:
+        return _send_failed(claimed, exc)
+    if not holds:
         _end_unsent(claimed)
         return None
     try:
@@ -564,7 +578,7 @@ def _send_failed(claimed: Claimed, exc: Exception) -> Outcome:
         type(exc).__name__,
         extra=_about(claimed.delivery),
     )
-    return SEND_FAILED
+    return DATABASE_LOST if isinstance(exc, OperationalError) else SEND_FAILED
 
 
 SEND_FAILED = Outcome(
@@ -572,6 +586,10 @@ SEND_FAILED = Outcome(
     final=True,
     reason=Reason.SEND_FAILED,
     error=SendError.SEND_FAILED,
+)
+# Postgres went away under the attempt: no bug, and nothing the receiver said.
+DATABASE_LOST = Outcome(
+    AttemptOutcome.ERROR, error=SendError.SEND_FAILED, never_last=True
 )
 
 
@@ -614,7 +632,16 @@ def record(
     claimed: Claimed, outcome: Outcome, duration_ms: int
 ) -> DeliveryStatus | None:
     """Write the attempt's result and the delivery's next state, only while the lease
-    is still this attempt's. None when it was taken over meanwhile: nothing changes."""
+    is still this attempt's. None when it was taken over meanwhile, or a commit whose
+    answer was lost had written it: nothing changes."""
+    return again_if_lost(
+        connection, lambda: _record(claimed, outcome, duration_ms), RECORD_AGAIN_S
+    )
+
+
+def _record(
+    claimed: Claimed, outcome: Outcome, duration_ms: int
+) -> DeliveryStatus | None:
     with transaction.atomic():
         destination = destination_for_update(claimed.destination.pk)
         delivery = _still_sending(claimed)
