@@ -1,7 +1,8 @@
 # 64. Documentation by audience: a short README and one file per reader's task
 
 - Status: accepted 2026-12-17; built in steps, one file per pull request. The
-  README as a front page and docs/DEVELOPMENT.md come first.
+  README as a front page and docs/DEVELOPMENT.md come first. Amended 2026-12-28 (CI
+  checks the references between documents).
 - Builds on: [ADR 0028](0028-api-documentation.md) (the API describes itself at
   `/docs`), [ADR 0053](0053-deployment-artefact.md) (what a release ships).
 
@@ -97,3 +98,54 @@ new section goes.
 - A new section has no reader in the table above: add a row, or a file.
 - The bridge: once no host runs a release whose code, migrations or `.env`
   templates print a moved README name, the rows for those names can go.
+
+## Amended 2026-12-28: CI checks the references between documents
+
+Every move in this record changes links, and nothing noticed a wrong one. Now a link
+to a missing file or heading fails CI, and so does a file path in backticks that names no
+file. The pre-commit hook checks the links too, when a commit adds or changes a document:
+one that only deletes or renames files is left to CI, as pre-commit doesn't pass deleted
+files to a hook, and running it on every commit would need Docker for each one. The
+meaning of the prose is still a reviewer's job.
+
+### The link checker
+
+Compared on 2026-12-28 on the 115 Markdown files of commit 9b526a67, and on a page of
+planted mistakes (missing files, headings, images, reference links, wrong letter case):
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **[lychee](https://github.com/lycheeverse/lychee) 0.24.2, its image by digest** (chosen) | found every planted mistake; no false alarm on our files, or on those of 60 open branches; 0.5 s with the container's start; Apache-2.0 or MIT; `--offline`, and the container has no network | a 38 MB download the first time; the hook needs Docker running; nothing offers its updates |
+| lychee's own pre-commit hook | no Docker | its script pipes an unpinned installer from the network into a shell, against [ADR 0043](0043-supply-chain-checks.md) |
+| lychee's binary by sha256, as CI fetches gitleaks | no Docker in CI | a second pin, and a local install, to keep equal by hand |
+| remark-validate-links 13.1.0 | the same mistakes found; no false alarm on our files | Node and about 200 npm packages, in a Python project; it does not know HTML anchors |
+| markdown-link-check 3.15.0 | widely used | 97 npm packages; missed a wrong heading in another file, and refused a right one with an underscore |
+| mlc 2.0.0 | one binary | does not check headings, as its README says |
+| markdownlint's rule MD051 | many style rules beside it | headings of the same file only |
+
+`.github/check-links` holds the one command and the one pin; the hook and CI's `ci` job
+both run it. It reads every tracked document each time: a renamed heading breaks links
+in files the commit does not touch. Links to other sites are not checked, since a site
+that is down would block a pull request. An old lychee is a small risk, as it reads our
+own files and reaches no network; bump the tag and digest by hand.
+
+lychee also takes settings from `lychee.toml`, `.lycheeignore` and `pyproject.toml` in its
+working directory: they can exclude every link, or name a command to run on each file. The
+script starts it outside the repository with an empty configuration, so only a change to
+the script itself, which needs a security review, can loosen the check.
+
+### File paths in backticks
+
+No checker above reads them, and turning about 670 of them into links would touch every
+document. A test in `tests/test_project_files.py` does, in the documents that describe
+Pulse as it is; decision records and designs name the files of their day. It reads a path
+with a folder in it, also inside a command or before `::test` or `:12`; not a bare file
+name, a pattern, or an ending no file in the repository has. Names of
+`make` targets and settings are not checked: on that commit no current document had a
+wrong one (`make limits` is marked planned).
+
+### When to revisit
+
+- The hook or the step fails on a right link: exclude that link in `.github/check-links`
+  with its reason, or, if it happens often, change the tool.
+- Wrong setting or target names turn up in reviews: add them to the test.

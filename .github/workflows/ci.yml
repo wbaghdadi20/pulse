@@ -143,6 +143,9 @@ jobs:
       - name: Migration rules (script)
         run: python .claude/skills/pulse-data/scripts/check-migrations.py --all
 
+      - name: Links between the documents (lychee)
+        run: .github/check-links
+
       - name: Types (mypy)
         run: mypy
 

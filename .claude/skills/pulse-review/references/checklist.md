@@ -17,7 +17,7 @@ as a note.
 | `*/openapi.py`, `docs/openapi.yaml`, `config/api_description.py` | 9 | `pulse-django` |
 | `config/settings.py`, `config/env.py`, `core/system_checks.py`, `.env.example` | 10 | ADR 0032 |
 | `docs/adr/*`, `ARCHITECTURE.md`, `README.md`, `SECURITY.md`, `docs/RESTORE.md` | 11 | the ADR it amends |
-| Any Python file | 8, 12 | `pulse-gotchas` `references/python.md` |
+| Any Python file | 8, 12 | `pulse-gotchas/references/python.md` |
 | A pattern in `scripts/sensitive-paths.txt` | all that apply; say a security review is due | `pulse-security-review` |
 
 ## 0. The contract

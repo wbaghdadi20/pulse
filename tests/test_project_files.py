@@ -6,6 +6,7 @@ import shelve
 import shlex
 import subprocess
 import tomllib
+from os.path import normpath
 from pathlib import Path
 from typing import Any
 
@@ -325,14 +326,18 @@ def owner_paths(name: str, text: str) -> list[str]:
     ]
 
 
-def test_no_file_names_the_repositorys_owner():
+def tracked_files() -> list[str]:
     if not (ROOT / ".git").exists():
         pytest.skip("not a git checkout: CI's pytest runs in one")
-    names = subprocess.run(
+    listed = subprocess.run(
         ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.split("\0")
+    )
+    return [name for name in listed.stdout.split("\0") if name]
+
+
+def test_no_file_names_the_repositorys_owner():
     found = []
-    for name in filter(None, names):
+    for name in tracked_files():
         path = ROOT / name
         if name in HISTORY or not path.is_file():
             continue
@@ -378,6 +383,82 @@ def test_the_owner_guard_catches_any_owner_outside_the_examples(name, line):
 )
 def test_the_owner_guard_leaves_placeholders_and_the_examples_in_tests(name, line):
     assert owner_paths(name, line) == []
+
+
+IN_BACKTICKS = re.compile(r"`([^`]+)`")
+# In a command or before `::test` and `:12` too; not in a URL, an absolute path or a pattern.
+FILE_PATH = re.compile(
+    r"(?<![\w./<>*{}~$:@-])((?:[\w.-]+/)+[\w.-]*\w\.\w+)(?![\w/*<{])"
+)
+# Decision records and designs name the files of their day.
+DATED = ("docs/adr/", "docs/design/")
+NOT_IN_THE_REPOSITORY = {
+    # README's example of a link in an upgrade guide, written from docs/upgrade/.
+    "../DEPLOY.md",
+    # The security review's map names it as sensitive the day someone adds it.
+    ".claude/settings.json",
+    # Planned (docs/adr/0064).
+    "docs/API.md",
+    "docs/BACKUPS.md",
+    "docs/HEALTH.md",
+    "docs/RELEASES.md",
+    # Files of the library django-health-check (DEBUGGING.md).
+    "health_check/contrib/redis.py",
+    "health_check/views.py",
+    # SECURITY.md section 2 still names this removed test.
+    "tests/monitors/test_assigned_to_another_member.py",
+}
+
+
+def missing_paths(document: str, text: str, files: set[str]) -> list[str]:
+    """Paths in backticks, from the root or a folder the document is in, that name no file."""
+    suffixes = {Path(name).suffix for name in files}
+    return [
+        f"{document}:{number}: {path}"
+        for number, line in enumerate(text.splitlines(), start=1)
+        for span in IN_BACKTICKS.findall(line)
+        for path in FILE_PATH.findall(span)
+        if Path(path).suffix in suffixes
+        and path not in NOT_IN_THE_REPOSITORY
+        and not files & {normpath(folder / path) for folder in Path(document).parents}
+    ]
+
+
+def test_every_file_a_document_names_exists():
+    """Links and headings: .github/check-links."""
+    files = set(tracked_files())
+    documents = [
+        name for name in files if name.endswith(".md") and not name.startswith(DATED)
+    ]
+
+    assert documents
+    assert [
+        missing
+        for name in sorted(documents)
+        for missing in missing_paths(name, (ROOT / name).read_text(), files)
+    ] == []
+
+
+@pytest.mark.parametrize(
+    ("line", "missing"),
+    [
+        ("`core/db.py`, `references/data.md` and `../other/SKILL.md`", []),
+        ("`core/gone.py`", ["core/gone.py"]),
+        ("`references/gone.md`", ["references/gone.md"]),
+        ("`../other/gone.md`", ["../other/gone.md"]),
+        ("`gone/db.py`, its whole folder removed", ["gone/db.py"]),
+        ("`core/gone.py::test_x` or `core/gone.py:12`", ["core/gone.py"] * 2),
+        ("`pytest core/db.py core/gone.py -x`", ["core/gone.py"]),
+        ("`core/db.connect`, `<app>/gone.py`, `*/gone.py`, `core/*.py`", []),
+        ("`https://a.example/b/gone.py`, `/srv/b/gone.py`, `$DIR/b/gone.py`", []),
+    ],
+)
+def test_the_path_guard_reads_files_and_nothing_else(line, missing):
+    files = {"core/db.py", "other/SKILL.md", "skill/references/data.md"}
+
+    assert missing_paths("skill/SKILL.md", line, files) == [
+        f"skill/SKILL.md:1: {path}" for path in missing
+    ]
 
 
 MEMORY = re.compile(r"\$\{(?P<name>PULSE_[A-Z]+_MEMORY):-(?P<default>\d+[mg])\}")

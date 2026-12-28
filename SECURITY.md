@@ -1457,6 +1457,11 @@ What runs in Pulse and builds it is pinned, watched and scanned
   the file's lines are matched, never evaluated. v0.2.0, released before the file,
   is checked against the digest committed in `deploy/releases-without-metadata.txt`
   ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18).
+- **Pinned only: the link checker.** `.github/check-links` runs lychee's image, by tag and
+  digest, in CI and in the pre-commit hook. Nothing offers its updates or scans it
+  ([ADR 0064](docs/adr/0064-documentation-by-audience.md)). It has no network and no secret,
+  sees the checkout read-only (a developer's untracked `.env` with it) and takes no setting
+  from it, so all it can do is print.
 - **Described.** Each released image, `pulse-backup` included, carries an SPDX
   SBOM and SLSA provenance (README, _Releases_).
 

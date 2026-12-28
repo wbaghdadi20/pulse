@@ -28,6 +28,14 @@ repos:
       - id: ruff-format
   - repo: local
     hooks:
+      # Every tracked document, not only the staged ones: a renamed heading breaks the
+      # links to it in the others.
+      - id: links
+        name: links between the documents
+        entry: .github/check-links
+        language: script
+        types: [markdown]
+        pass_filenames: false
       # Local rather than mirrors-mypy: the Django plugin imports the settings and
       # models, so it needs the project's own environment, not an isolated one.
       - id: mypy

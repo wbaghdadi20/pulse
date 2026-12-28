@@ -117,6 +117,9 @@ gunicorn.conf.py
 .env*.example
 .dockerignore
 .github/
+# The link checker's own settings: .github/check-links ignores them, and must go on doing so
+lychee.toml
+.lycheeignore
 # The image scan's exceptions: an entry here lets a known vulnerability ship
 .grype.yaml
 backup/
