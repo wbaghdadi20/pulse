@@ -120,8 +120,12 @@ def _named(actor: Actor) -> str:
         prefix = ApiKey.objects.filter(pk=actor.key_id).values_list("prefix", flat=True)
         return f"API key {prefix.get()}"
     assert actor.membership_id is not None
-    _, email = Membership.objects.person(actor.membership_id)
-    return email or "a former member"
+    person = (
+        Membership.objects.select_related("user", "former_user")
+        .get(pk=actor.membership_id)
+        .person
+    )
+    return "a former member" if person is None else person.email
 
 
 def payload_for(alert: Alert) -> dict[str, Any]:

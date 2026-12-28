@@ -344,7 +344,12 @@ def test_the_list_costs_the_same_queries_however_many_keys(
     api, erp, count, django_assert_num_queries
 ):
     for n in range(count):
-        create_api_key("member", team=erp if n % 2 else None)
+        leaver = person(f"leaver-{n}@example.com", Membership.Role.MEMBER)
+        create_api_key("member", team=erp if n % 2 else None, created_by=leaver)
+        if n % 3:
+            Membership.objects.filter(pk=leaver.pk).update(
+                removed_at=Now(), user=None, former_user=leaver.user
+            )
     api.get("/api-keys/")
 
     with django_assert_num_queries(4):

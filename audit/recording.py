@@ -175,8 +175,14 @@ def _identity(actor: Acting, target: Target) -> tuple[int | None, str, str, str]
         prefix = ApiKey.objects.filter(pk=actor.key_id).values_list("prefix", flat=True)
         return None, f"key:{prefix.get()}", role, team_role
     assert actor.membership_id is not None
-    user_id, email = Membership.objects.person(actor.membership_id)
-    return user_id, email or "", role, team_role
+    person = (
+        Membership.objects.select_related("user", "former_user")
+        .get(pk=actor.membership_id)
+        .person
+    )
+    if person is None:
+        return None, "", role, team_role
+    return person.pk, person.email, role, team_role
 
 
 def _email(subject: Membership | str | None) -> str:
@@ -184,4 +190,4 @@ def _email(subject: Membership | str | None) -> str:
         return ""
     if isinstance(subject, str):
         return subject
-    return "" if subject.user is None else subject.user.email
+    return "" if subject.person is None else subject.person.email

@@ -34,6 +34,7 @@ from tests.conftest import (
     TenantClient,
     client_for,
     contact_problems,
+    create_api_key,
     create_monitor,
     create_team,
     handed,
@@ -42,6 +43,7 @@ from tests.conftest import (
     owner_problems,
     team_member_problems,
 )
+from tests.orgs.conftest import logged_in
 
 pytestmark = pytest.mark.django_db
 
@@ -116,6 +118,17 @@ def test_the_person_leaves_every_organization(carol, owners, acme, globex):
                 ("team.member_removed", "system"),
             }
     assert every_rule_holds()
+
+
+def test_the_owner_finds_their_api_keys_by_their_email(carol, owners, acme):
+    hers = membership_of(carol, acme, ADMIN)
+    create_api_key("member", created_by=hers)
+
+    deactivate()
+
+    owner = logged_in(Membership.objects.get(organization=acme, role=OWNER))
+    (listed,) = owner.get("/api-keys/").json()["results"]
+    assert listed["created_by"] == {"id": hers.pk, "email": EMAIL}
 
 
 def test_nobody_logs_in_to_the_account_again(carol, owners, acme):

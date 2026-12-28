@@ -206,7 +206,7 @@ membership does not end, so a restore finds its owner.
 | Choice | Options | Taken, and its cost |
 | --- | --- | --- |
 | What a removal leaves | delete the row; keep it, with `removed_at` | kept: "who was Bob, and which monitors were his" stays answerable. Costs: every read of memberships must say `active()`, and one person can have several rows |
-| What the previous release does with an ended membership | it does not know `removed_at`, and would give the person their role back while a release rolls and after a rollback. Say so, with the steps to take; refuse the rollback; a step in the rollback; empty `user_id` at the end, which v0.2.0 already reads as no access, and keep the person in a column of its own | empty it: closed with no step to forget, for the roll too, and `uq_membership_user_organization` stays as it was, since an ended row has no user. Refusing would keep every organization on a release that has to go because one person was removed. Costs: a column, and whoever asks who an ended membership's person was reads `former_user` (`MembershipQuerySet.person()`) |
+| What the previous release does with an ended membership | it does not know `removed_at`, and would give the person their role back while a release rolls and after a rollback. Say so, with the steps to take; refuse the rollback; a step in the rollback; empty `user_id` at the end, which v0.2.0 already reads as no access, and keep the person in a column of its own | empty it: closed with no step to forget, for the roll too, and `uq_membership_user_organization` stays as it was, since an ended row has no user. Refusing would keep every organization on a release that has to go because one person was removed. Costs: a column, and whoever names a membership's person reads `Membership.person`, not `user` |
 | The leaver's monitors | turn them off; give them to the owner; leave them without a contact | without a contact, still checked: the owner would collect monitors nobody chose for them |
 | The race with setting a contact | the contact services take the organization's row; they lock the contact's membership `FOR SHARE` | the membership: two contact changes never wait for each other, only for the end of that membership. Costs: Django has no `FOR SHARE`, so it is raw SQL (`orgs.members`). It is taken before the monitor's row, as a removal does |
 | The API keys a leaver made | revoke them; keep them | kept (ADR 0039): a key belongs to its organization or team. Costs: a leaver who copied one still holds it; whoever removes them checks the key list |
@@ -252,7 +252,9 @@ BY 2 DESC LIMIT 5`.
 
 - The previous release gives an ended membership no access, and a deactivated account
   no login, but cannot end a membership itself: while it runs again after a rollback,
-  nobody is removed or leaves.
+  nobody is removed or leaves. While both run, it can store as a monitor's contact
+  someone whose membership ends in the same moment: tried, they have no access, and
+  Pulse sends a contact nothing. Clearing or setting the contact corrects it.
 - A deactivation has no undo, and an account is never deleted.
 - A removed person keeps what they copied: monitors' URLs, API keys.
 - An invite to another address of theirs still works: Pulse cannot tell that two
