@@ -17,14 +17,13 @@ from notifications.deliveries import (
 
 NOW = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
 
-attempts = st.integers(min_value=1, max_value=40)
+attempts = st.integers(min_value=1, max_value=2000)
 window_left = st.timedeltas(min_value=timedelta(0), max_value=timedelta(hours=6))
 seeds = st.integers(min_value=0, max_value=2**32)
 
 
 def ceiling(n: int) -> timedelta:
-    top: timedelta = min(FIRST_DELAY * 2 ** (n - 1), MAX_DELAY)
-    return top
+    return FIRST_DELAY * 2 ** (n - 1) if n < 6 else MAX_DELAY
 
 
 @given(attempts, window_left, seeds)
