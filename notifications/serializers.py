@@ -371,8 +371,9 @@ _DELIVERY_HELP = {
     "Slack answered 2xx) or `relay` (the mail relay took it; whether the mailbox "
     "got it is never known). null otherwise.",
     "next_attempt_at": "While `pending`: when it is tried next. It may be after "
-    "`retry_until`: the receiver asked to wait longer, or the organization's "
-    "attempts for the hour are used up. null otherwise.",
+    "`retry_until`: the receiver asked to wait longer, the organization's "
+    "attempts or mails for the hour are used up, or Pulse cannot send mail just "
+    "now. null otherwise.",
     "retry_until": "While waiting and once tried: when its retry window ends; an "
     "attempt failing after that ends it `failed`.",
     "expires_at": "While waiting: when it is given up as `expired`, if no attempt "

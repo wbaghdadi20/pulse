@@ -334,6 +334,34 @@ def test_a_lock_held_too_long_makes_the_relay_unavailable_for_now(
     assert django_mail.outbox == []
 
 
+def test_a_worker_frozen_with_the_lock_loses_it_and_the_others_send(
+    mail_on, mail_rows, first_holds_the_lock, monkeypatch
+):
+    """Postgres ends its idle transaction. Awake again it is told to retry, since the
+    relay was never asked, and its connection works again."""
+    monkeypatch.setattr(mail, "LOCK_IDLE_MS", 200)
+    holding, release = first_holds_the_lock
+
+    def send_twice() -> tuple[Any, Any]:
+        with pytest.raises(mail.MailLimitsBusy) as lost:
+            send(mail_rows)
+        return lost.value, send(mail_rows)
+
+    frozen = Worker(mail_rows, send_twice)
+    frozen.start()
+    assert holding.wait(5)
+    other = Worker(mail_rows, lambda: send(mail_rows))
+    other.start()
+
+    assert isinstance(other.result(), mail.SentMail)
+
+    release.set()
+    lost, again = frozen.result()
+    assert isinstance(lost, MailUnavailable)
+    assert isinstance(again, mail.SentMail)
+    assert results() == [Result.SENT, Result.SENT]
+
+
 def wait_for_the_mail_lock(*, waiting: int) -> None:
     """Until `waiting` connections wait for the mail lock."""
     deadline = time.monotonic() + 5

@@ -9,10 +9,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 
 from accounts.models import User
+from core import mail, pipeline
 from core.db import database_clock
+from core.models import OutgoingMail
 from notifications import deliveries, ping, services, sweep, tasks
 from notifications.models import (
     AttemptOutcome,
@@ -28,6 +30,7 @@ from orgs.policy import Actor, SecondFactor
 from tests.conftest import client_for, create_destination, membership_of
 from tests.monitors.test_claim import on_another_connection
 from tests.monitors.test_timeout_below_interval import wait_until_someone_waits_for_us
+from tests.notifications.test_channels import email_destination
 from tests.teams.test_team_delete_race import while_the_first_holds
 
 AT = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
@@ -506,3 +509,81 @@ def test_a_ping_written_while_a_record_holds_the_destination_waits_and_wins(
 
     destination.refresh_from_db()
     assert (destination.last_outcome, destination.last_ping_status_code) == ("ok", 200)
+
+
+def test_two_workers_at_the_last_mail_place_send_one_and_the_other_was_never_tried(
+    committed, published, settings, monkeypatch
+):
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
+    settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
+    settings.PULSE_EMAIL_MAX_PER_MINUTE = 1
+    monkeypatch.setattr(
+        mail, "deliver", lambda *a, **k: mail.SentMail("<x@pulse.test>", 250, "ok")
+    )
+    both_claimed = threading.Barrier(2, timeout=10)
+    real = deliveries.attempt
+
+    def together(claimed: deliveries.Claimed) -> Any:
+        both_claimed.wait()
+        return real(claimed)
+
+    monkeypatch.setattr(deliveries, "attempt", together)
+    first, second = (
+        pending(email_destination(f"box{n}@acme.test", name=f"box {n}"), f"report:{n}")
+        for n in range(2)
+    )
+
+    def other_worker() -> None:
+        try:
+            inside(committed, lambda: tasks.send_delivery(second.pk))()
+        finally:
+            connection.close()
+
+    try:
+        other = threading.Thread(target=other_worker, daemon=True)
+        other.start()
+        tasks.send_delivery(first.pk)
+        other.join(timeout=10)
+        assert not other.is_alive()
+    finally:
+        OutgoingMail.objects.all().delete()
+
+    rows = Delivery.objects.order_by("status").values_list("status", "attempts")
+    assert list(rows) == [("pending", 0), ("sent", 1)]
+    assert DeliveryAttempt.objects.count() == 1
+
+
+def test_while_the_mail_lock_is_held_the_pipeline_says_mail_does_not_leave(
+    committed, published, settings, monkeypatch
+):
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
+    settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
+    monkeypatch.setattr(mail, "LOCK_WAIT_MS", 50)
+    waiting = [
+        pending(email_destination(f"box{n}@acme.test", name=f"box {n}"), f"report:{n}")
+        for n in range(5)
+    ]
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        try:
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [mail.MAIL_LOCK])
+                held.set()
+                release.wait(20)
+        finally:
+            connection.close()
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    try:
+        assert held.wait(5)
+        for delivery in waiting:
+            tasks.send_delivery(delivery.pk)
+        verdict = pipeline.delivering()
+    finally:
+        release.set()
+        holder.join(timeout=10)
+
+    assert not verdict.ok
+    assert set(Delivery.objects.values_list("status", flat=True)) == {"pending"}

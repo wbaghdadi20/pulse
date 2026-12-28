@@ -49,10 +49,10 @@ def slack_destination(name: str = "#ops", url: str = SLACK_URL) -> Destination:
     return destination
 
 
-def email_destination(to: str = TO) -> Destination:
+def email_destination(to: str = TO, name: str = "Ops mail") -> Destination:
     return Destination.objects.create(
         scope=Scope.ORGANIZATION,
-        name="Ops mail",
+        name=name,
         type=DestinationType.EMAIL,
         config={"to": to},
     )
@@ -364,25 +364,6 @@ def test_a_relay_that_says_not_now_is_retried(
     first, second = attempts_of(delivery)
     assert (first.outcome, first.error) == (outcome, error)
     assert second.status_code == 250
-
-
-def test_a_mail_limit_waits_for_its_slot(mailbox, clock, send, monkeypatch):
-    answers = [mail.MailRateLimited(timedelta(minutes=20))]
-
-    def relay(*args, **kwargs):
-        if answers:
-            raise answers.pop()
-        return mail.SentMail("<x@pulse.test>", 250, "ok")
-
-    monkeypatch.setattr(mail, "send", relay)
-    delivery = only(worded([mailbox]))
-
-    send(delivery)
-
-    assert delivery.status == DeliveryStatus.PENDING
-    assert delivery.next_attempt_at >= clock.now + timedelta(minutes=20)
-    (attempt,) = attempts_of(delivery)
-    assert attempt.error == "rate_limited"
 
 
 @pytest.mark.parametrize(

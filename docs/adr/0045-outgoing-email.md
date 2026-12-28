@@ -87,6 +87,22 @@ refused options give had not been recorded: added that day.
 | No lock | nothing serialized | over the limit by up to the number of processes sending at once |
 | Counters in Redis | fast | lost with Redis; approximate (ticket) |
 
+A worker frozen, or cut off from Postgres, while it holds the lock loses it after 5 s
+(`LOCK_IDLE_MS`, added 2026-12-28). Until then nothing took it back: Postgres ends no idle
+transaction by default, and a lost connection only after TCP's 2 h 11 min, and all that
+time no mail of the installation left. Run with a holder stopped by a signal: still held
+after 60 s, now free after 5.0 s.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Nothing, `/ready/pipeline` reports it | no change | someone must find and end the session; alerts by mail wait until then |
+| A bound for every connection, in the database's settings | covers every lock | a pause in any other transaction would then fail it: each needs its own look |
+| **`idle_in_transaction_session_timeout` in the reservation's transaction (chosen)** | the others go on after 5 s | a worker that pauses for 5 s right there and wakes finds its session ended: `MailLimitsBusy`, retried, no mail lost or sent twice, since the relay was not asked yet |
+
+Why 5 s: a reservation holds the lock 2 to 3 ms (1,600 of them by 1 and by 8 senders at
+once, the longest 10 ms, on a laptop), and a delivery that found it busy for 2 s tries
+again 7.5 s later at the soonest, when it is free.
+
 ### Reading an organization's limit from `core` (D4)
 
 | Option | Gives | Costs |
@@ -153,7 +169,8 @@ container's host name, and goes into the log line.
   this order: refuses in a request (`RuntimeError`); `MailOff` with no host; checks
   the recipient and the headers (`ValueError`); checks the organization against
   the schema (`ValueError`); reserves under `MAIL_LOCK`, waiting at most 2 s
-  (`MailUnavailable`, nothing recorded); over a limit it records `rate_limited` and
+  and keeping it at most 5 s without a word to Postgres (`MailLimitsBusy`, a
+  `MailUnavailable`; nothing recorded); over a limit it records `rate_limited` and
   raises `MailRateLimited(retry_after)`, the time until the window's oldest counted
   message leaves it, at least a second, the longer of the two when both are full;
   hands the message to the relay; records the result. Messages held back never
@@ -234,7 +251,7 @@ container's host name, and goes into the log line.
 - The operator's test messages are neither limited nor recorded.
 - 30 days is a constant until retention settings exist.
 - Reservations are serialized by one lock, each a lock, two indexed queries and an
-  insert; not measured under load (revisit below).
+  insert: 2 to 3 ms (_Exact limits_); not measured on a loaded server (revisit below).
 
 ## When to revisit
 
@@ -248,7 +265,8 @@ container's host name, and goes into the log line.
 - An `orgs` module needs `core.mail` at import time (D4): move the limit lookup
   behind a function `orgs` owns, or pass the limit in.
 - One organization's burst holds back another's mail in practice (`rate_limited`
-  rows of several organizations in one minute): a share of the minute per
+  rows, or `delivery_rate_limited` lines for mailboxes, of several organizations in one
+  minute): a share of the minute per
   organization.
 - Mail volume nears `PULSE_EMAIL_MAX_PER_MINUTE`'s ceiling of 10,000: the lock is
   then the bottleneck; count in Redis with Postgres as the record.

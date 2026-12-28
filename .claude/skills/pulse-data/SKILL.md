@@ -77,7 +77,8 @@ applied migration, and never add to that list to make a new migration pass.
 6. **Bound lock waits where the caller must not hang**: `core.db.time_out_lock_waits(connection, ms,
    transaction_only=True)`, then `lock_not_granted(exc)` → 503 with `Retry-After` (signup's `OrganizationsBusy`) or
    "skip, the next run catches up" (the claim, the roll-up). Requests and `run_check` have no timeout (a known
-   limit, ARCHITECTURE.md).
+   limit, ARCHITECTURE.md). A lock the whole installation waits for also needs `time_out_idling(connection, ms)`, so
+   a frozen holder loses it (`core.mail.reserve`).
 7. **`DB_CASCADE` / `DB_SET_NULL`** where rows are deleted by SQL outside Django (`delete_at_once`, a restore's undo).
    `Monitor`'s children cascade in Python. A monitor is deleted by `services.delete_monitor`, which keeps the row
    (`deleted_at`); only the purge removes rows, with `delete_at_once`, children first (`monitors/purge.py`, ADR 0059).
