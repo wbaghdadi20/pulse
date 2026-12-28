@@ -31,6 +31,8 @@ and what a reset ends.
 
 Their reasons were written down here on 2026-12-28.
 
+- **The same answer whether or not the account exists:** nobody can find out from it which
+  addresses have an account.
 - **Every session ends with a reset:** whoever knew the old password is logged out.
 - **A random token of 32 bytes, stored as its sha256:** a stolen database row cannot be
   used.

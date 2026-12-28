@@ -44,7 +44,8 @@ never in a request.
 
 ### The other choices settled before this record
 
-Their reasons were written down here on 2026-12-28.
+Their reasons were written down here on 2026-12-28. What the table costs and what the two
+refused options give had not been recorded: added that day.
 
 | Where a message's outcome is recorded | Gives | Costs |
 |---|---|---|

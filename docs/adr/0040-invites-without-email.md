@@ -39,10 +39,10 @@ logs in and accepts her token; Globex is untouched.
 
 The token is the proof, not the email: nothing verifies that the invitee owns
 the email; the account's email must equal the invite's. An invite works 7 days
-(`INVITE_TTL`; why seven isn't recorded). Several pending invites for one email may exist; the first used
-joins, the others then answer 409 as for an active member. A demoted admin's
-pending invites are revoked with the demotion: they were made with a power the
-person no longer has.
+(`INVITE_TTL`; why seven isn't recorded). Several pending invites for one email
+may exist; the first used joins, the others then answer 409 as for an active
+member. A demoted admin's pending invites are revoked with the demotion: they were
+made with a power the person no longer has.
 
 ## Options decided while building it
 

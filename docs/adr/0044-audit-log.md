@@ -57,6 +57,8 @@ query can never read another organization's entries. Operator acts go to
 `public.operator_events`, which outlives a purged organization.
 
 Settled before this record; the reasons and options were written down here on 2026-12-28.
+What the chosen option costs and what the refused ones give had not been recorded: added
+that day.
 Emails and roles are copied so that an entry stays readable after the membership is removed
 or the account deactivated.
 
