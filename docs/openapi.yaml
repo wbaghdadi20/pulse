@@ -4080,7 +4080,7 @@ paths:
     get:
       operationId: status_retrieve
       description: |-
-        Each public monitor's state, uptime, share of checks run during maintenance and p95 latency over 90 days, and its latest incidents opened since it was last made public, with their causes: a `latency` incident's names the threshold crossed.
+        Each public monitor's state, uptime, share of time in maintenance and p95 latency over 90 days, and its latest incidents opened since it was last made public, with their causes: a `latency` incident's names the threshold crossed.
 
         `state` is `down` while an availability incident is open, else `degraded` (answering, but slowly) while a latency incident is, else `maintenance` during a maintenance window, else `up`. More values may come: show one you do not know as unknown.
 

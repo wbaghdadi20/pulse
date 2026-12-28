@@ -1073,8 +1073,8 @@ status_retrieve = extend_schema(
     operation_id="status_retrieve",
     summary="The public status page",
     description=(
-        "Each public monitor's state, uptime, share of checks run during "
-        "maintenance and p95 latency over 90 days, and its latest incidents "
+        "Each public monitor's state, uptime, share of time in maintenance "
+        "and p95 latency over 90 days, and its latest incidents "
         "opened since it was last made public, with their causes: a `latency` "
         "incident's names the threshold crossed.\n\n"
         "`state` is `down` while an availability incident is open, else "
