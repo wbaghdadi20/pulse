@@ -1035,7 +1035,7 @@ token the inviter hands over ([ADR 0040](docs/adr/0040-invites-without-email.md)
   their other organizations are untouched. The monitors they were the contact of are
   still checked, in the same teams, with no contact; their places in teams end; the
   pending invites they made, and those made to their email, stop working. **Two things
-  to check**: API keys they made keep working (`GET /t/<slug>/api-keys/`), and so does a
+  to check**: API keys they made or were given keep working (`GET /t/<slug>/api-keys/`), and so does a
   pending invite to another address of theirs (`GET /t/<slug>/invites/`), since Pulse
   cannot tell that two addresses are one person. The owner is not removed: 409 until
   ownership is transferred. Oneself is a 400: one leaves instead.
@@ -3599,7 +3599,10 @@ period; why, and what would repair the lost alert better:
   [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Correct it, then `make up`.
 - **`dump failed:` in `make logs SERVICE=backup`, or `backup` unhealthy**: the
   reason follows (a wrong `POSTGRES_PASSWORD`, `No space left on device`,
-  `timed out after 10800 s`). The earlier dumps are kept; `make backups` lists
+  `timed out after 10800 s`). With `could not resize shared memory segment` before
+  `No space left on device`, Postgres's shared memory is full, not the disk:
+  [DEBUGGING.md, _Postgres's shared memory fills up_](DEBUGGING.md#postgress-shared-memory-fills-up).
+  The earlier dumps are kept; `make backups` lists
   them, and `make backup` tries again at once. `backup` is healthy again at the
   next check after a dump succeeds. Unhealthy just after an upgrade, with
   `Refused: usage` in `docker inspect`'s health log: the `backup` image was built

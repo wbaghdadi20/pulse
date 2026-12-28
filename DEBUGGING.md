@@ -733,7 +733,9 @@ busy` in the log: other messages held the reservation lock 2 s, or this worker s
 for 5 s while it held it (Postgres then logs `terminating connection due to
 idle-in-transaction timeout`); nothing was recorded, and it is tried again. `mail held
 back: the database did not finish the reservation`: Postgres restarted or the connection
-was lost right then; the same. A `sending` row more than a few minutes old: a worker was killed while
+was lost right then; the same, except that a `sending` row is left when the reservation was
+committed and only Postgres's answer was lost. A `sending` row more than a few minutes old:
+that, or a worker was killed while
 the relay talked, or reached its hard time limit, or Postgres was away when it had the
 answer (`mail result not recorded`); it counts like a sent message
 for its minute and its hour, and stays until it is deleted, 30 days on. `\q`

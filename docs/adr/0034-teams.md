@@ -1,10 +1,14 @@
 # 34. Teams inside an organization; a monitor in at most one, and its contact
 
-- Status: accepted, 2026-12-02. Decided by the owner. Built in part, amended 2026-12-02 ("Teams and
+- Status: accepted, 2026-12-02. Decided by the owner. Built, amended 2026-12-02 ("Teams and
   the monitors they own": the tables, a monitor's team and contact, reading
   teams) and twice on 2026-12-03 ("Team leads and team members": creating,
   renaming and deleting teams, moving monitors; then a team's people, adding by
-  email, the lock order and the caller's teams). Question Q3 of the design (must
+  email, the lock order and the caller's teams); a person's places in teams end with
+  their membership since 2026-12-26 ([ADR 0014](0014-ownership.md)). Not built: the
+  organization summary with its count of monitors in no team (`?team=none` lists them),
+  alerts by team ([ADR 0054](0054-delivery-per-destination.md)), and services,
+  environments and labels. Question Q3 of the design (must
   a monitor belong to a team?) was first answered on 2026-12-02 with "exactly one, and
   'General' first"; a review of the open choices the same day changed it to an
   optional team, which is the decision below, with the first answer kept as an

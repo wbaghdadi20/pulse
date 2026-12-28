@@ -747,9 +747,10 @@ unsealed in that worker for one attempt and never logged or stored elsewhere:
 deliveries and attempts keep codes and the shown host only. Credentials no key
 opens (a restore under another `PULSE_SECRETS_KEY`) end the delivery `failed`
 (`cannot_decrypt`) at once: nothing sent, nothing retried. No answer can leave a
-delivery `sending`: a `Retry-After` Pulse cannot read is ignored, and any fault while
-sending ends it `failed` (`send_failed`), its log line naming the exception's type
-and never its text. A Slack message is its one line with `&`, `<` and `>`
+delivery `sending`: a `Retry-After` Pulse cannot read is ignored, and a fault while
+sending ends it `failed` (`send_failed`), unless it is a database error
+(`OperationalError`, as when Postgres goes away), after which it is tried again. The log
+line of either names the exception's type and never its text. A Slack message is its one line with `&`, `<` and `>`
 escaped, so a monitor's name cannot mention `<!channel>` or hide a link, and with
 each dot inside a word (full-width and ideographic full stops included) and each
 `://` replaced by a look-alike, so Slack links no
