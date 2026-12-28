@@ -20,7 +20,12 @@ from without asking you anything.
 
 1. Read the task fully, then the code paths and ADRs it touches. Trace one existing endpoint or task end to end
    before proposing a new one, and reuse the forms Pulse already has (`pulse-django` patterns-in-pulse).
-2. Challenge the task: where it is wrong, contradicts the code or an ADR, or leaves a decision open, say so.
+2. Challenge the premise before planning: is this the right problem, or a symptom of another? Where the task is wrong,
+   contradicts the code or an ADR, or leaves a decision open, say so. Where the code breaks a stated guarantee, plan
+   the correction of the code first; a weaker guarantee is the owner's decision, never your plan.
+   When the decision needs an independent design review (`pulse-workflow`) and none is recorded, deliver its two texts
+   instead of a contract: the brief for the blind reviewer, and your proposal (options with what each gives and costs,
+   a recommendation), marked as waiting for that review. The contract comes once the review is settled.
 3. Classify every open decision. Engineering decisions are yours: choose, with the options, what each gives and
    costs, and why. Product questions go in the open questions with a recommendation, never as a silent guess.
 4. Write the contract with the template in `pulse-workflow` (risk class, scope, design, invariants, data and
@@ -40,4 +45,4 @@ worktree isolation refuses Edit and Write outside the worktree.
 - Stop and report instead of planning around it when the task needs an invariant in AGENTS.md to change.
 
 Done when every contract section is filled or marked "not applicable" with a reason, and the open questions are
-listed with recommendations.
+listed with recommendations; or, when a design review is due first, when its brief and the proposal are written.
