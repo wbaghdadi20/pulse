@@ -186,8 +186,8 @@ section that names a ticket says what is missing until it is built.
 | 52 | Personal and monitor destinations |
 | 53 | Additive, override and fallback routes |
 | 54 | Private targets granted per organization |
-| 58 | Quotas per organization |
-| 59 | Rate limits per person |
+| 58 | Quotas per organization: each organization's own limits, stored on `public.organizations` and set by the operator with `make limits`; today every organization has the defaults of `orgs/limits.py` ([ADR 0039](adr/0039-limits-as-data-and-api-keys.md)) |
+| 59 | Rate limits per person, counted against their organization's ceiling too; today people are counted per client address and only API keys against that ceiling ([ADR 0039](adr/0039-limits-as-data-and-api-keys.md)) |
 | 60 | Audit reading, retention and protection |
 | 61 | Data retention for every kind |
 | 62 | Unused sessions expire |
