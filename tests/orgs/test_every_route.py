@@ -868,6 +868,93 @@ def test_an_id_of_another_organization_is_not_found_in_ones_own(
     assert {"monitor-detail", "destination-detail", "delivery-retry"} <= with_an_id
 
 
+# README, "Which endpoints are idempotent": every unsafe tenant route is in one of the
+# two. A read is in neither: the test calls each of them.
+IDEMPOTENT = {
+    ("organization", "delete"),
+    ("invite-detail", "delete"),
+    ("member-detail", "patch"),
+    ("member-detail", "delete"),
+    ("organization-leave", "post"),
+    ("ownership", "post"),
+    ("monitor-detail", "patch"),
+    ("monitor-detail", "delete"),
+    ("monitor-restore", "post"),
+    ("monitor-team", "put"),
+    ("monitor-contact", "put"),
+    ("monitor-contact", "delete"),
+    ("team-detail", "patch"),
+    ("team-detail", "delete"),
+    ("team-member-list", "post"),
+    ("team-member-detail", "patch"),
+    ("team-member-detail", "delete"),
+    ("api-key-detail", "delete"),
+    ("destination-detail", "patch"),
+    ("destination-detail", "delete"),
+    ("destination-restore", "post"),
+}
+NOT_IDEMPOTENT = {
+    ("invite-list", "post"),
+    ("invite-resend", "post"),
+    ("monitor-list", "post"),
+    ("monitor-check", "post"),
+    ("monitor-incidents", "post"),
+    ("team-list", "post"),
+    ("api-key-list", "post"),
+    ("destination-list", "post"),
+    ("destination-ping", "post"),
+    ("delivery-retry", "post"),
+}
+
+
+def test_a_repeated_request_leaves_the_rows_as_the_first_did(callers, rows, acme):
+    """As the owner. Leaving, which the owner may do only as the last one there: as
+    the reader, the contact of monitors, and as the owner once alone."""
+    member, reader = callers[0], callers[3]
+    paths, problems = routes(django_settings.ROOT_URLCONF, rows, "/t/acme")
+    reads = {(n, m) for n, m in TENANT_CASES if m not in UNSAFE}
+    leaving = ("organization-leave", "post")
+    calls = [
+        (
+            member,
+            name,
+            method,
+            "",
+            filled(TENANT_CASES[name, method].body, member, rows),
+        )
+        for name, method in sorted(IDEMPOTENT | reads)
+    ]
+    calls.append((reader, *leaving, "", None))
+    for who, name, method, query, body in calls:
+        path = paths[name] + query
+        with transaction.atomic():
+            if (name, method) == ("team-detail", "delete"):  # only an empty one goes
+                Monitor.objects.update(team=None)
+            if who is member and (name, method) == leaving:
+                Membership.objects.filter(organization=acme).exclude(
+                    user__email="member@example.com"
+                ).delete()
+            before = stored(acme)
+            first = getattr(who.client, method)(path, body, format="json")
+            after = stored(acme)
+            getattr(who.client, method)(path, body, format="json")
+            again = stored(acme)
+            transaction.set_rollback(True)
+        gets = f"{who.name}: {name} {method.upper()} {query} ({first.status_code})"
+        if method in UNSAFE and after == before:
+            problems.append(f"{gets}: the first call changed nothing to repeat")
+        problems += [f"{gets}: {t} changed" for t in after if again.get(t) != after[t]]
+
+    assert problems == []
+
+
+def test_every_unsafe_tenant_route_is_said_to_be_idempotent_or_not():
+    unsafe = {(name, method) for name, method in TENANT_CASES if method in UNSAFE}
+
+    assert IDEMPOTENT.isdisjoint(NOT_IDEMPOTENT)
+    assert unsafe == IDEMPOTENT | NOT_IDEMPOTENT
+
+
 # The test itself: a route that forgets IsMember fails it.
 
 

@@ -2076,6 +2076,14 @@ Idempotent means calling it twice leaves the system in the same state as calling
 
 Monitor, team, invite, member, ownership, API key, destination and delivery paths are under `/t/<slug>/`.
 
+Each `yes` under `/t/<slug>/` is held by `test_a_repeated_request_leaves_the_rows_as_the_first_did`
+(`tests/orgs/test_every_route.py`): it sends the request twice, one after the other, as the
+organization's owner, with one body per route, and every row of `public` and of the
+organization's schema is the same after both. The restore of an organization has its own
+(`tests/orgs/test_organization_restore.py`). Neither covers a change somebody else makes in
+between, two requests at the same moment, or what is not a row: a log line, a cached page.
+An API key's requests, a `GET` too, move its `last_used_at`.
+
 | Endpoint                                      | Idempotent?    | Why                                                                                                                                                                        |
 | --------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET` (all)                                   | yes            | reads only, changes nothing                                                                                                                                                |
@@ -2097,6 +2105,8 @@ Monitor, team, invite, member, ownership, API key, destination and delivery path
 | `PATCH /teams/<id>/`                          | yes            | it sets the name, the default threshold and the availability target; the same values again leave them                                                                    |
 | `DELETE /teams/<id>/`                         | yes            | after the first call the team is gone; a second answers 404 and changes nothing                                                                                            |
 | `PUT /monitors/<id>/team/`                    | yes            | it sets the monitor's team; the same team again writes nothing                                                                                                             |
+| `PUT`, `DELETE /monitors/<id>/contact/`       | yes            | it sets or clears the contact; the same again writes nothing |
+| `POST /monitors/<id>/incidents/`              | no             | each call tries to open an incident (the second one gets 409 only while one of that kind is open) |
 | `POST /teams/<id>/members/`                   | yes, in effect | the person is in the team after the first call; a second answers 409 and changes nothing, even with another role (`PATCH` changes a role)                                  |
 | `PATCH /teams/<id>/members/<membership id>/`  | yes            | it sets the role; the same role again changes nothing                                                                                                                      |
 | `POST /destinations/`                         | no             | each call tries to make a new destination (the second one gets 409 only because names are unique among live destinations), and each new one is tested once |
