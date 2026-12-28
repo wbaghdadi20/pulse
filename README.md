@@ -1384,7 +1384,7 @@ holds back another.
   down. Checks missed meanwhile are not recreated. An outage ends nothing by itself.
   A delivery is tried once the broker is back, and ends `failed` only if that try
   fails and its retry window (counted from its first attempt) has passed. One older
-  than `PULSE_DELIVERY_MAX_AGE_HOURS` ends `expired` with no attempt. While the
+  than `PULSE_DELIVERY_MAX_AGE_HOURS` ends `expired` with no further attempt. While the
   `deliveries` queue is more than a minute deep, the sweep waits for it to drain
   ([ADR 0062](docs/adr/0062-unsent-deliveries.md)).
 
