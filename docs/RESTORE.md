@@ -37,9 +37,10 @@ call and B8's key id, run in the repository's root folder on the machine Pulse r
   account or a membership removed since.
 - **Ids are moved ahead, a heuristic.** Every sequence a restore brings back moves
   `ID_GAP` (1,000,000) ids ahead, so that an alert, a monitor or an account created
-  after the dump does not have its id handed out again: an alert receiver that drops
-  a repeated `(organization_id, alert_id)` drops nothing new, and a token of an
-  account the restore took away does not name a new account. It is not a guarantee:
+  after the dump does not have its id handed out again: an `alert_id`, `monitor_id`
+  or `incident_id` a receiver has stored names nothing new, and a token of an
+  account the restore took away does not name a new account. (Receivers drop repeats
+  by another id: [README, _Alerts_](../README.md#alerts).) It is not a guarantee:
   if more than a million ids of one table were handed out between the dump and the
   restore, some would be handed out again. Ids are never reused on purpose.
 - **Public ids come back as they were.** An organization's public id (the

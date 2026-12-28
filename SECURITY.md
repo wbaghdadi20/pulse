@@ -950,12 +950,12 @@ OPERATOR=<name>`, which prints a one-time proof. Sent as `recovery_proof` with t
 email and the password to `POST /login`, it replaces the per-email count for that
 one login ([ADR 0016](docs/adr/0016-rate-limiting.md), amended 2026-12-10).
 
-- The password is checked as always, and so is the limit of 5 a minute per
-  address, before the proof is looked at.
+- The limit of 5 a minute per address applies as always, before the proof is looked
+  at, and the password must still be the right one (`tests/accounts/test_recovery.py`).
 - The proof works once, for 15 minutes, for at most 3 passwords. Each attempt is
   claimed before its password is checked, in one statement that Postgres checks
   again after a lock wait, so requests sent at once cannot get more than 3
-  passwords checked.
+  passwords checked (`tests/accounts/test_recovery_race.py`, on real connections).
 - Any proof that is not live for that email (made up, another email's, expired,
   used, ended, used up) makes an ordinary login: the same answers, counts and
   events. Ordinary logins for the email keep their 429 before and after.
