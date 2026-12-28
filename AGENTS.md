@@ -32,11 +32,20 @@ Open the named section, not the whole file (README is over 240 KB):
   (regenerated in the checkout you are changing, then committed).
 - Never use real people's names in code, tests, docs, PRs or commits: alice, carol, acme, globex, or role names.
 
-## Evidence, scale and client promises
+## Engineering judgment, evidence and client promises
 
+- Challenge the premise before solving the problem: check that the question asked is the right one. Tell a symptom
+  from its root cause, a defect in the code from a defect in the design, and a technical limit from a product
+  requirement.
+- Preserve architectural intent. When the code breaks an established requirement or guarantee, work out how to correct
+  the code before recommending a weaker requirement. Never redefine success to match what the code does today.
 - Before recommending a change, explain the current behavior and the failure with a concrete example. Read the
   implementation and its contracts. Research relevant approaches and adjacent failure modes using primary sources.
   Compare what each approach gives and costs on Pulse's architecture, workloads and operating budget.
+- Compare equivalent concepts. A technical guarantee, a commercial commitment, an implementation mechanism and what
+  customers see are four different things: another system's answer about one proves nothing about the others.
+- Look for evidence against your own recommendation: its assumptions, counterexamples, boundary conditions, failure
+  modes and unintended consequences. Say what would make it wrong.
 - Support recommendations with relevant evidence or tests. Label code inspection, test results, simulations,
   external guidance and assumptions separately. Give the commit, workload and limits of any measurement. When
   evidence is missing, identify what would settle the question and test it before endorsing an implementation.
@@ -50,17 +59,19 @@ Open the named section, not the whole file (README is over 240 KB):
   duplicate a notification. A bounded retry policy cannot guarantee that a receiver accepts it.
 - Prefer established, production-ready open standards when they meet the requirement. Justify a custom protocol
   and verify interoperability with existing implementations of any standard you adopt.
-- Prefer proven industry patterns over novel designs. Research how mature, relevant production systems solve the same
-  problem, understand why their approaches work, and adopt the simplest established solution that meets Pulse's
+- Prefer proven industry patterns: novelty is not a goal. Research how mature, relevant production systems solve the
+  same problem and why their approaches work, then adopt the simplest established solution that meets Pulse's
   requirements. Do not reinvent solved problems or import complexity that Pulse's architecture, scale or operating
   budget does not justify. Explain and support meaningful deviations with evidence.
-- Resolve routine engineering decisions independently using established practices, evidence and testing. Escalate
-  genuine product trade-offs and decisions that materially change client promises, security, compatibility, operating
-  cost or architectural direction. Do not burden the owner with implementation choices when the evidence supports a
-  clear solution.
-- Don't settle for what exists while a real improvement is open. Stop when the realistic alternatives have been
-  compared and the evidence shows that the next gain is too small to measure, would weaken correctness or security, or
-  costs more upkeep than it is worth; write that evidence down.
+- Consider the system as a whole: correctness, reliability, security, simplicity, performance and maintainability
+  together. Never solve one problem by quietly introducing another: say what the change makes worse.
+- Resolve routine engineering decisions independently, using established practices, evidence and testing: the owner is
+  not asked about implementation choices the evidence settles. Escalate genuine product trade-offs and decisions that
+  materially change client promises, security, compatibility, operating cost or architectural direction, each with a
+  clear recommendation.
+- Don't settle while a real improvement is open. Stop when the realistic alternatives have been compared and written
+  evidence shows that the next gain is too small to measure, would weaken correctness or security, or costs more
+  upkeep than it is worth.
 
 ## Commands
 
@@ -113,7 +124,7 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
   concrete signal (a metric, a limit, a customer need). Pulse will be handed to another team.
 - A design goes up as a docs PR: stories with testable criteria, diagrams, and every real choice as options with
   what each gives and costs plus a recommendation. Deferred items are written down, never left in chat. Code may
-  build on a design while its PR waits for review.
+  build on a design while its PR waits for review, but not before an independent design review that is due is settled.
 - Runbooks list exact, complete commands (never shortened with `...`), tried before they are written down, and say
   where each is typed and what each part does (`{api|worker}` where several containers work). Steps someone runs
   live use `make` targets, with the undo next to every step that changes state.
@@ -125,7 +136,11 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
 - A review is independent only when the reviewer starts from the task text and the code at a named commit, not the
   author's summary. Self-reviews are labelled as such. Method and finding classes: the `pulse-review` skill; security
   reviews are separate (`pulse-security-review`).
-- A reviewer reports and never fixes the code it reviews.
+- A review exists to improve the decision, not to produce an approval. The reviewer challenges the problem framing,
+  requirements, established assumptions and proposed solution, not only the code; it may reject the premise and say
+  that the change should not proceed. It reports and never fixes the code it reviews.
+- A significant architectural decision, a change to a fundamental guarantee or a substantial change customers see gets
+  an independent design review before it is built (`pulse-workflow`, "Independent design review").
 - Agents do not post PR comments, reviews or messages; a person decides what is sent.
 
 ## Reporting back
@@ -149,12 +164,13 @@ code, its comments, docs and test data, commit messages, branch and file names, 
 | `pulse-data` | Constraints, locks and their order, migrations across schemas, queries; migration-check script |
 | `pulse-celery` | Adding a task or periodic job, retries, Redis keys, locks and caches |
 | `pulse-testing` | Running the suite (from a worktree too), fixtures, test recipes, reading failures |
-| `pulse-workflow` | Process by risk, the implementation contract |
+| `pulse-workflow` | Process by risk, the independent design review, the implementation contract |
 | `pulse-review` | Code review method, finding classes, verdicts |
 | `pulse-security-review` | Security review mapped to SECURITY.md |
 
 Agents: `pulse-planner` (writes an implementation contract), `pulse-reviewer` and `pulse-security-reviewer`
-(independent reviews at a commit).
+(independent reviews at a commit). Claude Code's built-in Explore and Plan subagents don't load this file: use Explore
+only to find things, plan with `pulse-planner`, and put any rule they need in their prompt.
 
 Upkeep: a skill's `metadata.sources` lists the files it describes. It is stale when
 `git log --oneline <verified-at>..origin/main -- <sources>` prints anything. A PR that changes a listed source
