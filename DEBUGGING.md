@@ -910,7 +910,8 @@ container's JSON lines; `grep -F` keeps those about the delivery whose id replac
 `delivery_claim_busy`, `delivery_not_sent_claim_lost` (right before the request the
 lease had passed, the monitor was purged, or the destination was off and is on
 again: nothing was sent), `delivery_not_due` (a message run before its time, queued
-again for it), `delivery_lease_taken_over`, `delivery_late_result_ignored`.
+again for it; `a stray message`: a copy, not queued again),
+`delivery_lease_taken_over`, `delivery_late_result_ignored`.
 `delivery_publish_failed` (with `not_queued`, how many of its batch were not
 queued) and `notification_created` are in the log of the container that made the
 notification. No line holds a URL, a secret or a body.

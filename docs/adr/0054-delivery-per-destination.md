@@ -118,7 +118,9 @@ again 2 s later):
    amount waits the time left instead of running the message again at once. A
    repeat queued this way finds the delivery in flight, ended or not due, so an
    extra message costs a claim each time the delivery comes due, and at most one
-   every 2 s, until it ends (amended 2026-12-15).
+   every 2 s, until it ends (amended 2026-12-15) or waits for more than 5 minutes: a
+   message that far from the due time is not queued again (amended 2026-12-28, _Copies
+   of a message_).
 4. `sending` with an expired lease: taken over. Its open attempt becomes
    `lease_lost`, the delivery `pending` again; past the retry window it ends
    `failed` (`retry_window_ended`, `last_error` `lease_lost`): a lost attempt is an
@@ -308,6 +310,32 @@ mails wake for the same places and look again about every minute: twice the mail
 times the claims, 9.5 for each mail in the last row. Before, the same 1,200 made 7,800
 attempts, which counted against each organization's 600. A claim in vain took 14 to 27 ms
 with up to 20,000 mails waiting.
+
+### Copies of a message
+
+Added 2026-12-28. A delivery can have more than one queue message. The broker hands out
+again a message a worker has held for an hour (its visibility timeout), as one waiting an
+hour is while every process is busy, and the sweep queues a delivery 2 minutes late whose
+message is only behind others. The first copy's claim moves the delivery to its next
+time; the others then found it not due and queued themselves again, so copies stayed as
+long as the delivery waited, and each busy spell made more. With a real worker, the hour
+and the timeout scaled to 30 s and 200 mails waiting, three spells of 45 s with every
+process busy left 2, 4 and 8 messages for each mail.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Wait less than the timeout, or raise the timeout | fewer copies | a longer busy spell still makes them, the sweep's too, and none ever goes |
+| No message for a long wait: the sweep queues it | none of the broker's copies | every such alert 2 to 3 minutes later than its place |
+| **A message more than 5 minutes early is not queued again (chosen)** | whatever made a copy, it ends at the delivery's next long wait; nothing is later | on a worker whose clock is more than 5 minutes ahead of the database's, a wait longer than that ends 2 to 3 minutes late, by the sweep |
+
+The 5 minutes are the longest delay of Pulse's own retries, so those are never left to the
+sweep. The same run now leaves one message for each mail after each spell. It holds for
+every long wait: a mail limit, the hourly limit and a `Retry-After`. While only the
+installation's minute is full the waits are shorter, and a copy stays until the mail is sent.
+
+What still ends a waiting mail is its age limit, as for the hourly limit above. The limits
+are counted in Postgres: with Redis down the wake-up is lost, not the place, and the sweep
+queues the delivery ([ADR 0062](0062-unsent-deliveries.md)).
 
 ### Which answers end at once (webhook)
 

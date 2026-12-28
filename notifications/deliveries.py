@@ -252,8 +252,21 @@ def _not_due(delivery: Delivery, now: datetime) -> Refused:
     early, and a worker whose clock is ahead of the database's runs it early by that
     much. Queued again for the time left on the database's clock, at least AGAIN_IN_S
     from now, never for an absolute time the worker may already think past; a repeat
-    finds it in flight, ended or not due."""
+    finds it in flight, ended or not due.
+
+    Further off than any delay of Pulse's own, it is a stray copy (the broker hands out
+    again a message held for an hour, the sweep queues one that is late): another was
+    queued for that time, and one lost is the sweep's. Queued again, every copy would
+    live as long as the delivery waits."""
     left = delivery.next_attempt_at - now
+    if left > MAX_DELAY:
+        log.info(
+            "delivery_not_due: %s until %s, a stray message",
+            delivery.pk,
+            delivery.next_attempt_at.isoformat(),
+            extra=_about(delivery),
+        )
+        return Refused.NOT_DUE
     wait_s = max(left.total_seconds(), AGAIN_IN_S)
     log.info(
         "delivery_not_due: %s until %s",

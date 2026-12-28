@@ -380,6 +380,24 @@ def test_a_mail_that_loses_its_place_to_a_destination_now_gone_is_skipped(
     assert published == []
 
 
+def test_a_second_copy_of_a_waiting_mails_message_ends_there(
+    mailbox, acme, clock, send, published, per_hour
+):
+    """The broker hands a message out again when it was held for an hour, and the
+    sweep queues one that is 2 minutes late: each copy would live as long as the
+    mail waits."""
+    per_hour(0)
+    delivery = alert(mailbox, 1)
+    for _ in range(3):
+        due(delivery, clock)
+        published.clear()
+
+        send(delivery)
+        send(delivery)
+
+        assert [m.args for m in published] == [(delivery.pk,)]
+
+
 def test_a_place_lost_after_a_takeover_changes_nothing(
     mailbox, clock, acme, monkeypatch
 ):

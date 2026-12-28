@@ -19,8 +19,8 @@ log = logging.getLogger(__name__)
 def send_delivery(self: Task[Any, Any], delivery_id: int) -> None:
     """One attempt of one delivery, if it can be claimed. No Celery retry: the row is
     the state, and a retry is a new message with its countdown. A repeated message
-    finds the delivery in flight or ended and does nothing, or not due and queues it
-    again for its time."""
+    finds the delivery in flight, ended or long before its time and does nothing, or
+    due within minutes and queues it again for its time."""
     org = lookup.serving(current_schema())
     if org is None:
         log.info(
