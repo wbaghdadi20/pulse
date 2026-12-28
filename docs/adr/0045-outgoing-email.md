@@ -102,6 +102,9 @@ after 60 s, now free after 5.0 s.
 A worker cut off for longer than that is not told why: its connection is simply gone, as
 when Postgres restarts. So every `OperationalError` of the reservation is `MailLimitsBusy`,
 not only the lock's: whatever the database could not finish, the relay was not asked.
+When only the answer to the `COMMIT` was lost, the reservation did happen: its row stays
+`sending` and takes a place in the limits for its minute and its hour, so fewer messages
+leave, never more.
 
 Why 5 s: a reservation holds the lock 2 to 3 ms (1,600 of them by 1 and by 8 senders at
 once, the longest 10 ms, on a laptop), and a delivery that found it busy for 2 s tries
@@ -174,7 +177,8 @@ container's host name, and goes into the log line.
   the recipient and the headers (`ValueError`); checks the organization against
   the schema (`ValueError`); reserves under `MAIL_LOCK`, waiting at most 2 s
   and keeping it at most 5 s without a word to Postgres (`MailLimitsBusy`, a
-  `MailUnavailable`, as for a connection lost there; nothing recorded); over a limit it records `rate_limited` and
+  `MailUnavailable`, as for a connection lost there; nothing recorded, unless only the
+  answer to the `COMMIT` was lost); over a limit it records `rate_limited` and
   raises `MailRateLimited(retry_after)`, the time until the window's oldest counted
   message leaves it, at least a second, the longer of the two when both are full;
   hands the message to the relay; records the result. Messages held back never

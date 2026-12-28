@@ -256,8 +256,9 @@ left the customer but can log in:
   (`DELETE /t/<slug>/members/<id>/`, `<id>` from `GET /t/<slug>/members/`).
   **API keys they made or were given keep working** after it, until revoked or expired:
   the new owner lists the keys (`GET /t/<slug>/api-keys/`), finds theirs by `created_by`,
-  asks who holds the others, since Pulse does not know, and revokes each
-  (`DELETE /t/<slug>/api-keys/<id>/`);
+  asks who holds the others, since Pulse does not know, and revokes theirs and any the
+  former owner holds (`DELETE /t/<slug>/api-keys/<id>/`; a revoked key cannot be brought
+  back, so a script that uses one needs a new key first);
 - they do not, or do not answer: tell the customer, before step 3, that the restore does
   not keep that person out. Each new deletion starts a new grace period, so what is
   deleted again can be restored again.

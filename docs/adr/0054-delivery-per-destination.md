@@ -200,7 +200,7 @@ any other step it left the delivery to its lease, and the last try of the window
 
 | Lost while | Now |
 |---|---|
-| claiming | the claim rolls back: `pending`, queued again by the sweep |
+| claiming | the claim rolls back: `pending`, queued again by the sweep. When only the answer to its `COMMIT` was lost, the claim stands: `sending`, with no request made, until its lease ends; then as under "What is left", below |
 | building the message, or reading the delivery again before the request | an attempt, `send_failed`, tried again: nothing was sent |
 | reserving a mail's place | an attempt, `relay_unavailable`, tried again: the relay was not asked ([ADR 0045](0045-outgoing-email.md)) |
 | recording a mail's own row | the relay's answer stands; the row stays `sending` if a second try fails too |
