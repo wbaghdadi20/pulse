@@ -217,6 +217,24 @@ def test_an_older_invite_does_not_work_were_the_account_active_again(
         invites.accept_invite(carol, handed(older))
 
 
+def test_an_invite_they_made_stops_working_with_the_account(carol, owners, acme):
+    """Before it is revoked with their membership: a run stopped between the two."""
+    made = invites.create_invite(
+        membership_of(carol, acme, ADMIN),
+        "dave@example.com",
+        Membership.Role.MEMBER,
+        recent_password=True,
+        factor=SecondFactor.PROVEN,
+    )
+    dave = User.objects.create_user("dave@example.com", password=PASSWORD)
+    User.objects.filter(pk=carol.pk).update(is_active=False)
+
+    with pytest.raises(InvalidInvite):
+        invites.accept_invite(dave, handed(made))
+
+    assert not Membership.objects.filter(user=dave).exists()
+
+
 def test_the_owner_of_active_organizations_is_refused_naming_them(
     carol, owners, acme, globex
 ):

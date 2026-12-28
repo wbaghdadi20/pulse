@@ -317,7 +317,9 @@ def claim(token: str, email: str, field: str, now: datetime) -> Invite:
     # Read again after the lock: a use or a revocation committed meanwhile wins.
     invite = (
         Invite.objects.pending(now)
-        .select_for_update()
+        # A closed account's too, before its deactivation has revoked them.
+        .exclude(created_by__is_active=False)
+        .select_for_update(of=("self",))
         .filter(token_hash=digest, organization=org)
         .first()
     )
