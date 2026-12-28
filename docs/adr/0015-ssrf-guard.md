@@ -70,7 +70,8 @@ trick reaches the metadata address that hands out the server's credentials.
   configuration, not from a user.
 
   > Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): that setting is gone. A destination's URL
-  > comes from a user and passes the same guard as a check's.
+  > comes from a user and passes the same guard as a check's, with its own list of private hosts
+  > (`PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`).
 
 ## Consequences
 

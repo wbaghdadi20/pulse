@@ -87,6 +87,9 @@ A monitor belongs to an organization, and inside it is assigned to a membership
   an organization, which unassigns the leaver's monitors, and an operator command
   to deactivate an account. Deleting an account comes later.
 
+  > Since 2026-12-26 people are removed or leave, and the operator deactivates an account
+  > (`make deactivate-user`). Deleting an account is not built (amendment of that day).
+
 When to revisit: only if [ADR 0026](0026-schema-per-tenant.md) is reopened; this amendment makes no choice of its own.
 
 ## Amended 2026-11-24 (Tenancy, "Requests and the tenancy test")

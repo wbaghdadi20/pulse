@@ -291,6 +291,9 @@ acksession's operator should be able to (an operator command, recorded in the
 operator log, about half a day) is an open product question; until it is
 decided, only the owner restores, as the ticket says.
 
+> Since 2026-12-26 the operator restores it too, with `make restore-organization` (amendment of
+> that day).
+
 #### The order of a restore's answers
 
 - **(a) In the service, after the lookup and the role: 404, then the second
