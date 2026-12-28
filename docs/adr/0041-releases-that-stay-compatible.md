@@ -269,7 +269,8 @@ proved yet: the first pull request after v0.2.0 is tagged does (Known limits).
   repository name) has not run before v0.2.0 exists. The first pull request after
   the tag runs it; if it fails, every compat run fails until it is fixed.
 - `compat_removals.py` checks operations; a field removed under a new version line
-  is checked by review against the notice (B3), not by CI.
+  is checked by review against the notice (B3), not by CI (its sunset is, since
+  2026-12-28).
 
 ## Not built (over-engineering at this stage)
 
@@ -315,7 +316,8 @@ schema-change tools, blue/green deployment, a contract-testing framework.
 - The registry moves (the image's name is `ghcr.io/<repository>`): the drill pulls
   from where `release.yml` publishes.
 - oasdiff blocks a change the team judges compatible more than once a month:
-  configure its rules rather than bump versions to get past it.
+  configure its rules (`.github/oasdiff-levels.txt`) rather than bump versions to get
+  past it.
 
 ## Amended 2026-12-18: a commit marked breaking lets a break through
 
@@ -377,3 +379,78 @@ upgrade notes of a release say which, and what to do meanwhile
 
 The decision stands: the other two options cost more. When to revisit: a customer whose monitors or status page cannot
 miss 35 s at a release; two `api` and two `worker` containers replaced in turn would then be the change to weigh.
+
+## Amended 2026-12-28: CI's rules are B2's
+
+oasdiff ran with its own severities, and the job failed on its errors only. Each kind of change B2 names was tried
+with the pinned 1.41.0 on a changed copy of `docs/openapi.yaml`:
+
+| Change | Before | Now |
+| --- | --- | --- |
+| An endpoint or an answer's required field removed or renamed; a new required request field; a narrower range; a changed type or success status; an authentication scheme removed or newly asked for | fails | fails |
+| An answer's optional field or header removed | passes | fails |
+| A request field or parameter removed or renamed | passes (a warning) | fails |
+| A request enum's value removed | fails, or passes as a warning when the field has a description of its own (drf-spectacular then writes an `allOf`) | fails |
+| A parameter enum's value removed | fails | fails |
+| An answer enum's value removed | passes | fails |
+| A pattern changed on a request field or a parameter | passes (a warning: oasdiff cannot tell whether it is narrower) | fails |
+| An error status removed or changed | passes | fails |
+| A success status added to an operation that had another | passes | fails |
+| An error's body changed | fails | fails |
+| A route made public | passes | fails |
+| Any of these on an operation the last release marked `x-stability-level: draft` or `alpha` | passes, except the operation removed (`compat_removals.py`) | fails |
+| Something removed that was deprecated without a sunset | passes (an operation fails in `compat_removals.py`) | fails |
+| A field or parameter given a sunset less than 90 days ahead after it was deprecated, or in the change that adds it | passes | fails (`compat_removals.py`) |
+
+And what B2 does not call breaking:
+
+| Change | Before | Now |
+| --- | --- | --- |
+| An answer enum's value added: in neither list of B2 | fails, or passes as a warning inside an `allOf` | passes |
+| A description added to a field that is an enum or an object | fails on a request, passes on an answer | passes |
+| A limit raised on a field that answers have too, such as a longer name | fails | fails |
+| Something deprecated, its sunset not decided yet (B3 allows it) | fails | fails |
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Keep oasdiff's severities; review catches the rest | nothing to maintain | the promise rests on someone reading a warning in a green job |
+| Fail on warnings only (`--fail-on WARN`) | one word | what oasdiff only informs of (an answer's enum value or an error status removed) still passes; an answer enum's value added always fails |
+| **Fail on warnings, and oasdiff's own severity file for the rest (chosen)** | B2 as written; an unknown rule name in the file stops the job, so an oasdiff update cannot drop one silently | 14 lines to check at an oasdiff update; a change oasdiff cannot judge needs the breaking mark or another way to write it |
+| A script of our own | any rule | rejected above, for the same reason |
+
+- **The files.** `.github/oasdiff.yaml` holds the options and names `.github/oasdiff-levels.txt`, the severities. The job
+  names the first with `--config`, so oasdiff looks for no configuration elsewhere in the checkout. Both are under
+  `.github/`, where a change needs a security review. `tests/test_compat_breaking.py` holds the options word for word and
+  the two rules that are lowered: another option, or another rule lowered, fails it.
+- **`flatten-allof`** compares a field that has a description of its own as the enum or object it refers to. Without it,
+  adding a description fails as a type change.
+- **`stability-level: draft`** compares every operation. By default oasdiff leaves out those marked draft or alpha, and
+  the mark comes from the schema itself.
+- **The 90 days of a field or parameter.** oasdiff checks a sunset that comes with the deprecation or moves earlier. It
+  says nothing of one added later or already on a new field, nor, once that date has passed, of the removal: two
+  releases could take a field away with no notice, unmarked. `compat_removals.py` now asks 90 days of every sunset it
+  has not seen, whatever the version. It counts from the day CI runs, since nothing records when a field was deprecated:
+  one deprecated long before still gets 90 days from its date. An operation's sunset stays with
+  `core.deprecation`, which has `since`.
+- **The test** tries each kind of change with the binary the job has just downloaded, before the comparison.
+- **What it would have cost.** Of the 60 commits that changed `docs/openapi.yaml` from v0.2.0 to 2026-12-28, 2 add a
+  break against v0.2.0, the same 2 as under the old rules.
+
+Known limits, for review:
+- What is removed after its `x-sunset` has passed: oasdiff reports only an answer's optional field, so the missing
+  breaking mark is not caught for the rest. The notice itself was given.
+- Deprecating something before its sunset is decided fails, though B3 allows it: it needs the breaking mark, or a sunset
+  from the start.
+- A raised limit on a field that answers have too needs the breaking mark, though B2 names it nowhere.
+- A schema component renamed while one of its fields has less than 90 days left: the field looks new, so its sunset
+  has to be moved, or the rename has to wait.
+- An enum value added to an answer, and a changed default: B2 names neither, and CI lets both pass. Everything the schema
+  does not say: the order of answers, the meaning of a field or a status, texts, the webhook payload.
+- From the first commit marked breaking to the release, any break passes (amendment of 2026-12-18): the job then only
+  prints it. A field's sunset is still checked, not whether the field waits for it.
+
+When to revisit:
+- A field has to be deprecated before its sunset is known: the four `*-deprecated-sunset-missing` rules can be lowered,
+  since `compat_removals.py` holds the 90 days by itself.
+- oasdiff is updated: run `tests/test_compat_breaking.py` with the new binary, and read `oasdiff checks changelog` for new
+  rules.

@@ -81,12 +81,14 @@ days and one release before, whatever the version number.
   `@deprecated_parameters("<name>")` on the method, which logs each request that sends it.
 - The upgrade notes' "Deprecated" section names it, in the same PR (`docs/upgrade/from-v<last release>.md`, from
   `.github/release-notes-template.md`; README "When to release").
-  CI's `compat` job fails a removal before its `x-sunset`.
+  CI's `compat` job fails a removal before its `x-sunset`, a field's or parameter's sunset less than 90 days ahead, and
+  a deprecation without a sunset (that one passes with the breaking mark).
 
 A break itself (README "Compatibility"): mark its commit `feat!:` (or `fix(api)!:`) with a `BREAKING CHANGE:` footer.
-`compat` fails any oasdiff error unless a commit since the last release is so marked while the version is still that
-release's, or the version is already on a new line. Once release-please cuts releases, the mark also sets the number;
-until then the number is set by hand (README "Cutting one").
+`compat` fails what oasdiff reports under `.github/oasdiff.yaml`, warnings included, unless a commit since the
+last release is so marked while the version is still that release's, or the version is already on a new line. Once
+release-please cuts releases, the mark also sets the number; until then the number is set by hand (README "Cutting
+one").
 
 ## Decisions the code does not show
 
