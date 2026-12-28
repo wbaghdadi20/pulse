@@ -250,28 +250,17 @@ def statement(
     return DAILY.format(time=by_hour), {**params, "coverage_line": line}
 
 
-# Postgres runs no CTE that nothing reads: neither the checks nor `time`. A check stands
-# only for monitored time, but an hour summed up can be one nobody monitored: a check
-# saved after its monitor's deletion.
+# Postgres runs no CTE that nothing reads: neither the checks nor `time`.
 WITH_A_ROW = """
     WITH {time}
-    SELECT monitor_id FROM monitored
-    UNION
-    SELECT id FROM picked WHERE EXISTS (
-        SELECT FROM check_hours
-        WHERE monitor_id = picked.id AND judged_ms IS NOT NULL
-          AND hour >= %(start)s::timestamptz
-          AND hour < least((SELECT raw_from FROM cut), %(until)s::timestamptz)
-    )
-    {waiting}
+    SELECT DISTINCT monitor_id FROM monitored
 """
 
 
 def with_a_row(first: date, last: date, now: datetime) -> tuple[str, dict[str, Any]]:
     """The monitors statement() has a row of, without computing one."""
     ctes, params = _time("day", first, last, now)
-    waiting = "UNION SELECT monitor_id FROM still_waiting" if params["waiting"] else ""
-    return WITH_A_ROW.format(time=ctes, waiting=waiting), params
+    return WITH_A_ROW.format(time=ctes), params
 
 
 def _time(
