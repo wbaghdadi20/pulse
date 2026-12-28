@@ -77,7 +77,7 @@ says what to do about it.
 
 | `memberships.invited_by` | Gives | Costs |
 | --- | --- | --- |
-| **Python's `SET_NULL`, as `memberships.user`** (chosen) | the same kind as the model's other references, `user` and `organization`: Django refuses a model whose references mix the database's and Python's kinds (check `models.E050`) | an SQL `DELETE` of an account that invited someone fails on the foreign key at commit; no code path deletes such an account with SQL while memberships cannot be removed (below) |
+| **Python's `SET_NULL`, as `memberships.user`** (chosen) | the same kind as the model's other references, `user` and `organization`: Django refuses a model whose references mix the database's and Python's kinds (check `models.E050`) | an SQL `DELETE` of an account that invited someone fails on the foreign key at commit; no code path deletes such an account with SQL while memberships cannot be removed (they can end since 2026-12-26: the note of 2026-12-28, last section) |
 | The database's `SET_NULL` | an SQL delete empties it | refused by Django unless `user` and `organization` move to the database's kinds too: a migration of the most read table, and a change of what deleting an organization through Django does, for a column nothing deletes with SQL yet |
 
 `invites` references are the database's (`DB_CASCADE` with the organization,
@@ -252,3 +252,10 @@ off, everything above holds unchanged.
 end. Now one can, and an invite still pending to a person's email would let them back
 in, with its role. The end of a membership revokes them, with those the person made
 ([ADR 0014](0014-ownership.md), amended 2026-12-26).
+
+Noted 2026-12-28: `memberships.invited_by` was left to Python's `SET_NULL` "while
+memberships cannot be removed". They can end now, and the choice stands: an ended
+membership keeps its row and its inviter, and neither its end nor a deactivation deletes
+an account. The one code path that deletes accounts with SQL, the undo of a restored
+organization (`backup/backup.py`), deletes that organization's memberships first and
+spares every account that still has one, ended ones included.
