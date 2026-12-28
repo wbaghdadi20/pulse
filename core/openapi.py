@@ -39,7 +39,7 @@ class PulseSchemaGenerator(SchemaGenerator):
 
 
 class ErrorSerializer(serializers.Serializer[Any]):
-    """Every error but a 400."""
+    """An error with one message: every one but a 400 about fields."""
 
     detail = serializers.CharField()
 
@@ -79,7 +79,7 @@ class LimitThrottledSerializer(serializers.Serializer[Any]):
 
 
 class FieldErrorsSerializer(serializers.Serializer[Any]):
-    """A 400: {"<field>": ["<message>", ...]}, one list per field refused; an object
+    """The 400 of a refused value: {"<field>": ["<message>", ...]}, one list per field refused; an object
     of the same shape for a field that takes one."""
 
 
@@ -180,6 +180,35 @@ def factor_refusals(
                     "summary": code.replace("_", " "),
                 }
             refused["description"] = refused["description"] + FACTOR_REFUSED_TEXT
+    return result
+
+
+def unread_bodies(
+    result: dict[str, Any], generator: Any, request: Any, public: bool
+) -> dict[str, Any]:
+    """POSTPROCESSING_HOOKS: the 400 of every operation that takes a body is one of
+    two shapes. core.json_bodies refuses a body it cannot read before any field is
+    looked at, so with no field to name."""
+    schemas = result.get("components", {}).setdefault("schemas", {})
+    schemas["BadRequest"] = {
+        "description": "Messages per field that was refused, or one `detail` when the "
+        "body could not be read.",
+        "anyOf": [
+            {"$ref": "#/components/schemas/FieldErrors"},
+            {"$ref": "#/components/schemas/Error"},
+        ],
+    }
+    for operations in result["paths"].values():
+        for operation in operations.values():
+            refused = operation["responses"].get("400")
+            if "requestBody" not in operation or refused is None:
+                continue
+            content = refused["content"]["application/json"]
+            content["schema"] = {"$ref": "#/components/schemas/BadRequest"}
+            content["examples"]["BodyNotRead"] = {
+                "value": {"detail": "The request body must be in UTF-8."},
+                "summary": "body not read",
+            }
     return result
 
 

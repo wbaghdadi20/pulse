@@ -382,6 +382,7 @@ def test_every_operation_has_its_success_body_and_exactly_its_errors(schema):
         else:
             assert content["application/json"]["schema"], where
         assert statuses - success - {"304"} == ERRORS[operation["operationId"]], where
+        assert "requestBody" not in operation or "400" in statuses, where
 
 
 # Their 409 says which rule with a `code`, as a 403 does.
@@ -399,7 +400,12 @@ def test_every_error_has_pulses_shape_and_an_example(schema):
             content = answer["content"]["application/json"]
             body = resolve(schema, content["schema"])
             if status == "400":
-                per_field = body["additionalProperties"]["anyOf"]
+                refused = [body]
+                if "requestBody" in operation:  # or the body itself was refused
+                    refused = [resolve(schema, s) for s in body["anyOf"]]
+                    assert set(refused.pop()["properties"]) == {"detail"}, where
+                (by_field,) = refused
+                per_field = by_field["additionalProperties"]["anyOf"]
                 assert [s["type"] for s in per_field] == ["array", "object"], where
             elif status == "403":
                 assert set(body["properties"]) == {"detail", "code"}, where
@@ -1031,6 +1037,48 @@ def test_real_answers_are_valid_against_the_schema(schema, anon, api, fake_check
         404,
         409,
     }
+
+
+JSON = "application/json"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", ["/login", "/t/{slug}/monitors/"])
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [
+        ('{"name": ', JSON),
+        ("{}", f"{JSON}; charset=iso-8859-1"),
+        ('{"name": %s}' % ("[" * 200 + "]" * 200), JSON),
+        ("[]", JSON),
+        ("{}", JSON),
+    ],
+    ids=["malformed", "charset", "deep", "not an object", "fields"],
+)
+def test_a_refused_body_answers_as_documented(
+    schema, anon, api, route, body, content_type
+):
+    client = api if route.startswith("/t/") else anon
+
+    response = client.post(
+        route.removeprefix("/t/{slug}"), body, content_type=content_type
+    )
+
+    assert response.status_code == 400
+    check = validator(schema, answer_schema(schema, "post", route, 400))
+    assert [e.message for e in check.iter_errors(response.json())] == []
+
+
+def test_the_errors_of_every_operation_are_all_in_the_common_list():
+    """Written once in the description, in place of an entry in each operation."""
+    common = API_DESCRIPTION.split("written only here:")[1].split("## Rate limits")[0]
+
+    assert re.findall(r"^- `(\d{3})`", common, re.MULTILINE) == [
+        "405",
+        "413",
+        "415",
+        "500",
+    ]
 
 
 def test_the_description_states_the_default_limits_of_keys():
