@@ -334,7 +334,7 @@ class Invite(models.Model):
         choices=InviteMailStatus.choices,
         db_default=InviteMailStatus.NOT_SENT,
     )
-    # Each mail of the invite has the next round; a task for an older one does nothing.
+    # Moved on by each resend and each attempt; a task for an older one does nothing.
     mail_round = models.SmallIntegerField(db_default=0)
     created_at = models.DateTimeField()
     expires_at = models.DateTimeField()

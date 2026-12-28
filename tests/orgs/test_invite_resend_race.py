@@ -9,10 +9,12 @@ from django.core import mail as django_mail
 from django.db import transaction
 
 from accounts.models import User
+from core import mail as core_mail
 from core.models import MailKind, OutgoingMail
-from orgs import invite_mail, invites
+from orgs import invite_mail, invites, members
 from orgs.models import Invite, Membership, Organization
 from orgs.policy import SecondFactor
+from tests.accounts.test_recovery_race import pause_once, wait_for_lock_waits
 from tests.orgs.test_invite_mail import LINK
 from tests.orgs.test_invite_race import (
     EMAILS,
@@ -68,10 +70,10 @@ def test_two_resends_at_once_take_turns_and_the_last_round_is_queued(mailed, pub
     invite.refresh_from_db()
     assert (invite.mail_status, invite.mail_round, invite.token_hash) == (
         "queued",
-        3,
+        4,
         None,
     )
-    assert [m.args for m in published] == [(invite.pk, r) for r in (1, 2, 3)]
+    assert [m.args for m in published] == [(invite.pk, r) for r in (1, 3, 4)]
 
 
 def test_an_accept_before_a_resend_makes_the_resend_a_404(mailed):
@@ -85,7 +87,7 @@ def test_an_accept_before_a_resend_makes_the_resend_a_404(mailed):
 
     assert outcome == [f"InviteNotFound: Invite {invite.pk} not found."]
     invite.refresh_from_db()
-    assert invite.used_at is not None and invite.mail_round == 1
+    assert invite.used_at is not None and invite.mail_round == 2
 
 
 def test_a_resend_before_an_accept_of_the_old_token_makes_the_accept_refused(mailed):
@@ -100,4 +102,58 @@ def test_a_resend_before_an_accept_of_the_old_token_makes_the_accept_refused(mai
     assert len(outcome) == 1 and outcome[0].startswith("InvalidInvite")
     assert not Membership.objects.filter(user=dan).exists()
     invite.refresh_from_db()
-    assert invite.used_at is None and invite.mail_round == 2
+    assert invite.used_at is None and invite.mail_round == 3
+
+
+def test_two_copies_of_one_message_at_once_send_one_mail_whose_link_works(
+    mailed, monkeypatch
+):
+    """The copy runs while the relay still has the first one's mail."""
+    owner, dan, invite, _ = mailed
+    resend(owner, invite)
+    invite.refresh_from_db()
+    django_mail.outbox.clear()
+    org = invite.organization
+
+    def attempt() -> None:
+        with org:
+            assert invite_mail.attempt(invite.pk, invite.mail_round) is None
+
+    at_the_relay, go = pause_once(monkeypatch, core_mail, "deliver", after=True)
+    first, first_outcome = in_a_thread(attempt)
+    assert at_the_relay.wait(10)
+    copy, copy_outcome = in_a_thread(attempt)
+    copy.join(10)
+    go.set()
+    first.join(10)
+
+    assert (first_outcome, copy_outcome) == (["done"], ["done"])
+    (message,) = django_mail.outbox
+    found = LINK.search(str(message.body))
+    assert found
+    invites.accept_invite(dan, found.group(1))
+
+
+def test_two_copies_waiting_for_the_same_lock_send_one_mail(mailed):
+    owner, dan, invite, _ = mailed
+    resend(owner, invite)
+    invite.refresh_from_db()
+    django_mail.outbox.clear()
+    org = invite.organization
+
+    def attempt() -> None:
+        with org:
+            assert invite_mail.attempt(invite.pk, invite.mail_round) is None
+
+    with transaction.atomic():
+        members.lock_organization(org.pk)
+        threads = [in_a_thread(attempt) for _ in range(2)]
+        wait_for_lock_waits('FROM "organizations"', 2)
+    for thread, _ in threads:
+        thread.join(10)
+
+    assert [outcome for _, outcome in threads] == [["done"], ["done"]]
+    (message,) = django_mail.outbox
+    found = LINK.search(str(message.body))
+    assert found
+    invites.accept_invite(dan, found.group(1))

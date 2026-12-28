@@ -24,7 +24,7 @@ def send_invite_mail(self: Task[Any, Any], invite_id: int, mail_round: int) -> N
     queued. Queued from inside the invite's organization."""
     wait = invite_mail.attempt(invite_id, mail_round, self.request.retries)
     if wait is not None:
-        raise self.retry(countdown=wait)
+        raise self.retry(args=(invite_id, mail_round + 1), countdown=wait)
 
 
 @shared_task(time_limit=PURGE_TIME_LIMIT_S)
