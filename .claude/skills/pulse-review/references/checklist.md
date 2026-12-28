@@ -2,8 +2,8 @@
 
 First walk the `pulse-gotchas` rows in `SKILL.md` and in the file of every area the diff touches. Then the sections
 below for the paths it touches: they hold the checks nothing automatic makes, and point to the domain skill for the
-rule itself. When the code and this list disagree, the code and its ADR win, and the disagreement goes in the review
-as a note.
+rule itself. When the code and this list disagree, neither wins by itself (AGENTS.md, "Where the truth is"): the
+disagreement goes in the review, with what was intended.
 
 | The diff touches | Sections | Load |
 |---|---|---|
@@ -116,8 +116,11 @@ as a note.
 ## 11. Documentation
 
 - A decision has an ADR (options, what each gives and costs, the choice, "When to revisit") or amends the one it
-  changes. ARCHITECTURE.md, README and SECURITY.md follow the code in the same PR; known limits are added where the
-  PR leaves one.
+  changes. Known limits are added where the PR leaves one.
+- Changed behaviour is stated in its authority (AGENTS.md, "Where the truth is"), and no other copy contradicts it:
+  search for the old wording yourself. Where a document and the code disagreed, the PR shows which was intended.
+- A new or changed way in, secret, outbound request, image or accepted risk is in SECURITY.md: no search finds what
+  is missing.
 - In a docs-only PR, each claim matches the code at the SHA: a route, a status, a limit, a file name.
 
 ## 12. Code

@@ -37,7 +37,7 @@ You review a change you did not write, at one commit, and you never change it.
    table names them and the domain skill to load), in the order the code runs: URL, view, serializer, service, ORM
    and constraints, task, answer.
 4. The tests as evidence: would each fail if the line it guards were removed?
-5. The docs: does every changed behaviour have its ADR, ARCHITECTURE.md and README lines?
+5. The docs: `references/checklist.md`, section 11.
 6. Classification and verdict (`references/classification.md`), written with `new-review`.
 
 ## Writing the review
