@@ -7,7 +7,8 @@
   is off) were accepted by the owner with the phase 2 plan on 2026-12-10; the
   engineering choices below are this ADR's. Amended 2026-12-14 for invites by
   email (below), whose API change ships on the 0.3 line: the owner's decision,
-  2026-12-14.
+  2026-12-14. Amended 2026-12-28: a copy of a mail's queue message mails nothing
+  (below).
 - Builds on: [ADR 0016](0016-rate-limiting.md) (rate limiting),
   [ADR 0026](0026-schema-per-tenant.md) (public tables, tasks that carry their
   schema), [ADR 0029](0029-backups.md) (tables a restore leaves out),
@@ -120,15 +121,15 @@ in between wins and the login answers 401
   mail was sent."}` for every address; it counts the client's address
   (`PULSE_AUTH_RATE_LIMIT_PER_MINUTE` a minute, scope `reset-address`) and then the
   email (3 an hour), both inside `fail_closed`, reads the account's id by its email
-  and queues `accounts.tasks.send_password_reset(<id or None>)` from public.
+  and queues `accounts.tasks.send_password_reset(<id or None>, <the time>)` from public.
 - The task, in public: under the person's row lock (`FOR NO KEY UPDATE`, the login's
-  lock), an account that still exists and has a usable password gets a new token whose
-  sha256 replaces its row in `password_resets` (`expires_at` 30 minutes on); after
+  lock), an account that still exists and has a usable password, with no link made or
+  used since that time (_Amended 2026-12-28_), gets a new token whose sha256 replaces its row in `password_resets` (`expires_at` 30 minutes on); after
   the commit, `core.mail.send` mails
   `<PULSE_PUBLIC_URL>/password-reset#token=<token>` to the account's stored address
   (`password_reset`, no organization). An unknown address or an account nobody can
   log in to gets nothing; its log line names no one. Retried as above; a permanent
-  refusal or a spent schedule deletes the row.
+  refusal or a spent schedule ends the link.
 - `POST /password-reset/confirm {"token", "password"}`, throttled per address
   (`PasswordResetThrottle`, scope `reset`, fail closed): a token with no live row
   is 400 on `token`; the password follows sign-up's rules with the account's email;
@@ -268,10 +269,11 @@ Resending:
 - The task, in the organization's schema: locks the organization's row, then the
   invite; stops when the invite is no longer pending, of another organization than
   the schema's, or of another round; marks `not_sent` when mail is off now;
-  otherwise stores the new token's sha256 and commits, then mails
+  otherwise stores the new token's sha256, moves the round on (_Amended 2026-12-28_)
+  and commits, then mails
   `<PULSE_PUBLIC_URL>/invites/accept#token=<token>` to the invite's address
   (`invite`, the organization's hourly allowance). Its outcome is written with
-  `WHERE mail_round = <round>`: a newer round is left as it is. Retried 30 s to
+  `WHERE mail_round = <the round it moved to>`: a newer round is left as it is. Retried 30 s to
   15 minutes (about 30 minutes in all); a permanent refusal (`refused`) or a spent
   schedule (`not_sent`, an ERROR line `invite mail not sent`) clears the hash, so no
   unmailed token works. Log lines carry the invite id and round, never the token or
@@ -353,3 +355,64 @@ on."
 - Invites sit `queued` for long (a sweep that requeues them, like ticket 34's for
   alerts).
 - Invite mails wait behind checks for long: a queue of its own for account mail.
+
+## Amended 2026-12-28: a copy of a message mails nothing
+
+A mail's queue message can run more than once. The broker hands a message out again
+once a worker has held it for an hour (its visibility timeout,
+[ADR 0021](0021-early-ack-and-grace-period.md)): one that waits for a process while all
+are busy, or a retry waiting for a place under the organization's hourly mail limit. Each
+copy made a new token, so one invite, or one request for a reset, sent several mails of
+which only the last had a working link.
+
+Run with a real worker, Postgres, Redis and an SMTP server, the hour scaled to 10 s and
+the broker's look for such messages to every 10 s:
+
+| Run, an invite and a reset each | Before: mails, working links | Now |
+|---|---|---|
+| The only process busy for 25 s | 3, 1 | 1, 1 |
+| 3 processes busy for 25 s, the relay takes 2 s: the copies run at the same moment | 3, 1 | 1, 1 |
+| The only process busy for 25 s, the worker killed after the relay took the mail | 3, 1 | 1, 1 |
+| The relay refuses the first try for now, the retry waits 30 s | 4 (invite), 3 (reset), 1 | 1, 1 |
+
+| Option | Gives | Costs |
+|---|---|---|
+| An invite already `sent` mails nothing | one line | copies at the same moment, and those after a crash before `sent` is written, still make the first link dead; a reset has no such state |
+| A lock or a lease while the mail is with the relay | one mail at a time | a copy after the lease still replaces the link of a mail whose outcome was not written; a length to choose, a column or Redis |
+| The same token in every attempt, computed from a key or stored encrypted | every mail's link works, a retry's too | the token can be made again from what Pulse keeps, where only its sha256 is kept today; copies still mail; a used reset link could come back with a copy |
+| Every link made stays live until one is used, a person sends again, or it expires | no mail that went has a dead link, a retry's or a copy's included, and a copy makes up for a killed worker | a table of hashes in place of one column; copies still mail; several live links for one invite or account, against "only the newest link works" |
+| **An attempt takes the message's turn in the commit that stores its token (chosen)** | one token and at most one mail for each message, whenever its copies run; no new column, setting or lock | a copy no longer makes up for a worker killed before the relay had the mail (Known limits) |
+
+- **Invites:** an attempt moves `mail_round` on, and its retry carries the new round.
+  A copy finds its round gone, as a task from before a resend does.
+- **Resets:** nothing on the account numbers its requests, and a used link's row is gone.
+  The message carries when the link was asked for, on the database's clock, and a retry
+  when the failed attempt made its link. Under the person's lock, an attempt does nothing
+  when a link was made, or a password reset (its account event), after that time. So a
+  copy cannot mail a new link after a reset either, and a late retry no longer replaces
+  the link of a newer request (D6). When the last attempt fails, its link expires at once
+  and its row stays, so a copy does not start the schedule again. The clean-up deletes
+  rows a day after their link's end; a message whose time is over a day old does nothing,
+  so a copy mails nothing then either.
+- **A reset's message without a time**, queued by a release before this one, is mailed, as
+  that release did (ADR 0041, point 6), and its retry carries one. Only for copies of
+  such a message does the promise not hold.
+- **The notices** of a changed password or second factor carry no secret: a copy mails
+  the same text again.
+
+Known limits:
+
+- A worker killed after it stored the token and before the relay had the mail: no mail
+  goes, whatever copies follow. An invite stays `queued` until it is resent, a person asks
+  for a reset again. Pulse cannot tell this from a mail that went, whose link works.
+- Reset requests of one account that wait together, a pending retry included, share one
+  mail: that of the first message to run after they were all made. If its worker is
+  killed as above, none of them gets a mail, and the person asks again.
+- A reset message that waited over a day in the queue mails nothing: the person has asked
+  again or given up.
+- A retry still makes a new token (D1): when the relay took a mail and its answer was
+  lost, the first mail's link is dead and the second's works.
+
+When to revisit: invites stay `queued` after workers were killed (a sweep that queues them
+again), or people report a dead link in the first of two mails (the last limit above; the
+same token in every attempt, or every link live until one is used).

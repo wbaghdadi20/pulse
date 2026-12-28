@@ -741,9 +741,9 @@ leaves `psql`.
 
 **An invite that never arrived.** `GET /t/<slug>/invites/` shows its
 `mail_status`. `queued` for more than about 30 minutes: its task was lost (a worker
-killed mid-send, or the broker down when it was queued); `refused`: the relay
-refused the address for good; `not_sent`: mail was off, or the retries ran out. For
-each, `POST /t/<slug>/invites/<id>/resend/` mails a new link (README, _People_). The
+killed mid-send, or the broker down when it was queued; a mail that did go has a
+working link); `refused`: the relay refused the address for good; `not_sent`: mail was
+off, or the retries ran out. For each, `POST /t/<slug>/invites/<id>/resend/` mails a new link (README, _People_). The
 task's lines carry the invite id and round, never the address:
 
 ```bash
@@ -753,8 +753,23 @@ docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.logge
 `invite mailed` is the relay's acceptance; `invite mail refused` (WARNING) a
 permanent refusal; `invite mail not sent` (ERROR) the retries spent, with the
 relay's own line from `core.mail` just before it; `invite mail not sent: the invite
-changed` a task for an invite since revoked, used, expired or resent, which is
-normal.
+changed` a task for an invite since revoked, used, expired or resent, or a copy of a
+message already run (ADR 0050, _Amended 2026-12-28_), which is normal.
+
+**A password reset that never arrived.** The person asks again
+(`POST /password-reset`, 3 an hour per email by default). The task's lines carry the
+user id, never the address:
+
+```bash
+docker compose logs --no-log-prefix worker | jq -R -c 'fromjson? | select(.logger == "accounts.password_reset")'
+```
+
+`password reset mailed` is the relay's acceptance; `password reset not mailed`
+(WARNING) a permanent refusal or the retries spent; `password reset not sent: a newer
+link or reset` a copy of a message already run, or a request answered by a newer
+link's mail, which is normal. With no `password reset mailed` before it, a worker was
+killed before the relay had the mail (ADR 0050, _Amended 2026-12-28_, Known limits).
+`password reset not sent: asked over a day ago` a message that waited that long.
 
 **In development** every message is on Mailpit's page, http://127.0.0.1:8025, and
 nothing reaches a real mailbox. No page: `make up` (`mailpit` is in the `demo`
