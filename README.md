@@ -3975,8 +3975,9 @@ rest:
 To run the drill on a machine, from the checkout's top, with ports 8000 and 8001 of
 `127.0.0.1` free: put the `env:` block of `ci.yml`'s `compat` job (without the two
 `OASDIFF_` lines) in a file outside the repository, here `/tmp/drill.env`, as
-`NAME=value` lines, and add a `PULSE_SECRETS_KEY` of its own, made as the job's
-_Secrets key_ step does. Then:
+`NAME=value` lines, each value without its quotes (Docker would pass them on, and
+Pulse refuses `"60"` as a number), and add a `PULSE_SECRETS_KEY` of its own, made as
+the job's _Secrets key_ step does. Then:
 
 ```bash
 docker network create pulse-drill

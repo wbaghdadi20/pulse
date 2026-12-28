@@ -254,8 +254,9 @@ left the customer but can log in:
   names (`POST /t/<slug>/ownership/`; [README, _People_](../README.md#people-invites-the-member-list-roles-and-ownership)).
   **They are then an admin, still with access**: the new owner removes them
   (`DELETE /t/<slug>/members/<id>/`, `<id>` from `GET /t/<slug>/members/`).
-  **API keys they made keep working** after it, until revoked or expired: the new owner
-  lists them (`GET /t/<slug>/api-keys/`, `created_by`) and revokes each
+  **API keys they made or were given keep working** after it, until revoked or expired:
+  the new owner lists the keys (`GET /t/<slug>/api-keys/`), finds theirs by `created_by`,
+  asks who holds the others, since Pulse does not know, and revokes each
   (`DELETE /t/<slug>/api-keys/<id>/`);
 - they do not, or do not answer: tell the customer, before step 3, that the restore does
   not keep that person out. Each new deletion starts a new grace period, so what is
