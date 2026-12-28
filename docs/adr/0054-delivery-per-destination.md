@@ -191,6 +191,40 @@ order (same destination and ordering key, a higher sequence) are queued. A faile
 expired or skipped predecessor does not block. Between incidents the order is the
 queue's, not guaranteed.
 
+### A connection to Postgres lost during an attempt
+
+Added 2026-12-28. Until then a connection lost while the message was built or a mail's
+place reserved ended the alert at once (`failed`, `send_failed`), as a bug does; lost in
+any other step it left the delivery to its lease, and the last try of the window ended
+`failed` without a request, or as failed when the receiver had taken it.
+
+| Lost while | Now |
+|---|---|
+| claiming | the claim rolls back: `pending`, queued again by the sweep |
+| building the message, or reading the delivery again before the request | an attempt, `send_failed`, tried again: nothing was sent |
+| reserving a mail's place | an attempt, `relay_unavailable`, tried again: the relay was not asked ([ADR 0045](0045-outgoing-email.md)) |
+| recording a mail's own row | the relay's answer stands; the row stays `sending` if a second try fails too |
+| recording the result | recorded on a new connection, at once, then after 1, 2 and 4 s |
+
+"Tried again" is never the last try: past the window, within 5 minutes. Run for each step
+with the session ended by Postgres, with its socket shut, with a real restart of the
+container and with a network that carried nothing for 8 s: no alert ended.
+
+Why those pauses: Postgres 16 in Docker took connections again 1.0 to 3.3 s after it
+dropped them (7 runs on a laptop: three restarts, two kills of the container, two of a
+session's process), and a webhook's hard limit is 15 s by default. Recording twice changes
+nothing: the first one took the lease.
+
+| Option | Gives | Costs |
+|---|---|---|
+| Leave it to the lease | nothing new | 20 s to 3 minutes late, a repeat when the receiver had it, and the window's last try ends the alert |
+| **Record again on a new connection (chosen)** | a restart is not noticed | a process held up to 7 s, and the time each new connection takes, while Postgres is away |
+| Until Postgres is back | any outage | the worker is killed at the hard limit first |
+
+What is left: Postgres away for longer than that leaves the delivery `sending`. Its next
+claim tries it again, unless the retry window has passed since its first attempt: then it
+ends `failed` (`lease_lost`), even if no request was ever made (rule 4 of the claim).
+
 ### The retry policy (the ticket's options)
 
 (a) Five attempts in about a minute, as before: shorter than an ordinary Slack
@@ -437,7 +471,8 @@ a body, a header, an address or a secret, in the rows or the log lines, which ca
 ids, the type, the outcome and the reason. Credentials are decrypted in the worker,
 for one attempt; credentials no key opens end the delivery `failed`
 (`cannot_decrypt`) at once, with nothing sent and nothing retried. A fault in Pulse
-while sending (an exception the strategy did not turn into an outcome) ends it
+while sending (an exception the strategy did not turn into an outcome, the database's
+`OperationalError` apart) ends it
 `failed` (`send_failed`) the same way, and the `delivery_send_failed` line names the
 exception's type, never its text, which can hold the URL: a bug repeats on every
 attempt, and an attempt left `sending` would hold back what follows it. A
@@ -591,8 +626,8 @@ release drops the three columns and the stub (the contract half).
   mail's 135 s at most), not T: a receiver that trickles bytes costs one killed process.
 - Resolved by [ADR 0062](0062-unsent-deliveries.md): a delivery whose task dies
   after the claim (killed at the hard limit, out of memory, the container stopped
-  mid-attempt), or whose result cannot be recorded (Postgres restarting
-  mid-attempt), is queued by the sweep once its lease runs out and taken over
+  mid-attempt), or whose result cannot be recorded (Postgres away for longer than the
+  tries to record it), is queued by the sweep once its lease runs out and taken over
   (first attempt `lease_lost`).
 - `DELETE /destinations/<id>/` answers 404 for an unknown destination before it
   reads `?confirm`, as every route answers the object before the input.

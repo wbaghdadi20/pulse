@@ -99,6 +99,10 @@ after 60 s, now free after 5.0 s.
 | A bound for every connection, in the database's settings | covers every lock | a pause in any other transaction would then fail it: each needs its own look |
 | **`idle_in_transaction_session_timeout` in the reservation's transaction (chosen)** | the others go on after 5 s | a worker that pauses for 5 s right there and wakes finds its session ended: `MailLimitsBusy`, retried, no mail lost or sent twice, since the relay was not asked yet |
 
+A worker cut off for longer than that is not told why: its connection is simply gone, as
+when Postgres restarts. So every `OperationalError` of the reservation is `MailLimitsBusy`,
+not only the lock's: whatever the database could not finish, the relay was not asked.
+
 Why 5 s: a reservation holds the lock 2 to 3 ms (1,600 of them by 1 and by 8 senders at
 once, the longest 10 ms, on a laptop), and a delivery that found it busy for 2 s tries
 again 7.5 s later at the soonest, when it is free.
@@ -170,7 +174,7 @@ container's host name, and goes into the log line.
   the recipient and the headers (`ValueError`); checks the organization against
   the schema (`ValueError`); reserves under `MAIL_LOCK`, waiting at most 2 s
   and keeping it at most 5 s without a word to Postgres (`MailLimitsBusy`, a
-  `MailUnavailable`; nothing recorded); over a limit it records `rate_limited` and
+  `MailUnavailable`, as for a connection lost there; nothing recorded); over a limit it records `rate_limited` and
   raises `MailRateLimited(retry_after)`, the time until the window's oldest counted
   message leaves it, at least a second, the longer of the two when both are full;
   hands the message to the relay; records the result. Messages held back never
@@ -234,8 +238,9 @@ container's host name, and goes into the log line.
 - The timeout bounds each read, not the conversation: a relay that trickles reply
   lines holds a sending task until its hard time limit, which then leaves a
   `sending` row (D8).
-- At least once: when recording the result fails after the relay accepted, the
-  caller may send the message again.
+- At least once: when the task dies after the relay accepted, its caller may send the
+  message again. A result the database does not take changes nothing for the caller
+  (since 2026-12-28): the row stays `sending`, `mail result not recorded` in the log.
 - A crash between the reservation and the result leaves a `sending` row: it counts
   like a sent message inside each window (the installation's minute, the
   organization's hour), and reads as "unknown" until it is deleted, 30 days on.

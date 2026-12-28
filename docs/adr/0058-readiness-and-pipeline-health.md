@@ -195,7 +195,8 @@ command, and a common relay answers `454 4.7.1 Relay access denied` at RCPT for 
 domain it will not relay to. `core.mail` marks a failure once the relay has the
 recipient (`MailRefused.at_recipient`, `MailUnavailable.at_recipient`), and the
 strategy records it apart. `relay_unavailable` also covers the mail limits' lock being
-busy, a passing cause inside Pulse, which counts with the relay.
+busy, and a reservation the database did not finish: passing causes inside Pulse, which
+count with the relay.
 
 Both parts are one statement per organization (the ticket: one query per
 organization), under the same budget. They read `ix_delivery_due`,

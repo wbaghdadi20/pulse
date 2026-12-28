@@ -33,6 +33,7 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from core.db import (
+    again_if_lost,
     database_clock,
     delete_at_once,
     idled_too_long,
@@ -123,8 +124,9 @@ class MailUnavailable(MailError):
 
 
 class MailLimitsBusy(MailUnavailable):
-    """The limits' lock was not free, or was lost while held (LOCK_IDLE_MS), so the
-    relay was never asked."""
+    """The limits' lock was not free, or the database did not finish the reservation
+    (the lock lost after LOCK_IDLE_MS, the connection lost), so the relay was never
+    asked."""
 
 
 class AtRecipient(Exception):
@@ -251,8 +253,8 @@ def send(
 ) -> SentMail:
     """Send one message for `organization` (None: for the installation, from public
     only), within the limits, and record what happened. At least once: a message
-    the relay accepted is sent again if recording that fails and the caller retries;
-    with the same `message_id`, the repeat has the same Message-ID."""
+    the relay accepted is sent again if its task dies before the caller knows and is
+    retried; with the same `message_id`, the repeat has the same Message-ID."""
     refuse_in_a_request()
     require_mail_on()
     message = message_for(to, subject, body, headers, message_id)
@@ -301,10 +303,19 @@ def reserve(
                 result=MailResult.SENDING if wait is None else MailResult.RATE_LIMITED,
             )
     except (OperationalError, InternalError) as exc:
-        if not (lock_not_granted(exc) or idled_too_long(exc)):
+        if isinstance(exc, InternalError) and not idled_too_long(exc):
             raise
-        log.warning("mail held back: the limits' lock was busy", extra={"kind": kind})
-        raise MailLimitsBusy("the mail limits' lock was busy") from exc
+        why = (
+            "the limits' lock was busy"
+            if lock_not_granted(exc)
+            else "the database did not finish the reservation"
+        )
+        log.warning(
+            "mail held back: %s",
+            why,
+            extra={"kind": kind, "error": type(exc.__cause__ or exc).__name__},
+        )
+        raise MailLimitsBusy(why) from exc
     if wait is not None:
         log.warning(
             "mail held back: over a limit",
@@ -370,9 +381,24 @@ def wait_in(
 
 
 def record(row: OutgoingMail, result: MailResult, code: int | None) -> None:
+    """The relay's answer stands whether or not the database takes it: the row then
+    stays `sending`, which counts as sent."""
     if code is not None and not 200 <= code <= 599:
         code = None  # smtplib's -1, or a relay outside the protocol
-    OutgoingMail.objects.filter(pk=row.pk).update(result=result, reply_code=code)
+    rows = OutgoingMail.objects.filter(pk=row.pk)
+    try:
+        again_if_lost(
+            connection, lambda: rows.update(result=result, reply_code=code), [0]
+        )
+    except OperationalError as exc:
+        log.warning(
+            "mail result not recorded",
+            extra={
+                "kind": row.kind,
+                "result": result,
+                "error": type(exc.__cause__ or exc).__name__,
+            },
+        )
 
 
 def delete_old(now: datetime | None = None) -> int:
