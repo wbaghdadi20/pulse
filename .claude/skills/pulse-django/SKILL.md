@@ -53,7 +53,8 @@ purpose.
 6. **Tests**, the one list of what a route needs (how to write each: `pulse-testing` recipes):
    - the behaviour and the order of answers;
    - a `Case` in `TENANT_CASES` (`tests/orgs/test_every_route.py`) for a tenant route or method, its place in
-     `IDEMPOTENT` or `NOT_IDEMPOTENT` there when it changes something (and its row in README), and an entry in
+     `IDEMPOTENT` or `NOT_IDEMPOTENT` there when it changes something (and its row in README), each new field of a
+     query or body in `GIVEN` or `NOT_GIVEN` there, and an entry in
      `READER_MAY_CHANGE`, with its reason, only if a member in no team may call an unsafe method, or in
      `READER_MAY_NOT_READ` if a member may not read it (people, keys, destinations);
    - a route behind `RecentPassword`: its route, method and actions in the dict of

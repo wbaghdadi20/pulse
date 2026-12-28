@@ -243,14 +243,14 @@ alice GET -> 200
 - A member of one organization, at their own organization's URLs, with the ids of
   another's rows: on every route whose path takes an id, the 404 an id nobody has gets,
   and none of the other organization's rows changed
-  (`test_an_id_of_another_organization_is_not_found_in_ones_own`). A new route that takes
-  a parameter fails it until it has a case. Both are in `tests/orgs/test_every_route.py`.
-- The same member with another organization's id in a body or a query. No test covers
-  every such field; each has its own: a team in `tests/monitors/test_monitor_teams.py`,
-  `test_moving_monitors.py`, `test_reliability_route.py` (the query) and
-  `tests/apikeys/test_api_keys.py`, a contact in `tests/monitors/test_monitor_contact.py`,
-  the next owner in `tests/orgs/test_ownership.py`, the delivery log's `destination` in
-  `tests/notifications/test_delivery_log.py`.
+  (`test_an_id_of_another_organization_is_not_found_in_ones_own`). An id behind another,
+  as a team member's, is also tried behind one's own.
+- The same member with another organization's id, or a member's email, in a query or a
+  body: the answer one nobody has gets
+  (`test_an_id_of_another_organization_in_a_query_or_a_body_is_nobodys`). The fields come
+  from the OpenAPI schema: one that Pulse reads and the schema leaves out is not tried.
+- A new route or field fails these until it has a case, or a field is listed as naming
+  no row. The three are in `tests/orgs/test_every_route.py`.
 - Inside one organization every member reads every monitor, on purpose, and a change
   outside the caller's roles is a 403 that changes nothing
   (`tests/monitors/test_monitors_of_another_team.py`, which fails for a new

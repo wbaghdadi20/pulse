@@ -16,7 +16,7 @@ token's 401 on every acme route but the status API's."""
 
 import re
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -31,15 +31,18 @@ from django.urls import (
     URLPattern,
     URLResolver,
     get_resolver,
+    resolve,
     reverse,
 )
 from django.utils import timezone
+from django.utils.http import urlencode
 from rest_framework.test import APIClient
 from rest_framework.views import APIView
 
 from accounts import services as accounts
 from accounts.models import Session, User
 from apikeys.models import ApiKey
+from core.openapi import PulseSchemaGenerator
 from monitors.models import Incident, Monitor
 from notifications import ping
 from notifications import services as notifications
@@ -631,13 +634,9 @@ def entries(urlconf: str) -> Iterator[URLPattern]:
 
 
 def routes(
-    urlconf: str,
-    rows: Rows,
-    prefix: str = "",
-    change: Callable[[Any], Any] = lambda value: value,
+    urlconf: str, rows: Rows, prefix: str = ""
 ) -> tuple[dict[str, str], list[str]]:
-    """({route name: its path, filled from `rows`, each value through `change`},
-    problems)."""
+    """({route name: its path, filled from `rows`}, problems)."""
     found: dict[str, str] = {}
     problems: list[str] = []
     for entry in entries(urlconf):
@@ -652,9 +651,7 @@ def routes(
         if missing:
             problems.append(f"{entry.name} takes {missing}, nothing fills it")
             continue
-        kwargs = {
-            p: change(fill(rows)) for p, fill in fillers.items() if fill is not None
-        }
+        kwargs = {p: fill(rows) for p, fill in fillers.items() if fill is not None}
         try:
             path = reverse(entry.name, urlconf=urlconf, kwargs=kwargs)
         except NoReverseMatch:
@@ -665,8 +662,10 @@ def routes(
 
 
 def unused(value: Any) -> Any:
-    """An id of the same type that no row has."""
-    return uuid.uuid4() if isinstance(value, uuid.UUID) else 999_999
+    """An id of the same type that no row has, or an address nobody has."""
+    if isinstance(value, uuid.UUID):
+        return uuid.uuid4()
+    return "no-account@example.com" if isinstance(value, str) else 999_999
 
 
 def call(client: APIClient, method: str, path: str, body: Any = None) -> Any:
@@ -715,11 +714,14 @@ def comparable(response: Any) -> tuple[int, bytes, dict[str, str]]:
     return response.status_code, response.content, headers
 
 
-def but_for_the_id(response: Any) -> tuple[int, bytes, dict[str, str]]:
-    """A 404 repeats the id it was asked for: "Monitor 7 not found."."""
+def but_for(sent: Iterable[Any], response: Any) -> tuple[int, bytes, dict[str, str]]:
+    """A refusal may repeat the ids it was sent: "Monitor 7 not found.". In a page a
+    small one could be any number."""
     status, content, headers = comparable(response)
     headers.pop("Content-Length", None)
-    return status, re.sub(rb"[0-9a-f-]{36}|\d+", b"#", content), headers
+    for value in sent if status >= 400 else ():
+        content = re.sub(rb"\b%s\b" % re.escape(str(value).encode()), b"#", content)
+    return status, content, headers
 
 
 def sends_cors(name: str, slug: str | None) -> bool:
@@ -866,40 +868,311 @@ def stored(*organizations: Organization) -> dict[str, list[str]]:
     return found
 
 
-def test_an_id_of_another_organization_is_not_found_in_ones_own(
-    callers, rows, acme, globex
-):
-    """globex's owner, at globex's URLs, with the ids of acme's rows: the answer an
-    id nobody has gets. globex's own monitor and team go first: ids count from 1 in
-    each schema and could be equal. A route that takes a parameter and can't be tried
-    fails, naming it."""
+@dataclass(frozen=True)
+class Own:
+    """globex's rows, for its owner's requests at globex's URLs."""
+
+    monitor: Monitor
+    team: Team
+    # An admin, in the team.
+    admin: Membership
+
+
+@pytest.fixture
+def own(rows, globex) -> Own:
+    """Ids count from 1 in each schema: globex's are above any of acme's and above
+    `unused`, so none is equal and a page of `?after=` shows the same rows for both."""
     with globex:
         Monitor.objects.all().delete()
         Team.objects.all().delete()
+        owner = Membership.objects.get(organization=globex)
+        admin = membership_of(
+            User.objects.create_user("globex-admin@example.com"),
+            globex,
+            Membership.Role.ADMIN,
+        )
+        # In no team.
+        membership_of(
+            User.objects.create_user("globex-newcomer@example.com"),
+            globex,
+            Membership.Role.MEMBER,
+        )
+        team = create_team("globex-erp", {admin: TeamRole.MEMBER}, pk=1_000_000)
+        monitor = create_monitor(owner, name="globex-web", team=team, pk=1_000_000)
+    return Own(monitor, team, admin)
+
+
+# As FILLERS, with globex's rows, by route and name: for the ids that must be the
+# caller's own before another one is looked up.
+OWN_FILLERS: dict[str, Callable[[Own], Any]] = {
+    "monitor-team pk": lambda own: own.monitor.pk,
+    "monitor-contact pk": lambda own: own.monitor.pk,
+    "monitor-alerts pk": lambda own: own.monitor.pk,
+    "team-member-list pk": lambda own: own.team.pk,
+    "team-member-detail pk": lambda own: own.team.pk,
+    "team-member-detail membership_id": lambda own: own.admin.pk,
+}
+
+
+@dataclass(frozen=True)
+class Asked:
+    """A request, and the ids in it that its answer may repeat."""
+
+    path: str
+    body: dict[str, Any] | None
+    ids: list[Any]
+
+
+def told_apart(
+    client: APIClient, method: str, theirs: Asked, nobodys: Asked, acme: Organization
+) -> tuple[int, list[str]]:
+    """(the status `theirs`, a request with ids of acme's, gets; what tells it from
+    `nobodys`, the same with ids no row has, or changes a row of acme's)."""
+    problems = []
+    before = stored(acme)
+    with transaction.atomic():
+        found = getattr(client, method)(theirs.path, theirs.body, format="json")
+        after = stored(acme)
+        transaction.set_rollback(True)
+    unknown = call(client, method, nobodys.path, nobodys.body)
+    if but_for(theirs.ids, found) != but_for(nobodys.ids, unknown):
+        problems.append("not an unused id's answer")
+    if after != before:
+        problems.append("changed a row")
+    return found.status_code, problems
+
+
+def test_an_id_of_another_organization_is_not_found_in_ones_own(
+    callers, rows, own, acme
+):
+    """globex's owner, at globex's URLs, with the ids of acme's rows in the path: the
+    404 an id nobody has gets. An id behind others is also tried with globex's own
+    rows for those, or their 404 would come first. A route that takes a parameter and
+    can't be tried fails, naming it."""
     other = callers[1]
     urlconf = django_settings.ROOT_URLCONF
-    paths, problems = routes(urlconf, rows, "/t/globex")
-    nowhere, _ = routes(urlconf, rows, "/t/globex", unused)
-    with_an_id = {str(e.name) for e in entries(urlconf) if e.pattern.converters}
-    tried = {name for name, method in TENANT_CASES if method != "options"}
-    problems += [f"{name} has no case" for name in sorted(with_an_id - tried)]
-    before = stored(acme)
+    _, problems = routes(urlconf, rows)  # those it can't build are not tried below
 
-    for name, method in sorted(TENANT_CASES):
-        if name not in with_an_id & set(paths) or method == "options":
-            continue  # OPTIONS looks nothing up: the same for any id
-        body = filled(TENANT_CASES[name, method].body, other, rows)
-        unknown = call(other.client, method, nowhere[name], body)
-        with transaction.atomic():
-            answer = getattr(other.client, method)(paths[name], body, format="json")
-            after = stored(acme)
-            transaction.set_rollback(True)
-        if answer.status_code != 404:
-            problems.append(f"{name} {method.upper()}: {answer.status_code}, not 404")
-        elif but_for_the_id(answer) != but_for_the_id(unknown):
-            problems.append(f"{name} {method.upper()}: not an unused id's answer")
-        if after != before:
-            problems.append(f"{name} {method.upper()} changed a row")
+    def asked(name: str, body: dict[str, Any] | None, ids: dict[str, Any]) -> Asked:
+        path = "/t/globex" + reverse(name, urlconf=urlconf, kwargs=ids)
+        return Asked(path, body, list(ids.values()))
+
+    for entry in entries(urlconf):
+        name, parameters = str(entry.name), list(entry.pattern.converters)
+        theirs = {p: fill(rows) for p in parameters if (fill := filler(name, p))}
+        if not parameters or len(theirs) < len(parameters):
+            continue
+        # OPTIONS looks nothing up: the same for any id.
+        methods = sorted(m for n, m in TENANT_CASES if n == name and m != "options")
+        if not methods:
+            problems.append(f"{name} has no case")
+        mine = {
+            p: OWN_FILLERS[f"{name} {p}"](own)
+            for p in parameters
+            if f"{name} {p}" in OWN_FILLERS
+        }
+        nested = len(parameters) > 1
+        if nested and len(mine) < len(parameters):
+            missing = set(parameters) - set(mine)
+            problems.append(f"{name} takes {missing}, no row of globex's fills it")
+            continue
+        for method in methods:
+            body = filled(TENANT_CASES[name, method].body, other, rows)
+            if nested:
+                passes = call(other.client, method, asked(name, body, mine).path, body)
+                if passes.status_code >= 400:
+                    problems.append(
+                        f"{name} {method.upper()}: {passes.status_code} to one's own"
+                    )
+            for position, parameter in enumerate(parameters):
+                outer = {p: mine[p] for p in parameters[:position]}
+                inner = {p: theirs[p] for p in parameters[position:]}
+                nobodys = {p: unused(value) for p, value in inner.items()}
+                status, differences = told_apart(
+                    other.client,
+                    method,
+                    asked(name, body, outer | inner),
+                    asked(name, body, outer | nobodys),
+                    acme,
+                )
+                if status != 404:
+                    differences.append(f"{status}, not 404")
+                problems += [
+                    f"{name} {method.upper()}, {parameter}: {d}" for d in differences
+                ]
+
+    assert problems == []
+
+
+@dataclass(frozen=True)
+class Given:
+    """What a query or a body can name: a row of acme's, and one of globex's."""
+
+    theirs: Callable[[Rows], Any]
+    own: Callable[[Own], Any]
+
+
+A_TEAM = Given(lambda rows: rows.team.pk, lambda own: own.team.pk)
+A_MEMBER = Given(lambda rows: rows.admin.pk, lambda own: own.admin.pk)
+A_PERSON = Given(
+    lambda rows: "acme-admin@example.com", lambda own: "globex-newcomer@example.com"
+)
+A_MONITOR = Given(lambda rows: rows.monitor.pk, lambda own: own.monitor.pk)
+A_DESTINATION = Given(lambda rows: rows.destination.pk, lambda own: 1)
+A_DELIVERY = Given(lambda rows: rows.failed.pk, lambda own: 1)
+
+# Every field of a tenant route's query or body that names a row.
+GIVEN: dict[tuple[str, str, str], Given] = {
+    ("ownership", "post", "membership_id"): A_MEMBER,
+    ("monitor-list", "get", "team"): A_TEAM,
+    ("monitor-list", "get", "after"): A_MONITOR,
+    ("monitor-list", "post", "team_id"): A_TEAM,
+    ("monitor-list", "post", "contact_id"): A_MEMBER,
+    ("monitor-team", "put", "team_id"): A_TEAM,
+    ("monitor-contact", "put", "contact_id"): A_MEMBER,
+    ("monitor-contact", "put", "email"): A_PERSON,
+    ("monitor-alerts", "get", "before"): A_DELIVERY,
+    ("reliability", "get", "team"): A_TEAM,
+    ("reliability-teams", "get", "team"): A_TEAM,
+    ("reliability-monitors", "get", "team"): A_TEAM,
+    ("team-member-list", "post", "email"): A_PERSON,
+    ("api-key-list", "post", "team_id"): A_TEAM,
+    ("destination-list", "get", "after"): A_DESTINATION,
+    ("destination-deleted-list", "get", "after"): A_DESTINATION,
+    ("delivery-list", "get", "destination"): A_DESTINATION,
+    ("delivery-list", "get", "before"): A_DELIVERY,
+}
+
+# The fields that name none, by name, or by route and name.
+NOT_GIVEN = {
+    "assertions",
+    "cause",
+    "challenge",
+    "code",
+    "codes",
+    "degraded_latency_ms",
+    "expires_in_days",
+    "interval_s",
+    "invite-list email",  # anyone can be invited, whatever they belong to
+    "invite_token",
+    "kind",
+    "limit",
+    "login email",
+    "month",
+    "name",
+    "offset",
+    "organization_name",
+    "password",
+    "password-reset email",
+    "recovery_proof",
+    "refresh_token",
+    "signup email",
+    "slug",
+    "timeout_s",
+    "to",
+    "token",
+    "type",
+    "url",
+}
+
+
+def fields_that_could_hold_an_id() -> tuple[
+    dict[tuple[str, str, str], str], set[tuple[str, str]]
+]:
+    """({(route, method, field): "query" or "body"}, every (route, method)), from the
+    OpenAPI schema. The fields: each text, number or free object that is no enum, date
+    or decimal."""
+    schema = PulseSchemaGenerator().get_schema(public=True)
+    components = schema["components"]["schemas"]
+
+    def fields(name: str, field: dict[str, Any]) -> Iterator[str]:
+        if "$ref" in field:
+            field = components[field["$ref"].rpartition("/")[2]]
+        parts = [p for key in ("allOf", "oneOf", "anyOf") for p in field.get(key, [])]
+        for part in parts:
+            yield from fields(name, part)
+        for key, part in field.get("properties", {}).items():
+            yield from fields(key, part)
+        if "items" in field:
+            yield from fields(name, field["items"])
+        plain = not parts and "properties" not in field and "items" not in field
+        if (
+            plain
+            and "enum" not in field
+            and field.get("type") not in ("boolean", "number")
+            and field.get("format") not in ("date", "date-time", "decimal")
+        ):
+            yield name
+
+    found = {}
+    documented = set()
+    for path, operations in schema["paths"].items():
+        tenant = path.startswith("/t/{slug}/")
+        urlconf = (
+            django_settings.ROOT_URLCONF
+            if tenant
+            else django_settings.PUBLIC_SCHEMA_URLCONF
+        )
+        for method, operation in operations.items():
+            values = {
+                p["name"]: str(uuid.UUID(int=0)) if "format" in p["schema"] else "1"
+                for p in operation.get("parameters", [])
+                if p["in"] == "path"
+            }
+            filled_in = path.removeprefix("/t/{slug}").format(**values)
+            route = str(resolve(filled_in, urlconf=urlconf).url_name)
+            documented.add((route, method))
+            for parameter in operation.get("parameters", []):
+                if parameter["in"] == "query":
+                    for name in fields(parameter["name"], parameter["schema"]):
+                        found[route, method, name] = "query"
+            for content in operation.get("requestBody", {}).get("content", {}).values():
+                for name in fields("the body", content["schema"]):
+                    found[route, method, name] = "body"
+    return found, documented
+
+
+def test_an_id_of_another_organization_in_a_query_or_a_body_is_nobodys(
+    callers, rows, own, acme
+):
+    """As above, with acme's ids in a query or a body, and globex's own row in the
+    path. The fields come from the OpenAPI schema: a new one fails, by name, until it
+    is in GIVEN or in NOT_GIVEN."""
+    other = callers[1]
+    fields, documented = fields_that_could_hold_an_id()
+    problems = [
+        f"{route} {method.upper()} takes {field}: what does it name?"
+        for route, method, field in sorted(fields.keys() - GIVEN.keys())
+        if not {field, f"{route} {field}"} & NOT_GIVEN
+    ]
+    problems += [f"{key} is not in the schema" for key in GIVEN.keys() - fields.keys()]
+    problems += [
+        f"{route} {method.upper()} is not in the schema: what can it be given?"
+        for (route, method), case in TENANT_CASES.items()
+        if method in UNSAFE | {"get"} and not case.public
+        if (route, method) not in documented
+    ]
+    urlconf = django_settings.ROOT_URLCONF
+    converters = {e.name: e.pattern.converters for e in entries(urlconf)}
+
+    for (route, method, field), given in GIVEN.items():
+        ids = {p: OWN_FILLERS[f"{route} {p}"](own) for p in converters[route]}
+        path = "/t/globex" + reverse(route, urlconf=urlconf, kwargs=ids)
+        usual = filled(TENANT_CASES[route, method].body, other, rows) or {}
+        if field == "email":  # a contact is named by it or by id, not both
+            usual.pop("contact_id", None)
+        theirs = given.theirs(rows)
+        mine, acmes, nobodys = (
+            Asked(f"{path}?{urlencode({field: value})}", None, [value])
+            if fields.get((route, method, field)) == "query"
+            else Asked(path, usual | {field: value}, [value])
+            for value in (given.own(own), theirs, unused(theirs))
+        )
+        passes = call(other.client, method, mine.path, mine.body)
+        _, differences = told_apart(other.client, method, acmes, nobodys, acme)
+        if passes.status_code >= 400:
+            differences.append(f"{passes.status_code} to one's own")
+        problems += [f"{route} {method.upper()}, {field}: {d}" for d in differences]
 
     assert problems == []
 
