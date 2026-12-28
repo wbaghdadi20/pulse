@@ -13,7 +13,7 @@
     with requests, tasks and `migrate_all` safe against a schema dropped under
     them (section "Part 4").
 
-  The ticket's choices (a daily job removing what is past its grace period, a
+  The choices settled before it (a daily job removing what is past its grace period, a
   monitor's daily figures kept with one summary per incident, owner-approved on
   2026-12-10) are the owner's. The engineering choices below are this ADR's.
 - Builds on: [ADR 0024](0024-check-retention.md) (raw deletes, no signals),
@@ -448,6 +448,17 @@ keep a purged row cleared, the hold, and the check that `public` has no such tab
 the purge of organizations and the release use them.
 
 ### Options
+
+Why a slug is held, then released, and what stays on the row (settled before this record,
+written down here on 2026-12-28):
+- The hold: links and widgets that still say the slug would show a stranger's status.
+- The release: a name is not kept from new customers for ever. The slug is then cleared
+  whole, and no former slug is kept, since a slug can be personal data (`jane-doe`).
+- The row keeps only what other rows and rules read: a name and other values may be
+  personal data, and serve nothing once purged.
+- Each row stores its own `slug_held_until`, so changing the setting never shortens a hold
+  already given.
+- Why 90 days by default isn't recorded.
 
 Where the check that `public` holds no tenant table runs:
 - (a) At the start of the API, the worker and beat, after the settings checks, and

@@ -11,7 +11,7 @@ dump nobody ever restored is not known to work. Each organization is a schema
 (ADR 0026), so one organization can be brought back alone from a dump of the whole
 database.
 
-## Options decided by the ticket
+## Options settled before this record
 
 | How | Gives | Costs |
 | --- | --- | --- |

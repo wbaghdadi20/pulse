@@ -2805,6 +2805,11 @@ table after them lists every record.
 
 ### Every record
 
+In a record, "the ticket" or a ticket's number means the private task description the work
+started from. It is not needed to read a record: the reasons it gave are in the record
+itself, some written down there later, with the date, and a reason nobody recorded is said
+to be missing.
+
 | ADR | Decision |
 | --- | -------- |
 | [0001](docs/adr/0001-shared-http-clients.md) | One shared HTTP client per process, keep-alive off for checks |

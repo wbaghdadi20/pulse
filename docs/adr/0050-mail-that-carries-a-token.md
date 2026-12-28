@@ -1,6 +1,6 @@
 # 50. Mail that carries a token: password reset by email
 
-- Status: accepted and built, 2026-12-14, for password reset. The ticket's choices
+- Status: accepted and built, 2026-12-14, for password reset. The choices settled before it
   (a reset by email, an answer that never says whether the account exists, a link
   that works once for 30 minutes, every session ended after it, a notice mail, the
   counts per address and per email, 503 when they cannot be counted, 404 while mail
@@ -26,6 +26,17 @@ are where the token exists, how long it works, what a request may tell a strange
 and what a reset ends.
 
 ## Options
+
+### The choices settled before this record
+
+Their reasons were written down here on 2026-12-28.
+
+- **Every session ends with a reset:** whoever knew the old password is logged out.
+- **A random token of 32 bytes, stored as its sha256:** a stolen database row cannot be
+  used.
+- **30 minutes, once:** taken as the usual bounds, with no source named. Why three
+  requests an hour per email, and why the routes answer 404 rather than another status
+  while mail is off, isn't recorded.
 
 ### Where the token is made (D1)
 

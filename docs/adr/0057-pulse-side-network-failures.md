@@ -10,7 +10,7 @@
   - the `network` readiness signal and the invalid-checks metric: once readiness
     and metrics exist.
 
-  The ticket's choices (references per network scope, a target's scope from its
+  The choices settled before this record (references per network scope, a target's scope from its
   address, only connection-level failures judged again, the probe and its 30 s
   cache, `invalid` judging nothing, `tls` always the service's, bounded cost, no
   new access) were accepted by the owner with the phase 2 plan on 2026-12-10. The

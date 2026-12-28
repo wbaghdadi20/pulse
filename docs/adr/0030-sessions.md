@@ -12,7 +12,7 @@ it, and a stolen one worked until it expired without anything noticing. With
 organizations, a stolen token opens more. Pulse needs tokens that can be ended,
 and a way to notice a copy being used.
 
-## Options decided by the ticket
+## Options settled before this record
 
 | What | Gives | Costs |
 | --- | --- | --- |

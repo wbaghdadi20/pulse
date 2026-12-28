@@ -1,7 +1,7 @@
 # 52. Off-site copies of the dumps, with restic
 
 - Status: accepted and built, 2026-12-14 (PR 1: the copy, its health and the
-  restore path). The ticket's product choices (an encrypted copy of every good dump
+  restore path). The product choices settled before it (an encrypted copy of every good dump
   in another place the server cannot erase, kept 35 days, an alert when it fails or
   goes stale, a timed restore on a fresh machine, RPO and RTO proposals) were
   accepted by the owner with the phase 2 plan on 2026-12-10; the engineering
@@ -170,7 +170,8 @@ Proving a copy restores is the drill: `make backup-offsite-fetch`, then
 <N>d --prune`, at most once a day, after a good copy. `--group-by host` is needed:
 each snapshot has its own path, and grouping by path would keep every one.
 `--keep-within` counts from the newest snapshot, so failed uploads never age the
-last good copy out. The ticket's "storage lifecycle rule" would corrupt a restic
+last good copy out. Why 35 days isn't recorded (looked for on 2026-12-28).
+The ticket's "storage lifecycle rule" would corrupt a restic
 repository, whose data packs are shared between snapshots; the bucket's own rule
 only expires noncurrent versions once their lock ends. A local dump older than the
 newest by more than `PULSE_BACKUP_OFFSITE_KEEP_DAYS` is not sent again after it was
