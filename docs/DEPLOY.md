@@ -460,7 +460,8 @@ they ask of `.env` is done in step 2, before step 4 checks it.
    `redis` in the Compose files (a new image, a new limit), this first command
    also recreates them, on their volumes: for a few seconds the running version
    answers some requests with a 500 and may lose a check or an alert, then goes on
-   (from v0.2.0 to v0.3.0, both; the upgrade notes say what is lost). Pick the
+   (from v0.2.0 to v0.3.0, both; the upgrade notes say what is lost). A backup's
+   dump that is running ends there too, and is tried again 15 minutes later. Pick the
    moment as you would for step 6. It prints
    `Nothing to refuse in <n> organizations.`; or it lists each monitor a
    migration of the new version would refuse and ends with an error (stop there:
@@ -473,9 +474,12 @@ they ask of `.env` is done in step 2, before step 4 checks it.
    `public`, the template and every organization while the running version serves
    them, then `up -d --build --wait` replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`
    with the new images, one by one, and waits for each to be healthy. Requests to the API fail while
-   `api` is replaced: 5 to 6 s, measured on v0.2.0 to v0.3.0. Not while a backup's dump runs, which
+   `api` is replaced, for about 5 s, and checks pause while `worker` is: the old one finishes the
+   checks it is running, up to 80 s, and starts no other, so monitors with a short interval miss
+   some. Not while a backup's dump runs, which
    makes `migrate_all` stop as below: dumps start at 02:00 UTC and then every
-   `PULSE_BACKUP_INTERVAL_HOURS`. Undo: _Rolling back_.
+   `PULSE_BACKUP_INTERVAL_HOURS`, and 15 minutes after one that failed; `make logs SERVICE=backup`
+   shows `dump <file> written` when one is over (Ctrl+C leaves the log). Undo: _Rolling back_.
 7. `make deployed`: for `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`, the image each runs
    and its digest in the registry
    (`api: ghcr.io/<owner>/pulse:v0.3.0@sha256:… ghcr.io/<owner>/pulse@sha256:…`).
@@ -594,7 +598,7 @@ The version before runs on the newer schema, so going back is running it again.
    digests recorded when that release last ran on this host, and stops with
    `cannot be read` on a host that never ran it. Nothing to undo.
 3. `make up`: replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup` with the previous
-   images; requests to the API fail for about 5 s meanwhile. Back to v0.2.0, from before the `scheduler` container, the
+   images; requests to the API fail for about 5 s meanwhile, and checks pause as in _Running one_, step 6. Back to v0.2.0, from before the `scheduler` container, the
    checkout's `compose.yaml` still starts it with the previous image:
    that release's beat queues the tick on the default queue, so `worker` runs it and
    `scheduler` waits, idle. Data
