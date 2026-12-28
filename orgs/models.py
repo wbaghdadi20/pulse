@@ -8,7 +8,7 @@ from typing import Any, TypeAlias
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models
-from django.db.models.functions import Cast, Concat, Lower, Now
+from django.db.models.functions import Cast, Coalesce, Concat, Lower, Now
 from django.db.models.lookups import Exact
 from django_tenants.models import TenantMixin
 
@@ -195,6 +195,19 @@ class MembershipQuerySet(models.QuerySet["Membership"]):
         not deactivated."""
         return self.filter(removed_at__isnull=True, user__is_active=True)
 
+    def person(self, pk: int) -> tuple[int | None, str | None]:
+        """The id and email of the account whose membership this is, or was before it
+        ended; None once the account is purged."""
+        found: tuple[int | None, str | None] = (
+            self.filter(pk=pk)
+            .values_list(
+                Coalesce("user_id", "former_user_id"),
+                Coalesce("user__email", "former_user__email"),
+            )
+            .get()
+        )
+        return found
+
 
 class MembershipRole(models.TextChoices):
     """What each may do is orgs/policy.py's."""
@@ -208,7 +221,8 @@ class Membership(models.Model):
     Role: TypeAlias = MembershipRole  # noqa: UP040
 
     # Nullable, SET_NULL: the membership, and what tenant rows say about it, outlive
-    # a purged account.
+    # a purged account. Null once it ended too, for a release that does not know
+    # removed_at: `former_user` keeps whose it was (docs/adr/0014).
     user = models.ForeignKey(
         User,
         null=True,
@@ -231,6 +245,14 @@ class Membership(models.Model):
     # new one. removed_by is the person themselves when they left, and null when an
     # operator's deactivation ended it.
     removed_at = models.DateTimeField(null=True, blank=True)
+    former_user = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        db_index=False,
+    )
     removed_by = models.ForeignKey(
         User,
         null=True,
@@ -245,12 +267,16 @@ class Membership(models.Model):
     class Meta:
         db_table = "memberships"
         constraints = [
-            # One membership that has not ended per person per organization. No index
-            # of its own on user: this one starts with user_id.
+            # One per person per organization, beside the ended ones, which have no
+            # user. No index of its own on user: this one starts with user_id.
             models.UniqueConstraint(
                 fields=["user", "organization"],
-                condition=models.Q(removed_at__isnull=True),
-                name="uq_membership_active",
+                name="uq_membership_user_organization",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(removed_at__isnull=True, former_user__isnull=True)
+                | models.Q(removed_at__isnull=False, user__isnull=True),
+                name="ck_membership_former_user",
             ),
             models.CheckConstraint(
                 condition=models.Q(removed_by__isnull=True)

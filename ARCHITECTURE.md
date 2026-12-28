@@ -959,13 +959,14 @@ erDiagram
     }
     MEMBERSHIP {
         bigint id PK
-        bigint user_id FK "nullable, SET NULL"
+        bigint user_id FK "nullable, SET NULL: null once it ended"
         bigint organization_id FK
         varchar role "owner, admin or member; one owner"
         timestamptz created_at
         bigint invited_by_id FK "nullable, SET NULL: whose invite it joined by"
         timestamptz removed_at "nullable: when it ended"
         bigint removed_by_id FK "nullable, SET NULL: who ended it, null for an operator"
+        bigint former_user_id FK "nullable, SET NULL: whose it was, once it ended"
     }
     INVITE {
         bigint id PK
@@ -1231,7 +1232,7 @@ erDiagram
 | `organizations` | `uq_organization_slug` unique `(slug)`, `uq_organization_public_id` unique `(public_id)`, `uq_organization_schema_name` unique `(schema_name)`, `ck_organization_schema_name_is_id` check `schema_name = 'public' OR schema_name = 'org_' \|\| id` | one organization per URL, per public id and per schema, the schema named after the id; a taken slug is a 409, a clash of schema names a 500 |
 | `organizations` | `ck_organization_deleted` check `deleted_at` and `purge_after` both null or both set; `ck_organization_delete_reason` check null, or `deleted`/`last_member_left` on a deleted row; `fk_organization_deleted_by` `ON DELETE SET NULL`, added in SQL (ADR 0061) | a deleted organization always has the end of its grace period; who deleted it empties when that account goes |
 | `organizations` | `ck_organization_purged` check a purged row is deleted, past `purge_after` at `purged_at`, has a `slug_held_until`, and no name, `created_at`, `deleted_by_id` or `delete_reason`; `ck_organization_created_at` check `created_at` null only when purged; `ck_organization_slug_released` check `slug` null exactly when `slug_released_at` is set, and only on a purged row (ADR 0059, Part 3) | a purged organization keeps only its ids, schema name, dates and its slug until the release; a slug ends only by its release, and released ones never collide |
-| `memberships` | `uq_membership_active` unique `(user_id, organization_id)` where `removed_at IS NULL`; `ck_membership_removed_by` check `removed_by_id` only on an ended one | one membership not ended per person per organization, beside any number of ended ones; also the index behind "this user's membership here" |
+| `memberships` | `uq_membership_user_organization` unique `(user_id, organization_id)`; `ck_membership_former_user` check an ended one has no `user_id`, and only an ended one a `former_user_id`; `ck_membership_removed_by` check `removed_by_id` only on an ended one | one membership per person per organization, beside any number of ended ones, which give no access in the previous release either; also the index behind "this user's membership here" |
 | `memberships` | `ck_membership_role` check `owner`, `admin` or `member`; `uq_membership_one_owner` unique `(organization_id)` where `role = 'owner'` | three roles; at most one owner (sign-up makes the first; at least one is the services' to keep) |
 | `invites`   | `uq_invite_token_hash` unique `(token_hash)`, NULLs apart; `ck_invite_email_lowercase`; `ck_invite_role` check `owner`, `admin` or `member`; `ck_invite_mail_status` check `queued`, `sent`, `refused` or `not_sent`; `ck_invite_mail_round` check `>= 0`; `uq_invite_one_pending_owner` unique `(organization_id)` where role is `owner` and neither used nor revoked; indexes on `(organization_id)` and `(created_by_id)` | a token finds its invite by hash, and two invites never share one; an organization's pending invites; a demoted admin's pending invites, revoked; at most one pending invitation of a new organization's first owner, the operator's (ADR 0049) |
 | `sessions`  | primary key `(id)`; `ix_session_user_open` on `(user_id)` where `revoked_at IS NULL` | the session check of every request, by its id; a person's open sessions: the list, logging out everywhere, the limit of 10 at login. The daily deletion reads the whole table, which holds at most 20 open sessions a person and 30 days of ended ones |
@@ -2283,7 +2284,7 @@ sequenceDiagram
     D->>DB: Alice's membership read again, then Carol's
     Note over D: 404 not active here, 400 oneself, 403 an admin's by an admin, the factor's 403, 403 reauth_required, 409 the owner
     D->>DB: UPDATE invites SET revoked_at: the pending ones Carol made or was sent
-    D->>DB: SELECT Carol's membership FOR UPDATE, UPDATE removed_at, removed_by_id
+    D->>DB: SELECT Carol's membership FOR UPDATE, UPDATE removed_at, removed_by_id, user_id to former_user_id
     D->>DB: in org_<id>: SELECT her monitors FOR NO KEY UPDATE by id, UPDATE contact_id to null
     D->>DB: DELETE team_members of the membership
     D->>DB: INSERT audit_events: member.removed, then one per monitor, team and invite

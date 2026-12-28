@@ -145,7 +145,7 @@ def _end(
     # what they stored is read below.
     Membership.objects.select_for_update().get(pk=membership.pk)
     Membership.objects.filter(pk=membership.pk).update(
-        removed_at=now, removed_by_id=removed_by_id
+        removed_at=now, removed_by_id=removed_by_id, user=None, former_user=user
     )
     with in_schema(org.schema_name):
         monitors = _clear_as_contact(membership.pk)

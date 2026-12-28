@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 from django.core import mail as django_mail
 from django.db import connection
+from django.utils import timezone
 
 from monitors import alerting, incident_rules, services, tasks
 from monitors.models import Alert, Incident
@@ -27,6 +28,7 @@ from notifications.models import (
 )
 from notifications.secrets import credentials_of
 from notifications.strategies import SIGNATURE_HEADER, slack_escaped
+from orgs.models import Membership
 from orgs.policy import Actor, SecondFactor
 from tests.conftest import create_monitor, default_owner, membership_of
 from tests.notifications import conftest as deliveries
@@ -305,8 +307,9 @@ def test_mail_shows_only_the_origin_of_the_monitors_url(
         assert secret not in sent
 
 
+@pytest.mark.parametrize("removed_meanwhile", [False, True])
 def test_the_closed_alert_names_who_deleted_the_monitor(
-    acme, monitor, receiver, send, clock
+    acme, monitor, receiver, send, clock, removed_meanwhile
 ):
     slack_destination()
     incident = Incident.objects.create(
@@ -315,8 +318,13 @@ def test_the_closed_alert_names_who_deleted_the_monitor(
     opened(incident)
     send(Delivery.objects.get())
     owner = membership_of(default_owner())
+    actor = Actor.of(owner, SecondFactor.PROVEN)
+    if removed_meanwhile:
+        Membership.objects.filter(pk=owner.pk).update(
+            removed_at=timezone.now(), user=None, former_user=default_owner()
+        )
 
-    services.delete_monitor(Actor.of(owner, SecondFactor.PROVEN), monitor)
+    services.delete_monitor(actor, monitor)
     closing = Delivery.objects.get(sequence=2)
     due(closing, clock)
     send(closing)

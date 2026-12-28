@@ -54,25 +54,35 @@ def test_stored_people_stay_active_and_the_previous_release_still_writes(acme):
     dan = User.objects.get(email="dan@example.com")
     assert dan.is_active
     assert refusal(OLD_MEMBERSHIP, [dan.pk, acme.pk]) is None
-    assert refusal(OLD_MEMBERSHIP, [dan.pk, acme.pk]) == "uq_membership_active"
+    assert (
+        refusal(OLD_MEMBERSHIP, [dan.pk, acme.pk]) == "uq_membership_user_organization"
+    )
 
 
 def test_a_person_joins_again_once_their_membership_ended(acme):
     carol = User.objects.create_user("carol@example.com")
     first = Membership.objects.create(user=carol, organization=acme, role="member")
-    Membership.objects.filter(pk=first.pk).update(removed_at=first.created_at)
+    Membership.objects.filter(pk=first.pk).update(
+        removed_at=first.created_at, user=None, former_user=carol
+    )
 
     assert refusal(OLD_MEMBERSHIP, [carol.pk, acme.pk]) is None
 
 
-def test_nobody_is_named_as_ending_a_membership_that_did_not_end(acme):
+@pytest.mark.parametrize(
+    ("change", "constraint"),
+    [
+        # Its account kept: the previous release would let the person in.
+        ("removed_at = now(), former_user_id = user_id", "ck_membership_former_user"),
+        ("former_user_id = user_id", "ck_membership_former_user"),
+        ("removed_by_id = user_id", "ck_membership_removed_by"),
+    ],
+)
+def test_a_membership_has_an_account_or_ended(acme, change, constraint):
     carol = User.objects.create_user("carol@example.com")
     hers = Membership.objects.create(user=carol, organization=acme, role="member")
 
     assert (
-        refusal(
-            "UPDATE memberships SET removed_by_id = %s WHERE id = %s",
-            [carol.pk, hers.pk],
-        )
-        == "ck_membership_removed_by"
+        refusal(f"UPDATE memberships SET {change} WHERE id = %s", [hers.pk])
+        == constraint
     )

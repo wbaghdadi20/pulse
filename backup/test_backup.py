@@ -28,6 +28,8 @@ import backup
 
 ACME, GLOBEX = "org_1", "org_2"
 ACME_PUBLIC_ID = "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00"
+# As orgs/departures.py ends a membership.
+ENDED = "removed_at = now(), former_user_id = user_id, user_id = NULL"
 GLOBEX_PUBLIC_ID = "7e4a2c19-3b8f-4d6e-a1c5-9f0b8d2e4a11"
 INITECH_PUBLIC_ID = "5d2e8b41-9c7a-4f03-b6e2-1a9c3f7d0e22"
 
@@ -84,10 +86,13 @@ CREATE TABLE memberships (
     organization_id bigint NOT NULL REFERENCES organizations DEFERRABLE INITIALLY DEFERRED,
     invited_by_id bigint REFERENCES users DEFERRABLE INITIALLY DEFERRED,
     removed_at timestamptz,
-    removed_by_id bigint REFERENCES users DEFERRABLE INITIALLY DEFERRED
+    removed_by_id bigint REFERENCES users DEFERRABLE INITIALLY DEFERRED,
+    former_user_id bigint REFERENCES users DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT uq_membership_user_organization UNIQUE (user_id, organization_id),
+    CONSTRAINT ck_membership_former_user CHECK (
+        former_user_id IS NULL AND removed_at IS NULL
+        OR user_id IS NULL AND removed_at IS NOT NULL)
 );
-CREATE UNIQUE INDEX uq_membership_active ON memberships (user_id, organization_id)
-    WHERE removed_at IS NULL;
 CREATE TABLE schema_releases (
     schema_name varchar(63) PRIMARY KEY,
     release varchar(32) NOT NULL DEFAULT '',
@@ -956,7 +961,7 @@ def test_an_email_cannot_hide_or_forge_a_line_of_what_a_restore_prints(db, direc
     "since",
     [
         "DELETE FROM memberships WHERE id = 3;",
-        "UPDATE memberships SET removed_at = now() WHERE id = 3;",
+        f"UPDATE memberships SET {ENDED} WHERE id = 3;",
     ],
 )
 def test_a_full_restore_names_the_access_the_dump_gives_back(db, directory, since):
@@ -1244,7 +1249,7 @@ def test_people_who_left_since_the_dump_do_not_come_back_in_the_schema(db, direc
     )
     name = made(directory)
     sql(
-        "UPDATE memberships SET removed_at = now(), removed_by_id = 1 WHERE id = 3;"
+        f"UPDATE memberships SET {ENDED}, removed_by_id = 1 WHERE id = 3;"
         f"DROP SCHEMA {ACME} CASCADE;"
     )
 
@@ -1259,10 +1264,10 @@ def test_whoever_invited_or_removed_a_member_is_forgotten_when_not_restored(
     db, directory
 ):
     """Bob invited Carol and removed Alice, then left Acme: the dump has no account
-    of his, and the database has lost it since."""
+    of his, nor of Alice's, and the database has lost both since."""
     sql(
         "UPDATE memberships SET invited_by_id = 2 WHERE id = 3;"
-        "UPDATE memberships SET removed_at = now(), removed_by_id = 2 WHERE id = 1;"
+        f"UPDATE memberships SET {ENDED}, removed_by_id = 2 WHERE id = 1;"
     )
     name = made(directory)
     sql(deleted_whole() + "DELETE FROM memberships WHERE user_id = 2;")
@@ -1270,11 +1275,34 @@ def test_whoever_invited_or_removed_a_member_is_forgotten_when_not_restored(
 
     _, plan = restore_acme(directory, name)
 
-    assert "membership 1, owner, ended: alice@acme.test" in plan
+    assert (
+        "membership 1, owner, ended: alice@acme.test, who gets no access and no account"
+    ) in plan
+    assert "2 memberships, 0 accounts; 1 member account already in" in plan
     assert sql(
-        "SELECT id, invited_by_id IS NULL, removed_by_id IS NULL, removed_at IS NULL"
-        " FROM memberships WHERE organization_id = 1 ORDER BY id"
-    ) == ("1|t|t|f\n3|t|t|t")
+        "SELECT id, invited_by_id IS NULL, removed_by_id IS NULL, removed_at IS NULL,"
+        " user_id, former_user_id FROM memberships WHERE organization_id = 1 ORDER BY id"
+    ) == ("1|t|t|f||\n3|t|t|t|3|")
+    assert sql("SELECT count(*) FROM users WHERE id = 1") == "0"
+
+
+def test_who_had_left_is_still_known_after_a_restore(db, directory):
+    sql(f"UPDATE memberships SET {ENDED}, removed_by_id = 3 WHERE id = 1;")
+    name = made(directory)
+    sql(
+        "DELETE FROM memberships WHERE organization_id = 1;"
+        "DELETE FROM organizations WHERE id = 1;"
+        f"DROP SCHEMA {ACME} CASCADE;"
+    )
+
+    restore_acme(directory, name)
+
+    assert (
+        sql(
+            "SELECT user_id, former_user_id, removed_by_id FROM memberships WHERE id = 1"
+        )
+        == "|1|3"
+    )
 
 
 def test_whoever_invited_a_member_is_kept_when_that_account_is_there(db, directory):
@@ -1741,6 +1769,23 @@ def test_undoing_an_organization_restore_removes_only_what_it_added(db, director
     assert not list(directory.glob(".restore-tenant-*"))
     with pytest.raises(backup.Refused, match=f"No restore of .* {ACME_PUBLIC_ID}"):
         backup.restore_tenant_undo(directory, ACME_PUBLIC_ID, confirm=True)
+
+
+def test_undoing_a_restore_keeps_an_account_another_organization_remembers(
+    db, directory
+):
+    """Alice came back with Acme, then joined Globex and left it."""
+    name = made(directory)
+    sql(deleted_whole())
+    restore_acme(directory, name)
+    sql(
+        "INSERT INTO memberships (role, former_user_id, removed_at, organization_id)"
+        " VALUES ('member', 1, now(), 2);"
+    )
+
+    backup.restore_tenant_undo(directory, ACME_PUBLIC_ID, confirm=True)
+
+    assert sql("SELECT email FROM users WHERE id = 1") == "alice@acme.test"
 
 
 # Alice's factor and two recovery codes (one used); Carol, a member of both, has one

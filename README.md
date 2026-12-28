@@ -2445,7 +2445,8 @@ keep ten. [ADR 0012](docs/adr/0012-latest-check-without-n-plus-one.md).
 | One public id per organization | `uq_organization_public_id` (unique)                                                    | 500             |
 | One account per email         | `uq_user_email` (unique), `ck_user_email_lowercase` (check)                              | 409             |
 | A membership's role is `owner`, `admin` or `member`, and an organization has one owner at most | `ck_membership_role` (check), `uq_membership_one_owner` (partial unique index on `organization_id` `WHERE role = 'owner'`) | 500, a bug: invites and role changes give `admin` or `member` only, and sign-up makes the one owner |
-| One membership not ended per person per organization | `uq_membership_active` (partial unique index on `(user_id, organization_id)` `WHERE removed_at IS NULL`) | 409 on accepting an invite |
+| One membership not ended per person per organization | `uq_membership_user_organization` (unique on `(user_id, organization_id)`: an ended one has no `user_id`) | 409 on accepting an invite |
+| An ended membership has no account, and only an ended one says whose it was | `ck_membership_former_user` (check) | 500, a bug |
 | One current team per monitor, and a period never ends before it starts | `uq_monitor_team_open` (partial unique index on `monitor_id` `WHERE until IS NULL`), `ck_monitor_team_period` (check); only the trigger writes the table | 500, a bug |
 | A monitor's interval periods never overlap (so at most one is open), and a period never ends before it starts | `ex_monitor_interval_overlap` (exclusion constraint on the monitor and its times), `ck_monitor_interval_period` (check); only the trigger and an organization's restore write the table | 500, a bug |
 | One open incident per monitor and kind | `uq_one_open_incident_per_kind`: partial unique index on `(monitor_id, kind)` `WHERE resolved_at IS NULL` | 409             |

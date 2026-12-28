@@ -111,6 +111,7 @@ def test_a_removed_member_leaves_their_monitors_and_teams(
     assert (response.status_code, response.content) == (204, b"")
     assert ended(carol)
     assert carol.removed_by_id == remover.user_id
+    assert carol.former_user == User.objects.get(email="carol@example.com")
     assert not Monitor.objects.filter(contact__isnull=False).exists()
     stay_in = list(Monitor.objects.order_by("pk").values_list("team_id", flat=True))
     assert stay_in == [teams[0], teams[0], None]
@@ -324,6 +325,7 @@ def test_invites_to_others_and_from_elsewhere_still_work(alice, carol, globex):
 @pytest.mark.parametrize("who", ["bob", "carol"])
 def test_an_admin_or_member_leaves_without_a_recent_password(request, alice, who):
     them = request.getfixturevalue(who)
+    left = them.user
     create_team("ERP", {them: TeamRole.LEAD})
     monitor = create_monitor(them)
     client = logged_in(them, minutes_since_login=10)
@@ -332,7 +334,7 @@ def test_an_admin_or_member_leaves_without_a_recent_password(request, alice, who
 
     assert (response.status_code, response.content) == (204, b"")
     assert ended(them)
-    assert them.removed_by_id == them.user_id
+    assert them.removed_by_id == them.former_user_id == left.pk
     assert Monitor.objects.get(pk=monitor.pk).contact_id is None
     assert not TeamMember.objects.exists()
     again = leave(client)
@@ -385,10 +387,11 @@ def test_people_who_left_do_not_keep_the_owner_in(alice, carol, acme):
 def test_a_person_invited_again_gets_a_new_membership_in_no_team(
     alice, carol, work_of_carol
 ):
+    account = carol.user
     remove(logged_in(alice), carol)
     token = pending_from(alice, "carol@example.com")
 
-    back = invites.accept_invite(carol.user, token)
+    back = invites.accept_invite(account, token)
 
     assert back.pk != carol.pk
     assert ended(carol)
@@ -403,8 +406,20 @@ def test_a_person_can_leave_and_join_more_than_once(alice, carol):
     assert leave(logged_in(back)).status_code == 204
     invites.accept_invite(carol.user, pending_from(alice, "carol@example.com"))
 
-    hers = Membership.objects.filter(user=carol.user)
-    assert (hers.count(), hers.active().count()) == (3, 1)
+    assert Membership.objects.filter(former_user=carol.user).count() == 2
+    assert Membership.objects.active().filter(user=carol.user).count() == 1
+
+
+@pytest.mark.parametrize("how", ["removed", "leaves"])
+def test_the_previous_release_gives_no_access_either(alice, bob, how):
+    """It does not know removed_at: to it, a membership with an account is active."""
+    if how == "removed":
+        remove(logged_in(alice), bob)
+    else:
+        leave(logged_in(bob))
+
+    to_it = Membership.objects.filter(user__isnull=False)
+    assert [membership.pk for membership in to_it] == [alice.pk]
 
 
 # What is recorded.
@@ -421,7 +436,7 @@ def test_one_entry_lists_what_ended_and_each_has_its_own(
 ):
     caplog.set_level(logging.INFO, logger="orgs.members")
     hers, teams = work_of_carol
-    by = alice if how == "removed" else carol
+    by = (alice if how == "removed" else carol).user
 
     if how == "removed":
         remove(logged_in(alice), carol)
@@ -429,9 +444,9 @@ def test_one_entry_lists_what_ended_and_each_has_its_own(
         leave(logged_in(carol))
 
     action = "member.removed" if how == "removed" else "member.left"
-    assert by.user is not None
+    assert by is not None
     assert recorded() == [
-        (action, by.user.email, carol.pk),
+        (action, by.email, carol.pk),
         *(("monitor.contact_cleared", "system", monitor.pk) for monitor in hers),
         *(("team.member_removed", "system", team) for team in teams),
     ]

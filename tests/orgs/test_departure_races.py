@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from django.db import connection
+from django.db.models import Q
 
 from accounts import deactivation
 from accounts.errors import OwnsOrganizations
@@ -87,7 +88,9 @@ def at_once(committed) -> Iterator[People]:
         AuditEvent.objects.all().delete()
         OperatorEvent.objects.filter(action="user.deactivated").delete()
         Invite.objects.filter(email__in=EMAILS.values()).delete()
-        Membership.objects.filter(user__in=users.values()).delete()
+        Membership.objects.filter(
+            Q(user__in=users.values()) | Q(former_user__in=users.values())
+        ).delete()
         for user in User.objects.filter(email__in=EMAILS.values()):
             user.delete()
 

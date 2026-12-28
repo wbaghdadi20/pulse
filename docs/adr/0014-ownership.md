@@ -194,7 +194,8 @@ use it. One transaction (`orgs.departures`) ends a membership with everything th
 rests on it: the pending invites the person made, and those made to their email, are
 revoked, its monitors lose it as contact and
 are still checked in their teams, its places in teams are deleted. The row stays,
-with who ended it. Coming back is a new membership, in no team.
+with who ended it and, in `former_user_id`, whose it was: its `user_id` is emptied, and
+`ck_membership_former_user` keeps the two apart. Coming back is a new membership, in no team.
 
 The owner is never removed and never leaves others behind: ownership is transferred
 first. The owner alone who leaves deletes the organization, restorable; their
@@ -204,7 +205,8 @@ membership does not end, so a restore finds its owner.
 
 | Choice | Options | Taken, and its cost |
 | --- | --- | --- |
-| What a removal leaves | delete the row; keep it, with `removed_at` | kept: "who was Bob, and which monitors were his" stays answerable. Costs: every read of memberships must say `active()`, and one person can have several rows, so `uq_membership_active` replaces `uq_membership_user_organization` |
+| What a removal leaves | delete the row; keep it, with `removed_at` | kept: "who was Bob, and which monitors were his" stays answerable. Costs: every read of memberships must say `active()`, and one person can have several rows |
+| What the previous release does with an ended membership | it does not know `removed_at`, and would give the person their role back while a release rolls and after a rollback. Say so, with the steps to take; refuse the rollback; a step in the rollback; empty `user_id` at the end, which v0.2.0 already reads as no access, and keep the person in a column of its own | empty it: closed with no step to forget, for the roll too, and `uq_membership_user_organization` stays as it was, since an ended row has no user. Refusing would keep every organization on a release that has to go because one person was removed. Costs: a column, and whoever asks who an ended membership's person was reads `former_user` (`MembershipQuerySet.person()`) |
 | The leaver's monitors | turn them off; give them to the owner; leave them without a contact | without a contact, still checked: the owner would collect monitors nobody chose for them |
 | The race with setting a contact | the contact services take the organization's row; they lock the contact's membership `FOR SHARE` | the membership: two contact changes never wait for each other, only for the end of that membership. Costs: Django has no `FOR SHARE`, so it is raw SQL (`orgs.members`). It is taken before the monitor's row, as a removal does |
 | The API keys a leaver made | revoke them; keep them | kept (ADR 0039): a key belongs to its organization or team. Costs: a leaver who copied one still holds it; whoever removes them checks the key list |
@@ -248,10 +250,9 @@ BY 2 DESC LIMIT 5`.
 
 ### Known limits
 
-- The previous release knows neither column. While a release rolls, and after a
-  rollback to it, a removed person is a member again, until this release runs again. A
-  deactivated account stays closed, having no password. What they did meanwhile stays, and no second
-  removal clears it: docs/upgrade/from-v0.2.0.md says how to list and clear it.
+- The previous release gives an ended membership no access, and a deactivated account
+  no login, but cannot end a membership itself: while it runs again after a rollback,
+  nobody is removed or leaves.
 - A deactivation has no undo, and an account is never deleted.
 - A removed person keeps what they copied: monitors' URLs, API keys.
 - An invite to another address of theirs still works: Pulse cannot tell that two

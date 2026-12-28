@@ -584,15 +584,16 @@ day), so a dump can disagree with the database about who is a member, and a memb
 can name an account that is no member. `make restore-tenant` does this, in its one
 transaction:
 
-- **`invited_by_id` and `removed_by_id` of the memberships it brings back are emptied
-  when the database lacks the account they name.** Otherwise the foreign key fails at
+- **`invited_by_id`, `removed_by_id` and `former_user_id` (whose an ended membership was)
+  of the memberships it brings back are emptied when the database lacks the account they
+  name.** Otherwise the foreign key fails at
   the commit. The alternative, bringing those accounts back too, gives a login to
   someone who is no member of the organization being restored.
 - **A membership that ended since the dump stays ended**, when the organization's row
   is still there. The restored schema may name it as a monitor's contact or in a team:
   those contacts are cleared and those places deleted, as its end left them.
 - When the organization's row is gone and comes back, its memberships come back as the
-  dump has them, ended ones ended; the plan marks them `ended`.
+  dump has them, ended ones ended, without the accounts of those; the plan marks them `ended`.
 
 `make restore` (the whole database) names, among the access the dump gives back, the
 memberships that ended since.
