@@ -1,9 +1,12 @@
-"""The compat job's rule that an operation goes only after its notice ran out
+"""The compat job's rules on notice: an operation goes only after its own ran out, and
+a field or a parameter is given at least 90 days
 (.github/compat_removals.py)."""
 
 import runpy
 from datetime import date
 from typing import Any
+
+import yaml
 
 from tests.test_project_files import ROOT
 
@@ -54,3 +57,98 @@ def test_a_path_parameter_renamed_is_the_same_operation():
     head: dict[str, Any] = {"paths": {"/t/{slug}/monitors/{monitor_id}/": {"get": {}}}}
 
     assert too_early(base, head) == []
+
+
+def fields(**properties: dict[str, Any]) -> dict[str, Any]:
+    return {"components": {"schemas": {"Thing": {"properties": properties}}}}
+
+
+def parameters(*names: str, **notice: Any) -> dict[str, Any]:
+    """An operation's parameters; the first one carries the notice."""
+    listed = [{"in": "query", "name": name} for name in names]
+    listed[0].update(notice)
+    return {"paths": {"/things/{id}/": {"get": {"parameters": listed}}}}
+
+
+def announced(sunset: str) -> dict[str, Any]:
+    return {"deprecated": True, "x-sunset": sunset}
+
+
+def short_notices(base: dict[str, Any], head: dict[str, Any]) -> Any:
+    return SCRIPT["short_notices"](base, head, TODAY)
+
+
+def test_a_field_announced_90_days_ahead_passes():
+    assert short_notices(fields(old={}), fields(old=announced("2027-08-31"))) == []
+
+
+def test_a_field_announced_with_less_than_90_days_fails():
+    assert short_notices(fields(old={}), fields(old=announced("2027-08-30"))) == [
+        "components.schemas.Thing.properties.old has a new sunset, 2027-08-30: "
+        "clients are promised at least 90 days, so 2027-08-31 or later"
+    ]
+
+
+def test_a_sunset_that_comes_after_the_deprecation_gives_90_days_too():
+    base = fields(old={"deprecated": True})
+
+    assert short_notices(base, fields(old=announced("2027-06-01"))) != []
+    assert short_notices(base, fields(old=announced("2027-08-31"))) == []
+
+
+def test_a_field_new_and_already_past_its_sunset_fails():
+    assert short_notices(fields(), fields(old=announced("2027-06-01"))) != []
+
+
+def test_a_sunset_moved_earlier_leaves_90_days():
+    base = fields(old=announced("2027-12-01"))
+
+    assert short_notices(base, fields(old=announced("2027-07-01"))) != []
+    assert short_notices(base, fields(old=announced("2027-09-01"))) == []
+
+
+def test_a_sunset_already_announced_may_come_near_or_be_postponed():
+    base = fields(old=announced("2027-06-10"))
+
+    for sunset in ("2027-06-10", "2027-06-20"):
+        assert short_notices(base, fields(old=announced(sunset))) == []
+
+
+def test_a_parameter_is_found_by_its_name():
+    base = parameters("old", "page", **announced("2027-06-10"))
+    moved: dict[str, Any] = {
+        "paths": {
+            "/things/{thing_id}/": {
+                "get": {
+                    "parameters": [
+                        {"in": "query", "name": "page"},
+                        {"in": "query", "name": "old", **announced("2027-06-10")},
+                    ]
+                }
+            }
+        }
+    }
+
+    assert short_notices(base, moved) == []
+    assert short_notices(parameters("old"), base) == [
+        "paths./things/{}/.get.parameters.query old has a new sunset, 2027-06-10: "
+        "clients are promised at least 90 days, so 2027-08-31 or later"
+    ]
+
+
+def test_an_operations_sunset_is_left_to_its_own_check():
+    """core.deprecation counts it from the day the operation was deprecated."""
+    head = schema(old={"responses": {}, **announced("2027-06-10")})
+
+    assert short_notices(schema(old={"responses": {}}), head) == []
+
+
+def test_the_command_fails_a_short_notice(tmp_path, capsys):
+    for name, content in (
+        ("base", fields(old={})),
+        ("head", fields(old=announced("2020-01-01"))),
+    ):
+        (tmp_path / name).write_text(yaml.safe_dump(content))
+
+    assert SCRIPT["main"]([str(tmp_path / "base"), str(tmp_path / "head")]) == 1
+    assert "::error::components.schemas.Thing" in capsys.readouterr().out
