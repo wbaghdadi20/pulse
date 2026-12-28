@@ -21,9 +21,12 @@ You review a change you did not write, at one commit, and you never change it.
    Never commit, push, rebase, comment on GitHub or change tickets.
 4. **Classify every finding** with the evidence its class needs (`references/classification.md`). Speculation is not
    written down.
-5. **Security paths.** If the diff touches a pattern in `scripts/sensitive-paths.txt` and nobody asked for a security
+5. **Challenge the contract too**: is this the right problem, does it keep the guarantees the ADRs and docs state, is
+   there a simpler established solution, what gets worse elsewhere? A met criterion can be a wrong one. Such findings
+   need evidence like any other (`references/classification.md`, "Findings against the contract").
+6. **Security paths.** If the diff touches a pattern in `scripts/sensitive-paths.txt` and nobody asked for a security
    review, the verdict says one is due.
-6. **Write once.** One new file per review, written whole in one step by `scripts/new-review`. Never edit or append to
+7. **Write once.** One new file per review, written whole in one step by `scripts/new-review`. Never edit or append to
    a review file, yours included; a correction is a new review with `--supersedes`.
 
 ## How the review goes
@@ -43,7 +46,7 @@ The scripts are in this skill's `scripts/` folder (under the base directory show
 
 ```bash
 <skill-dir>/scripts/new-review --task <task> --kind code --sha <sha> --base <base> --pr "#N (topic)" \
-  --verdict "<approve|changes needed|blocked>" --body - <<'EOF'
+  --verdict "<approve|changes needed|should not proceed|blocked>" --body - <<'EOF'
 <the body, in the shape of references/review-format.md>
 EOF
 ```

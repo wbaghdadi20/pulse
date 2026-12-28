@@ -12,12 +12,26 @@ Without a class's evidence, the finding drops a class or is not written.
 | **Optional improvement** | Better naming, simpler code, a smaller diff | The place and the proposal | Never blocks |
 | **Unsupported speculation** | A guess with no code path or evidence | None | **Not written.** Find evidence and reclassify, make it a plausible risk with what would settle it, or drop it |
 
+## Findings against the contract
+
+A contract can be met and still be wrong. Its approval is no evidence for it, and meeting it is no defence.
+
+- **It solves the wrong problem, or rests on a false assumption or requirement**, and you can show it (the root cause
+  or the counterexample in the code): a confirmed defect, in the contract. That proof stands in for the "expected
+  behaviour's source". If you can't show it: a plausible risk, with what would settle it.
+- **It weakens a guarantee an ADR, SECURITY.md or the public docs state**: a security vulnerability when someone can
+  use it, otherwise a confirmed defect, unless the owner's decision is recorded: who decided, when, and where you can
+  check it. An amendment, document or contract by the change's author is not that record.
+- **A simpler established solution exists**: name it, its source and what it would remove here. An optional
+  improvement, unless the chosen one breaks a requirement.
+- "I would have designed it differently", with none of these: speculation, not written.
+
 ## Severity (defects and vulnerabilities)
 
 - **high**: another organization's data, wrong access, data loss, a crash or deadlock on a normal path, a migration
   that fails on real data.
 - **medium**: a wrong answer or status on a reachable path, a race with a visible effect, a missing test for a stated
-  acceptance criterion.
+  acceptance criterion; at least medium: a contract proven wrong, a stated guarantee weakened.
 - **low**: an edge case with a workaround, a wrong message, a missing doc line for changed behaviour.
 
 ## Evidence rules
@@ -32,9 +46,17 @@ Without a class's evidence, the finding drops a class or is not written.
 
 ## The verdict
 
-- **approve**: no open confirmed defect or vulnerability, and each acceptance criterion is met with evidence.
-- **changes needed**: a confirmed defect or vulnerability, an unmet criterion, or a breach of an accepted ADR. List
-  what must change; other findings are for the author to accept or argue.
+- **approve**: no open confirmed defect or vulnerability, each acceptance criterion is met with evidence, and the
+  contract is not proven wrong.
+- **changes needed**: a confirmed defect or vulnerability, an unmet criterion, a contract proven wrong (say what it
+  must say instead), or a breach of an accepted ADR. List what must change; other findings are for the author to
+  accept or argue.
+- **should not proceed**: even done perfectly, this change should not be made: its premise is proven wrong and nothing
+  is left to correct, or what it costs or weakens outweighs what it gives. Evidence: a confirmed finding against the
+  contract, or both sides compared with doing nothing, each with its source; then what to do instead ("nothing" is an
+  answer) and what would change your mind. A preference is not enough. The change stops and is not iterated: whoever
+  owns the task settles it on the evidence, and the owner decides when the owner asked for the change, or a product
+  trade-off or a stated guarantee is at stake. The author never overrules it.
 - **blocked**: the review could not be done (the SHA is missing, nothing builds), or a product decision is needed:
   say which, and who decides.
 
