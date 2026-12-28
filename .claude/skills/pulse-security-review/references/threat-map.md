@@ -1,7 +1,8 @@
 # Threat map: SECURITY.md and the ADRs, mapped to the code
 
 Each area: the property and where the code keeps it, **held by** (the tests that fail without it), and **look for**
-(what a diff can break). When the code and this map disagree, the code and its ADR win, and the drift is a finding.
+(what a diff can break). When the code and this map disagree, neither wins by itself (AGENTS.md, "Where the truth is"):
+it is a finding, and a property the code lacks may be a bug in the code.
 Most diffs touch 2 to 4 areas; every area still gets its line.
 
 Which paths need a security review is decided by `../../pulse-review/scripts/sensitive-paths.txt`, the one list; this

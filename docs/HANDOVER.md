@@ -23,34 +23,36 @@ backup service and an optional TLS proxy ([README](../README.md),
 | Part | Where |
 | --- | --- |
 | Product overview | [README](../README.md), its first section |
-| Architecture: C4 levels 1 to 3, data model, flows, state machines | [ARCHITECTURE.md](../ARCHITECTURE.md) |
+| Architecture: C4 levels 1 to 3, data model, flows, state machines | [ARCHITECTURE.md](../ARCHITECTURE.md); in more detail [README, _Database_](../README.md#database), [_Uptime query and its index_](../README.md#uptime-query-and-its-index), [_The latest check, without N+1_](../README.md#the-latest-check-without-n1), [_Rules the database enforces_](../README.md#rules-the-database-enforces), [_One check per interval_](../README.md#one-check-per-interval) |
 | Decisions, each with its options and trade-offs, and all but ADRs 0007, 0011, 0012 and 0021 with when to revisit | [docs/adr/](adr/), indexed in [ARCHITECTURE.md, _Decisions_](../ARCHITECTURE.md#decisions) |
 | Designs decided before they were built | [docs/design/](design/) |
-| Trying it on a laptop | [README, _Try it_](../README.md#try-it), [_Quick start_](../README.md#quick-start); [docs/DEVELOPMENT.md, _Everyday commands_](DEVELOPMENT.md#everyday-commands) |
-| Installing on a host, the TLS proxy, memory limits | [docs/DEPLOY.md, _First deployment_](DEPLOY.md#first-deployment), [_TLS in front of Pulse_](DEPLOY.md#tls-in-front-of-pulse), [_The two images_](DEPLOY.md#the-two-images), [ADR 0042](adr/0042-production-defaults-on-one-compose-host.md), [ADR 0053](adr/0053-deployment-artefact.md) |
+| Trying it on a laptop | [README, _Prerequisites_](../README.md#prerequisites), [_Try it_](../README.md#try-it), [_Services and ports_](../README.md#services-and-ports), [_Quick start_](../README.md#quick-start); [docs/DEVELOPMENT.md, _Everyday commands_](DEVELOPMENT.md#everyday-commands) |
+| Installing on a host, the TLS proxy, memory limits | [docs/DEPLOY.md](DEPLOY.md): [_What Pulse ships and tests_](DEPLOY.md#what-pulse-ships-and-tests), [_The host_](DEPLOY.md#the-host), [_First deployment_](DEPLOY.md#first-deployment), [_TLS in front of Pulse_](DEPLOY.md#tls-in-front-of-pulse), [_The proxy check_](DEPLOY.md#the-proxy-check), [_The two images_](DEPLOY.md#the-two-images), [ADR 0042](adr/0042-production-defaults-on-one-compose-host.md), [ADR 0053](adr/0053-deployment-artefact.md) |
 | Configuration, every variable with its bounds | [docs/CONFIGURATION.md](CONFIGURATION.md) |
 | Secrets: what they are, where they live, rotating them | [docs/CONFIGURATION.md, _The secrets key_](CONFIGURATION.md#the-secrets-key), [SECURITY.md, _Secrets_](../SECURITY.md#secrets) |
-| Upgrading, a planned stop, rolling back | [docs/DEPLOY.md, _Running one_](DEPLOY.md#running-one), [_A planned stop_](DEPLOY.md#a-planned-stop), [_Rolling back_](DEPLOY.md#rolling-back) |
-| Releasing a version | [README, _Releases_](../README.md#releases), and _Releases today_ below |
+| Upgrading, a planned stop, rolling back | [docs/DEPLOY.md, _Running one_](DEPLOY.md#running-one), [_A planned stop_](DEPLOY.md#a-planned-stop), [_Rolling back_](DEPLOY.md#rolling-back); what each release changes: [docs/upgrade/](upgrade/) |
+| Releasing a version | [README, _What a release is_](../README.md#what-a-release-is), [_Releases_](../README.md#releases), and _Releases today_ below |
 | Backups and the off-site copy | [README, _Backups_](../README.md#backups), [_The off-site copy_](../README.md#the-off-site-copy), [ADR 0029](adr/0029-backups.md), [ADR 0052](adr/0052-offsite-backups.md) |
 | Restoring the whole database or one organization | [docs/RESTORE.md](RESTORE.md) |
-| Health, readiness and what Pulse can see of itself | [README, _Health and readiness_](../README.md#health-and-readiness), [_What Pulse can and cannot detect about itself_](../README.md#what-pulse-can-and-cannot-detect-about-itself) |
+| Health, readiness and what Pulse can see of itself | [README, _Health and readiness_](../README.md#health-and-readiness), [_What Pulse can and cannot detect about itself_](../README.md#what-pulse-can-and-cannot-detect-about-itself), [_Stopping without losing work_](../README.md#stopping-without-losing-work) |
+| An operator's commands | [docs/OPERATIONS.md, _Shortcuts_](OPERATIONS.md#shortcuts) |
 | Logs and what is recorded | [docs/OPERATIONS.md, _Logs_](OPERATIONS.md#logs), [_What is recorded_](OPERATIONS.md#what-is-recorded) |
 | Troubleshooting | [README, _Troubleshooting_](../README.md#troubleshooting), [DEBUGGING.md](../DEBUGGING.md) |
 | Organizations, teams, roles, people, API keys | [docs/OPERATIONS.md, _Onboarding a customer organization_](OPERATIONS.md#onboarding-a-customer-organization), [README, _Teams_](../README.md#teams), [_Roles_](../README.md#roles), [_People_](../README.md#people-invites-the-member-list-roles-and-ownership), [_Deleting and restoring an organization_](../README.md#deleting-and-restoring-an-organization), [_API keys_](../README.md#api-keys) |
 | Account recovery an operator does | [docs/OPERATIONS.md, _Resetting someone's second factor_](OPERATIONS.md#resetting-someones-second-factor), [_Letting someone in during a password flood_](OPERATIONS.md#letting-someone-in-during-a-password-flood), [_Restoring an organization its owner cannot_](OPERATIONS.md#restoring-an-organization-its-owner-cannot) |
-| Monitors, incidents and maintenance | [README, _Scheduled checks and alerts_](../README.md#scheduled-checks-and-alerts), [_The expected status_](../README.md#the-expected-status), [_Slow responses_](../README.md#slow-responses), [_Incidents and flap protection_](../README.md#incidents-and-flap-protection), [_Maintenance windows_](../README.md#maintenance-windows), [_Deleting a monitor_](../README.md#deleting-a-monitor) |
+| Monitors, incidents and maintenance | [README, _Scheduled checks and alerts_](../README.md#scheduled-checks-and-alerts), [_The expected status_](../README.md#the-expected-status), [_Slow responses_](../README.md#slow-responses), [_A monitor's breakdown_](../README.md#a-monitors-breakdown), [_The name Pulse's requests carry_](../README.md#the-name-pulses-requests-carry), [_Check now_](../README.md#check-now), [_Incidents and flap protection_](../README.md#incidents-and-flap-protection), [_Maintenance windows_](../README.md#maintenance-windows), [_Deleting a monitor_](../README.md#deleting-a-monitor), [_Restoring a deleted monitor_](../README.md#restoring-a-deleted-monitor) |
 | Status page and reliability reporting | [README, _Status page_](../README.md#status-page), [_Availability targets_](../README.md#availability-targets), [_The reliability report_](../README.md#the-reliability-report) |
 | Alert destinations, testing one, the delivery log | [README, _Alert destinations_](../README.md#alert-destinations), [_Sending to a destination_](../README.md#sending-to-a-destination), [_The delivery log_](../README.md#the-delivery-log); [docs/OPERATIONS.md, _Sending mail_](OPERATIONS.md#sending-mail) |
 | Alerts that did not arrive | [DEBUGGING.md, _An alert did not reach a destination_](../DEBUGGING.md#an-alert-did-not-reach-a-destination), [_Mail is not arriving_](../DEBUGGING.md#mail-is-not-arriving) |
-| The API and receiving webhooks | [README, _API_](../README.md#api), [_Compatibility_](../README.md#compatibility), [_API documentation_](../README.md#api-documentation), [_Alerts_](../README.md#alerts); the schema is [docs/openapi.yaml](openapi.yaml) |
+| The API and receiving webhooks | [README, _API_](../README.md#api), [_Compatibility_](../README.md#compatibility), [_API documentation_](../README.md#api-documentation), [_Which endpoints are idempotent_](../README.md#which-endpoints-are-idempotent), [_Alerts_](../README.md#alerts); the schema is [docs/openapi.yaml](openapi.yaml) |
 | Security: each threat, the attack tried and the fix | [SECURITY.md](../SECURITY.md) |
+| Third-party software Pulse ships, and its licences | [docs/THIRD_PARTY.md](THIRD_PARTY.md) |
 | Data retention | [docs/OPERATIONS.md, _Data retention_](OPERATIONS.md#data-retention) |
 | Capacity and load | [LOADTEST.md](../LOADTEST.md) |
 | Automated tests and CI | [docs/DEVELOPMENT.md, _Tests_](DEVELOPMENT.md#tests), [_Continuous integration_](DEVELOPMENT.md#continuous-integration); the job `compat`: [README, _Continuous integration_](../README.md#continuous-integration) |
 | Evidence so far: drills and trial runs | [docs/RESTORE.md, _Done once_](RESTORE.md#done-once), [docs/DEPLOY.md, _Tried on_](DEPLOY.md#tried-on), [LOADTEST.md, _Baseline_](../LOADTEST.md#baseline) |
 | The demo targets | [docs/DEVELOPMENT.md, _Watch it work_](DEVELOPMENT.md#watch-it-work), [_flaky_](DEVELOPMENT.md#flaky-a-target-you-control), [_shop_](DEVELOPMENT.md#shop-a-target-with-real-dependencies), [_catcher_](DEVELOPMENT.md#catcher-the-alert-inbox) |
-| Rules for changing the code | [AGENTS.md](../AGENTS.md) |
+| Changing the code | [docs/DEVELOPMENT.md](DEVELOPMENT.md); the rules: [AGENTS.md](../AGENTS.md) |
 
 The production acceptance procedure and the end-to-end demo are planned, not
 built (_Production acceptance record_ and _Kept database connections, then the

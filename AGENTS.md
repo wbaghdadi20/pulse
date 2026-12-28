@@ -6,11 +6,15 @@ end; load the ones your task touches.
 
 ## Where the truth is
 
-Open the named section, not the whole file (README is over 240 KB):
-- docs/DEVELOPMENT.md: "Everyday commands", "Tests", "Continuous integration". docs/CONFIGURATION.md: every setting.
-- ARCHITECTURE.md: C4 levels 1–3, "Data model", "Flows", "State machines", "Decisions" (the ADR index).
-- SECURITY.md: threat sections 1–8, "Secrets", "What is still open".
-- `docs/adr/`: one file per decision. 0031 (replaced by 0035) and 0051 do not exist.
+The authority for each kind of fact. Open the named section, not the whole file (README is over 240 KB):
+- Intended behaviour and its reasons: the newest accepted text in `docs/adr/` (index: ARCHITECTURE.md, "Decisions";
+  0031, replaced by 0035, and 0051 do not exist). A design in `docs/design/` is history once it is built.
+- Client contract: `docs/openapi.yaml`; README "API", "Scheduled checks and alerts", "Status page"; `docs/upgrade/`.
+- Security guarantees and accepted risks: SECURITY.md (by threat, "Secrets", "What is still open").
+- Implementation: the code, its constraints and migrations; ARCHITECTURE.md explains it (levels 1–3, data model, flows).
+- Operation, settings, development, anything else: the section that docs/HANDOVER.md, "Where each part is", names.
+- When two disagree, neither wins by itself: find in the ADRs, tests and commits what was intended and which one changed
+  on purpose, then correct the other.
 
 ## Invariants: changing one needs a new ADR first
 
@@ -75,13 +79,9 @@ Open the named section, not the whole file (README is over 240 KB):
 
 ## Commands
 
-- `make help` lists the targets. `compose.yaml` fixes the project name to `pulse`, so every `make` target run in
-  any other checkout drives the main stack and its checkout (`make openapi` rewrites that checkout's file,
-  `make down` stops the stack for everyone). In a second checkout, never `make`: run on the host against a
-  Postgres and Redis of your own (another compose project name, free ports) by setting `POSTGRES_HOST`,
-  `POSTGRES_PORT`, `PULSE_REDIS_URL` and `CELERY_BROKER_URL`, as CI does (`pulse-testing`).
+- `make help` lists the targets. They all drive the main stack and its checkout: in a second checkout never `make`, run
+  on the host against a Postgres and Redis of your own (`pulse-testing`, running.md).
 - Migrations: `make migrate` (public, the template, then each organization). Never a plain `manage.py migrate`.
-- Tests reuse their database: add `--create-db` after a migration changes.
 
 ## Definition of done
 
@@ -112,14 +112,17 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
   saying what to do: CI's `compat` job reads the mark to let a breaking API change through (ADR 0041).
 - Branches: `feat/ fix/ chore/ docs/ refactor/ test/ build/` plus a short plain name. No ticket ids in branch names,
   PR titles or commit messages.
-- The PR body follows `.github/pull_request_template.md`. It says what changed and why, what users notice, what is
-  not done, and the tests with their real numbers; no process narration.
+- The PR body follows `.github/pull_request_template.md`, with the tests' real numbers and no process narration.
 - Never rewrite `main` or a branch someone else builds on. `--force-with-lease` only on your own branch after a
   rebase. Never rename a PR's head branch: GitHub closes the PR.
 
 ## Docs in the same PR
 
-- README, ARCHITECTURE.md, SECURITY.md, DEBUGGING.md and ADRs, wherever the change makes them wrong.
+- A behaviour change updates its authority ("Where the truth is") and, if clients or operators notice it, the upgrade
+  notes. A replaced ADR sentence stays, with `> Replaced on <date> by ADR <n>` under it.
+- A new or changed way in, secret, outbound request, image or accepted risk is written in SECURITY.md.
+- One authority per fact; other places link to it. As a safety net, search the docs and `docs/openapi.yaml` for the old
+  wording, setting, field or status, and make each copy left a link, or correct it.
 - An ADR gives the options considered, the choice, its trade-offs and a "When to revisit" section naming the
   concrete signal (a metric, a limit, a customer need). Pulse will be handed to another team.
 - A design goes up as a docs PR: stories with testable criteria, diagrams, and every real choice as options with
