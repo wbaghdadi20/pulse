@@ -174,6 +174,29 @@ def test_a_delivery_whose_worker_died_is_taken_over_and_sent_once(
     assert len(receiver.requests) == 1
 
 
+def test_a_delivery_whose_worker_died_after_sending_is_sent_twice_with_one_id(
+    acme, general, clock, published, receiver, run_queued
+):
+    delivery = only(notify([general]))
+    claimed = deliveries.claim(acme, delivery.pk)
+    assert isinstance(claimed, deliveries.Claimed)
+    lost(published)
+    deliveries.attempt(claimed)  # the receiver has it; the worker dies before record
+
+    clock.advance(seconds=deliveries.LEASE.total_seconds())
+    sweep.sweep()
+    assert run_queued() == [delivery.pk]
+
+    ids = [r.headers["webhook-id"] for r in receiver.to(GENERAL)]
+    assert ids == [str(delivery.public_id)] * 2
+    delivery.refresh_from_db()
+    assert delivery.status == DeliveryStatus.SENT
+    assert [a.outcome for a in attempts_of(delivery)] == [
+        AttemptOutcome.LEASE_LOST,
+        AttemptOutcome.SENT,
+    ]
+
+
 def test_overdue_deliveries_come_before_lost_leases_and_each_kind_oldest_first(
     acme, general, clock, published
 ):
