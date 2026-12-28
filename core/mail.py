@@ -28,14 +28,16 @@ from django.core.exceptions import ValidationError
 from django.core.mail import EmailMessage, mailers, make_msgid
 from django.core.mail.backends.smtp import EmailBackend
 from django.core.validators import validate_email
-from django.db import OperationalError, connection, transaction
+from django.db import InternalError, OperationalError, connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
 from core.db import (
     database_clock,
     delete_at_once,
+    idled_too_long,
     lock_not_granted,
+    time_out_idling,
     time_out_lock_waits,
 )
 from core.middleware import serving_request
@@ -72,6 +74,9 @@ REPLY_CHARS_SHOWN = 200
 MAIL_LOCK = 7_011_987
 # How long a reservation waits for the lock before the relay counts as unavailable.
 LOCK_WAIT_MS = 2000
+# How long a worker that stopped (frozen, cut off) keeps the lock. Shorter than a
+# delivery's first retry, which so finds it free (docs/adr/0045).
+LOCK_IDLE_MS = 5000
 OUTGOING_MAIL_KEPT = timedelta(days=30)
 MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
@@ -109,12 +114,17 @@ class MailRefused(MailError):
 
 class MailUnavailable(MailError):
     """No answer from the relay: it could not be reached, did not answer in time,
-    or the connection could not be secured. Or the limits' lock was not free.
+    or the connection could not be secured.
     `at_recipient`: once the relay had the recipient (RCPT, DATA)."""
 
     def __init__(self, *args: object, at_recipient: bool = False) -> None:
         super().__init__(*args)
         self.at_recipient = at_recipient
+
+
+class MailLimitsBusy(MailUnavailable):
+    """The limits' lock was not free, or was lost while held (LOCK_IDLE_MS), so the
+    relay was never asked."""
 
 
 class AtRecipient(Exception):
@@ -280,6 +290,7 @@ def reserve(
     try:
         with transaction.atomic(durable=True):
             time_out_lock_waits(connection, LOCK_WAIT_MS, transaction_only=True)
+            time_out_idling(connection, LOCK_IDLE_MS)
             with connection.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_xact_lock(%s)", [MAIL_LOCK])
             wait = wait_for_a_slot(database_clock(), organization)
@@ -289,11 +300,11 @@ def reserve(
                 recipient_domain=domain,
                 result=MailResult.SENDING if wait is None else MailResult.RATE_LIMITED,
             )
-    except OperationalError as exc:
-        if not lock_not_granted(exc):
+    except (OperationalError, InternalError) as exc:
+        if not (lock_not_granted(exc) or idled_too_long(exc)):
             raise
         log.warning("mail held back: the limits' lock was busy", extra={"kind": kind})
-        raise MailUnavailable("the mail limits' lock was busy") from exc
+        raise MailLimitsBusy("the mail limits' lock was busy") from exc
     if wait is not None:
         log.warning(
             "mail held back: over a limit",
@@ -308,12 +319,17 @@ def reserve(
 
 
 def wait_for_a_slot(
-    now: datetime, organization: Organization | None
+    now: datetime, organization: Organization | None, *, ahead: int = 0
 ) -> timedelta | None:
-    """How long until both limits have room again; None when they have it now."""
+    """How long until both limits have room again, once `ahead` other messages have
+    taken theirs; None when they have it now."""
     waits = [
         wait_in(
-            OutgoingMail.objects.all(), settings.PULSE_EMAIL_MAX_PER_MINUTE, MINUTE, now
+            OutgoingMail.objects.all(),
+            settings.PULSE_EMAIL_MAX_PER_MINUTE,
+            MINUTE,
+            now,
+            ahead,
         )
     ]
     if organization is not None:
@@ -323,6 +339,7 @@ def wait_for_a_slot(
                 limits_of(organization).emails_per_hour,
                 HOUR,
                 now,
+                ahead,
             )
         )
     full = [wait for wait in waits if wait is not None]
@@ -330,19 +347,26 @@ def wait_for_a_slot(
 
 
 def wait_in(
-    rows: QuerySet[OutgoingMail], limit: int, window: timedelta, now: datetime
+    rows: QuerySet[OutgoingMail],
+    limit: int,
+    window: timedelta,
+    now: datetime,
+    ahead: int = 0,
 ) -> timedelta | None:
     """Messages held back never count: retrying callers cannot keep a limit closed.
-    Full, it has room again when its limit-th newest message leaves the window."""
+    Full, it has room again when its limit-th newest message leaves the window, and
+    for one behind `ahead` others when as many more have left; a place they take
+    frees again a window later."""
     if limit < 1:
         return window
     counted = rows.filter(created_at__gt=now - window).exclude(
         result=MailResult.RATE_LIMITED
     )
     newest = counted.order_by("-created_at").values_list("created_at", flat=True)
-    for edge in newest[limit - 1 : limit]:
-        return max(edge + window - now, timedelta(seconds=1))
-    return None
+    windows, place = divmod(ahead, limit)
+    for edge in newest[limit - 1 - place : limit - place]:
+        return max(edge + (windows + 1) * window - now, timedelta(seconds=1))
+    return windows * window or None
 
 
 def record(row: OutgoingMail, result: MailResult, code: int | None) -> None:

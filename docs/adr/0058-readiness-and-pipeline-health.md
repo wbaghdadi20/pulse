@@ -158,8 +158,8 @@ destinations are all webhooks sees a stopped `deliveries` container.
 | Email and Slack only (the first fix) | no receiver of an organization's can move it | a stopped `deliveries` container is not seen while all due work goes to webhooks: never, on an installation with only webhooks |
 | **Pending heads of every kind, expired leases for email and Slack only**, chosen | a stopped container is seen whatever the destinations; a trickling receiver is not counted | a webhook stuck `sending` is not seen (Known limits) |
 
-A delivery rate limited by `deliveries_per_hour` is due at its slot, in the future, so
-it is not overdue. Ended deliveries (sent, failed, expired, skipped) never are.
+A delivery rate limited by `deliveries_per_hour` or a mail limit is due at its slot, in
+the future, so it is not overdue. Ended deliveries (sent, failed, expired, skipped) never are.
 
 ### Failing everywhere
 

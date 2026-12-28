@@ -131,6 +131,17 @@ def time_out_lock_waits(
         )
 
 
+def time_out_idling(connection: BaseDatabaseWrapper, timeout_ms: int) -> None:
+    """Until the transaction ends, Postgres ends this session, and frees its locks,
+    once the client leaves it idle that long between two statements."""
+    assert connection.in_atomic_block, "set_config(..., true) lasts one transaction"
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('idle_in_transaction_session_timeout', %s, true)",
+            [f"{timeout_ms}ms"],
+        )
+
+
 @contextmanager
 def statements_timed_out(
     connection: BaseDatabaseWrapper, timeout_ms: int
@@ -154,12 +165,7 @@ def statements_timed_out(
 
 def timed_out(exc: BaseException) -> bool:
     """Whether statement_timeout cancelled it, through Django's wrapping."""
-    cause: BaseException | None = exc
-    while cause is not None:
-        if isinstance(cause, errors.QueryCanceled):
-            return True
-        cause = cause.__cause__
-    return False
+    return _caused_by(exc, errors.QueryCanceled)
 
 
 def time_out_statements(connection: BaseDatabaseWrapper, timeout_ms: int) -> None:
@@ -205,9 +211,18 @@ def finished_within(connection: BaseDatabaseWrapper, seconds: float) -> Iterator
 def lock_not_granted(exc: BaseException) -> bool:
     """Whether a lock_timeout ended it. Django wraps the driver's error, and a
     management command wraps Django's."""
+    return _caused_by(exc, errors.LockNotAvailable)
+
+
+def idled_too_long(exc: BaseException) -> bool:
+    """Whether `time_out_idling` ended the session, through Django's wrapping."""
+    return _caused_by(exc, errors.IdleInTransactionSessionTimeout)
+
+
+def _caused_by(exc: BaseException, error: type[errors.Error]) -> bool:
     cause: BaseException | None = exc
     while cause is not None:
-        if isinstance(cause, errors.LockNotAvailable):
+        if isinstance(cause, error):
             return True
         cause = cause.__cause__
     return False

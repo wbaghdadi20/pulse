@@ -1407,7 +1407,10 @@ holds back another.
   subject and text, `Auto-Submitted: auto-generated`, and a `Message-ID` made from
   the delivery's id; an incident's ending answers its opening (`In-Reply-To`), so
   mail clients thread them. It counts against the mail limits ([docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail)):
-  over one, it waits for the next slot. A recipient refused for good fails it at
+  over one, it waits for its place, past its retry window too, and nothing counts as
+  tried: it ends no alert before `PULSE_DELIVERY_MAX_AGE_HOURS`, and leaves the hour's
+  600 attempts to the other destinations. 300 alerts at once to one mailbox take 2
+  hours at 100 mails an hour. A recipient refused for good fails it at
   once (`email_rejected`, the relay's words kept with every address removed); a relay that says "not now", or mail turned off, is
   retried within the window.
 - **At least once.** A receiver may get the same delivery twice (a worker
@@ -1476,8 +1479,8 @@ The owner and admins read it; a member gets `403`, and so does every API key
   not seen); while waiting, `next_attempt_at` (the next try), `retry_until` (the
   end of the retry window, once tried) and `expires_at` (when it is given up if
   no attempt starts before). `next_attempt_at` can be after `retry_until`: a
-  receiver's `Retry-After` past the window is waited for once, and the hourly limit
-  until it has room. `fallback` is always `false` until fallback routes exist. `monitor_id` names the monitor it is about, still
+  receiver's `Retry-After` past the window is waited for once, and the hourly
+  limits, of attempts and of mails, until they have room. `fallback` is always `false` until fallback routes exist. `monitor_id` names the monitor it is about, still
   once a purge removed the monitor; `content_purged_at` says when that purge
   removed what it said.
 - **Sending one again.** `POST /t/<slug>/deliveries/<id>/retry/` sends a `failed` or

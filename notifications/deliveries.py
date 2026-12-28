@@ -22,6 +22,7 @@ from django.conf import settings
 from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import Case, Exists, F, OuterRef, Q, QuerySet, Value, When
 
+from core import mail
 from core.db import (
     database_clock,
     lock_not_granted,
@@ -44,6 +45,7 @@ from .models import (
     DeliveryStatus,
     Destination,
     DestinationStatus,
+    DestinationType,
     Notification,
     Observed,
     Reason,
@@ -220,7 +222,7 @@ def _claim(
         delivery.save(update_fields=["next_attempt_at"])
         log.info("delivery_paced: %s", delivery.pk, extra=_about(delivery))
         return Refused.WAIT_PACING
-    slot = _hourly_slot(org, now)
+    slot = _hourly_slot(org, now) or _mail_slot(org, delivery, destination, now)
     if slot is not None:
         return _wait_for_a_slot(delivery, slot)
     limit = time_limit_s or attempt_time_limit_s(destination.type)
@@ -251,7 +253,8 @@ def _not_due(delivery: Delivery, now: datetime) -> Refused:
     much. Queued again for the time left on the database's clock, at least AGAIN_IN_S
     from now, never for an absolute time the worker may already think past; a repeat
     finds it in flight, ended or not due."""
-    wait_s = max((delivery.next_attempt_at - now).total_seconds(), AGAIN_IN_S)
+    left = delivery.next_attempt_at - now
+    wait_s = max(left.total_seconds(), AGAIN_IN_S)
     log.info(
         "delivery_not_due: %s until %s",
         delivery.pk,
@@ -338,6 +341,28 @@ def _hourly_slot(org: Organization, now: datetime) -> datetime | None:
         return None
     oldest = started.order_by("started_at").values_list("started_at", flat=True)
     return oldest[over] + HOUR
+
+
+def _mail_slot(
+    org: Organization, delivery: Delivery, destination: Destination, now: datetime
+) -> datetime | None:
+    """When a mail fits the mail limits; None when it fits now, or is no mail. Each
+    waits for a place of its own, behind the organization's older mails, so they do
+    not all wake for one. It looks again after an hour at the latest: the ones ahead
+    may have ended without a mail. A read, no lock: whoever loses the last place
+    between here and the send is put back (`_put_back`)."""
+    if destination.type != DestinationType.EMAIL or not mail.mail_on():
+        return None
+    if mail.wait_for_a_slot(now, org) is None:
+        return None
+    ahead = Delivery.objects.filter(
+        status=DeliveryStatus.PENDING,
+        destination__type=DestinationType.EMAIL,
+        pk__lt=delivery.pk,
+    ).count()
+    wait = mail.wait_for_a_slot(now, org, ahead=ahead)
+    assert wait is not None  # a limit that is full has no room for a later one
+    return now + min(wait, HOUR)
 
 
 def _wait_for_a_slot(delivery: Delivery, slot: datetime) -> Refused:
@@ -484,12 +509,7 @@ def _end_unsent(claimed: Claimed) -> None:
         gone = unusable(_destination_for_share(claimed.destination.pk))
         delivery = _still_sending(claimed)
         if delivery is not None and gone is not None:
-            DeliveryAttempt.objects.filter(
-                delivery=delivery, number=claimed.number
-            ).delete()
-            delivery.attempts -= 1
-            delivery.cycle_attempts -= 1
-            delivery.save(update_fields=["attempts", "cycle_attempts"])
+            _uncount(delivery, claimed.number)
             _end(delivery, DeliveryStatus.SKIPPED, gone)
             return
     log.info(
@@ -498,6 +518,16 @@ def _end_unsent(claimed: Claimed) -> None:
         claimed.number,
         extra=_about(claimed.delivery) | {"attempt": claimed.number},
     )
+
+
+def _uncount(delivery: Delivery, number: int) -> None:
+    """Nothing was tried: the attempt leaves no trace in the counts or the window."""
+    DeliveryAttempt.objects.filter(delivery=delivery, number=number).delete()
+    delivery.attempts -= 1
+    delivery.cycle_attempts -= 1
+    if delivery.cycle_attempts == 0:
+        delivery.cycle_started_at = None
+    delivery.save(update_fields=["attempts", "cycle_attempts", "cycle_started_at"])
 
 
 def _still_sending(claimed: Claimed) -> Delivery | None:
@@ -576,6 +606,9 @@ def record(
         destination = destination_for_update(claimed.destination.pk)
         delivery = _still_sending(claimed)
         now = database_clock()
+        if delivery is not None and outcome.held_back is not None:
+            _put_back(delivery, destination, claimed.number, now + outcome.held_back)
+            return DeliveryStatus(delivery.status)
         if delivery is None or not _finish_attempt(claimed, outcome, duration_ms, now):
             log.info(
                 "delivery_late_result_ignored: %s attempt %s",
@@ -589,6 +622,22 @@ def record(
         delivery.last_error = outcome.error
         _next_state(delivery, destination, outcome, now)
         return DeliveryStatus(delivery.status)
+
+
+def _put_back(
+    delivery: Delivery, destination: Destination, number: int, at: datetime
+) -> None:
+    """Pulse's own mail limits had no room after all: the delivery waits as one refused
+    by its claim does, or is skipped when its destination went meanwhile."""
+    _uncount(delivery, number)
+    gone = unusable(destination)
+    if gone is not None:
+        _end(delivery, DeliveryStatus.SKIPPED, gone)
+        return
+    delivery.status = DeliveryStatus.PENDING
+    delivery.lease_token = delivery.lease_expires_at = None
+    delivery.save(update_fields=["status", "lease_token", "lease_expires_at"])
+    _wait_for_a_slot(delivery, at)
 
 
 def destination_for_update(pk: int) -> Destination:
@@ -655,7 +704,7 @@ def _next_state(
         return
     assert delivery.cycle_started_at is not None
     window_end = delivery.cycle_started_at + window()
-    if now >= window_end:
+    if now >= window_end and not outcome.never_last:
         reason = (
             Reason.RECEIVER_AUTH_REFUSED
             if outcome.status_code in AUTH_REFUSALS
@@ -663,6 +712,8 @@ def _next_state(
         )
         _end(delivery, DeliveryStatus.FAILED, reason)
         return
+    if now >= window_end:
+        window_end = now + MAX_DELAY
     due = next_attempt_at(delivery.cycle_attempts, now, window_end, outcome.retry_after)
     delivery.status = DeliveryStatus.PENDING
     delivery.next_attempt_at = due

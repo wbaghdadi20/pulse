@@ -137,7 +137,10 @@ again 2 s later):
 9. `deliveries_per_hour` (600) attempts started in the last hour: due when the
    oldest leaves the hour (`last_error` `rate_limited`), past its retry window too
    (amended 2026-12-27, _The hourly limit delays, it never ends a delivery_).
-10. Otherwise `sending`, a new lease token, `attempts` and `cycle_attempts` up by
+10. A mail, and the installation's minute or the organization's hour of mails is full:
+    due when its own place frees, past its retry window too, nothing counted as tried
+    (added 2026-12-27, _The mail limits delay, they never end a delivery_).
+11. Otherwise `sending`, a new lease token, `attempts` and `cycle_attempts` up by
     one, the cycle's start set if unset, and the attempt row inserted.
 
 The attempt runs after the claim commits, outside any transaction: no row lock
@@ -232,6 +235,79 @@ the limit. Time in the queue, or with `deliveries`, `beat` or the broker down, c
 top.
 `rate_limited` stays a reason: rows ended that way are kept, and the previous release
 writes it.
+
+### The mail limits delay, they never end a delivery
+
+Added 2026-12-27. Until then a mail over a limit was an attempt that failed: it began
+the retry window, used one of the organization's 600 attempts an hour, and past the
+window ended the alert (`retry_window_ended`). Run through the delivery code on a pinned
+clock with one worker, a mail taking 0.5 s, the default limits (60 a minute, 100 an hour):
+
+| Alerts by mail | Before: lost, last sent, attempts | Now: lost, last sent, attempts | Claims that found no place, now |
+|---|---|---|---|
+| 300 at once, 1 mailbox | 100, 61 min, 560 | 0, 2.0 h, 300 | 420 |
+| 300, one a second, 1 mailbox | 101, 60 min, 503 | 0, 1.9 h, 300 | 327 |
+| 600 at once, 1 mailbox | 400, 61 min, 1,100 | 0, 5.0 h, 600 | 1,740 |
+| 150 at once, 150 mailboxes | 0, 60 min, 260 | 0, 60 min, 150 | 90 |
+
+"Last sent" is counted from the alert. In the 300, another organization's first alert,
+made 31 s after the storm began (the minute then full), left after 30 s; before, after 50 s.
+In the 600, a webhook alert of the same organization made after 5 minutes left at once;
+before, after 55 minutes.
+
+The claim reads both limits last, once the delivery could otherwise start, so a mail that
+waits holds no lease, no pacing and no attempt. A refusal by the relay or the recipient
+keeps its meaning: an attempt, retried in the window, the end after it.
+
+| Where the limits are read | Gives | Costs |
+|---|---|---|
+| At the send only, never ending the delivery | the fewest lines | each refusal an attempt: 760 for 300 mails, out of the 600 an hour the webhooks share |
+| Reserved in the claim's transaction | no place is ever lost between the two | the installation's one mail lock waits on, and is held with, an organization's locks; the reservation's foreign key locks the organization's row after its deliveries, an organization's restore the other way round, so the two can deadlock (read in the code, not reproduced) |
+| **Read in the claim, reserved at the send as before (chosen)** | no new lock; the mail lock held as briefly as before | two workers can both see the last place: the one that loses it is put back, its attempt row deleted and its counts as they were, or skipped if its destination went meanwhile |
+
+A mail lock busy for 2 s is no answer from a limit. It stays an attempt,
+`relay_unavailable`, which `/ready/pipeline` counts ([ADR 0058](0058-readiness-and-pipeline-health.md)):
+a lock that stays busy stops every mail. It is never the last one: past its window the
+delivery is tried again within 5 minutes.
+
+It counts in the organization's 600 an hour too, since it keeps a worker process for those
+2 s. Run on the pinned clock with one worker, the lock busy for 3 hours and a webhook alert
+of the same organization every 10 minutes:
+
+| Mails waiting | Counted (chosen): longest wait of a webhook, process time an hour | Not counted |
+|---|---|---|
+| 20 | none, 13 min | the same |
+| 60 | 26 min, 20 min | 1 min, 37 min |
+| 120 | 47 min, 20 min | 6 min, 60 min: one process does nothing else |
+
+Not counting them moves the cost from the organization's own webhooks to everyone's
+processes. What is cured instead is the cause: a worker that stopped with the lock loses it
+after 5 s ([ADR 0045](0045-outgoing-email.md), _Exact limits_). With 60 mails waiting that
+costs 3 tries, and the last is sent after 36 s.
+
+| When a waiting mail looks again | Gives | Costs |
+|---|---|---|
+| When the next place frees, all of them | the simplest; in a burst as good, its places freeing as fast as mails go | places spread over the hour each wake everyone: 3,240 claims in vain for 80 mails at 20 an hour, half the square of those waiting |
+| At its own place, however far | one claim in vain each | places counted behind mails that end without being sent (a deleted mailbox) stay unused, and the alerts behind them late by hours |
+| **At its own place, after an hour at the latest (chosen)** | an unused place is found within the hour | a claim for each hour a mail waits, when only its organization's hour is full: 200 in vain for the same 80 |
+
+Its own place: as many places on as the organization has older mails pending. The hour is
+the limit's own window. Claims in vain, measured on the pinned clock with one worker:
+
+| Workload | Claims in vain |
+|---|---|
+| One organization, its 100 places spread over the hour, 300 mails at once | 600 |
+| The same, 600 mails | 2,100 |
+| 20 organizations at once, 30 mails each: the installation's minute is full, no hour is | 2,700 in 10 min |
+| The same, 60 mails each | 11,400 in 20 min |
+
+With one organization a mail looks once an hour, at most 48 times: the claims in an hour
+grow with the mails waiting, their sum over a storm faster than its mails. With the
+minute full by several organizations, each counts only its own older mails, so their
+mails wake for the same places and look again about every minute: twice the mails, four
+times the claims, 9.5 for each mail in the last row. Before, the same 1,200 made 7,800
+attempts, which counted against each organization's 600. A claim in vain took 14 to 27 ms
+with up to 20,000 mails waiting.
 
 ### Which answers end at once (webhook)
 
@@ -380,7 +456,7 @@ refusal before the relay has the recipient, at the greeting, HELO, AUTH or MAIL 
 `core.mail`); a temporary refusal from RCPT on (`recipient_refused`, with its code);
 no relay (`relay_unavailable`), or no answer once it has the recipient
 (`recipient_unanswered`); and mail turned off (`mail_off`: the operator may turn it on
-within the window). A mail limit (`rate_limited`) waits for its slot. The step tells
+within the window). A mail limit is no attempt (_The mail limits delay, they never end a delivery_). The step tells
 the relay's failures from the recipient's, which `/ready/pipeline` needs (ADR 0058).
 
 **The installation's mail minute** (ADR 0045 left this to email destinations).
@@ -498,6 +574,7 @@ release drops the three columns and the stub (the contract half).
 - Past `deliveries_per_hour` every waiting delivery comes due at the same slot, and
   those that do not get it wait for the next one: a claim each. In the storm above
   with 300 deliveries and 12 minutes, 1,200 claims for 900 attempts.
+- 300 alerts at once to one mailbox take 2 hours, 600 take 5: a mail each, 100 an hour.
 - Retries to a receiver that is down use up the hour, so a new outage waits too, a
   working receiver's as well.
 - Order holds within one ordering key and destination only.
@@ -536,7 +613,7 @@ release drops the three columns and the stub (the contract half).
   retries hold back other alerts, and need a rule of their own.
 - A customer needs more than 2 deliveries of one organization at once: raise
   `concurrent_deliveries` for it once limits are stored per organization.
-- `rate_limited` email attempts of several organizations in one minute, or
+- `delivery_rate_limited` lines for mailboxes of several organizations in one minute, or
   password resets waiting on alert mail (`password reset not mailed` lines): account
   mail first (c), or a share of the minute per organization (d).
 - A paging channel is needed (one more strategy), or the delivery log,

@@ -114,6 +114,10 @@ class Outcome:
     status_code: int | None = None
     error: str = ""
     retry_after: timedelta | None = None
+    # Pulse's own mail limits stopped it before the relay: how long until it may go.
+    held_back: timedelta | None = None
+    # Retried in every case: never the delivery's last try.
+    never_last: bool = False
 
 
 @dataclass(frozen=True)
@@ -449,7 +453,11 @@ class Email:
             return Outcome(
                 AttemptOutcome.ERROR,
                 error=SendError.RATE_LIMITED,
-                retry_after=exc.retry_after,
+                held_back=exc.retry_after,
+            )
+        except mail.MailLimitsBusy:
+            return Outcome(
+                AttemptOutcome.ERROR, error=SendError.RELAY_UNAVAILABLE, never_last=True
             )
         except mail.MailUnavailable as exc:
             return unanswered(
