@@ -648,3 +648,30 @@ def test_the_off_site_template_names_only_variables_the_backup_service_reads():
     assert {f"PULSE_BACKUP_OFFSITE_{name}" for name in backup["OFFSITE_OWN"]} <= shown
     for other in (".env.example", ".env.production.example"):
         assert not OFFSITE_VARIABLES.search((ROOT / other).read_text())
+
+
+def test_the_index_of_decision_records_says_what_each_record_says():
+    """ARCHITECTURE.md, "Every record": number, title, and what later replaced a part."""
+    rows = []
+    for path in sorted((ROOT / "docs/adr").glob("*.md")):
+        text = path.read_text()
+        number = path.name[:4]
+        title = text.partition("\n")[0].removeprefix(f"# {int(number)}. ")
+        status = re.search(r"^- Status: (\w+)", text, re.M)
+        assert status, f"{path.name} has no status"
+        replaced = r"^ *> Replaced on [\d-]+ by \[ADR (\d{4})\]"
+        by = re.findall(replaced, text, re.M)
+        assert len(by) == text.count("> Replaced"), (
+            f"{path.name}: a note in another form"
+        )
+        note = f"; replaced in part by {', '.join(sorted(set(by)))}" if by else ""
+        rows.append(
+            f"| [{number}](docs/adr/{path.name}) | {title} "
+            f"| {status[1].capitalize()}{note} |"
+        )
+
+    index = re.findall(
+        r"^\| \[\d{4}\]\(docs/adr/.*$", (ROOT / "ARCHITECTURE.md").read_text(), re.M
+    )
+
+    assert index == rows
