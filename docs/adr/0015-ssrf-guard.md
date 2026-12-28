@@ -69,6 +69,9 @@ trick reaches the metadata address that hands out the server's credentials.
 - `PULSE_WEBHOOK_URL` is not guarded. It is private too, but it comes from
   configuration, not from a user.
 
+  > Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): that setting is gone. A destination's URL
+  > comes from a user and passes the same guard as a check's.
+
 ## Consequences
 
 - **Redirects:** a monitor of a URL that redirects records the 3xx and is "down"
@@ -93,6 +96,8 @@ trick reaches the metadata address that hands out the server's credentials.
   where a client that tried both would succeed.
 - `getaddrinfo` has no timeout. A slow resolver holds an API worker for as long as
   the system resolver waits; the rate limit bounds how often.
+
+  > Since 2026-12-26 a request waits at most 2 s for a name (amendment of that day).
 - Scanning *public* addresses through Pulse is still possible. That is what an
   uptime monitor does.
 - A monitor that starts resolving to an internal address fails its checks with

@@ -114,6 +114,8 @@ still to come, and each needs documenting when it is built.
   answers of the whole test suite against the schema (only the schema tests' own
   21 calls are).
 
+  > Decided on 2026-12-10: no versioned URLs ([ADR 0041](0041-releases-that-stay-compatible.md)).
+
 ## When to revisit
 
 - A generated client, or a customer's tools, read the schema: then it is a contract

@@ -126,6 +126,9 @@ line, where the CI image smoke and the release drill read it. The token is never
 logged, never in the operator log or the audit log. Sending it by email is ticket
 56's: while mail is off the command keeps printing it.
 
+> Replaced on 2026-12-14 by [ADR 0050](0050-mail-that-carries-a-token.md) wherever mail is on: Pulse
+> mails the token and the command does not print it.
+
 ## Decision
 
 D1 to D8 as chosen above. The commands are operator acts outside any organization,

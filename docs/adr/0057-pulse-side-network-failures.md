@@ -147,6 +147,9 @@ Chosen: (a). In coverage, an hourly row is a result only when `checks > 0`, and 
 raw check only when its outcome is not `invalid`; the covering index carries
 `outcome`, so both are still answered from the index.
 
+> Replaced on 2026-12-26 by [ADR 0065](0065-reports-by-time.md), part 2: coverage is a share of time,
+> and an invalid check's time is unknown.
+
 ### Two releases (D6)
 
 The previous release reads every outcome but `down` as a pass: `verdict.passed` is

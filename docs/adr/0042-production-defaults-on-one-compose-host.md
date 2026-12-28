@@ -96,11 +96,16 @@ development and CI over plain HTTP.
 - No proxy configuration is shipped, since which proxy is not decided. docs/DEPLOY.md "TLS in front of Pulse" says what any
   proxy must do and how to check it.
 
+  > Replaced on 2026-12-14 by [ADR 0053](0053-deployment-artefact.md): Caddy is shipped, off by default, with
+  > `compose.release.yaml` as the production overlay.
+
 ### 5. No email backend
 
 Pulse sends no email (ADR 0040). The console backend is removed; Django's default (SMTP) is never called.
 Rejected: silencing `mail.E001` (it would declare a development backend fit for production) and the dummy backend
 (also `mail.E001`).
+
+> Replaced on 2026-12-11 by [ADR 0045](0045-outgoing-email.md): Pulse sends email through the operator's relay.
 
 ### 6. The alert receiver has no default
 
@@ -109,6 +114,8 @@ alert later against a `catcher` that is not there. Rejected: a system check that
 off (a rule tied to one host name, and tests, CI and the load test run with `DEBUG` off), and an empty default that
 skips delivery (an alert behaviour change). Cost: a `.env` from before 2026-12-07 lacks the line. A new required
 variable is a MINOR version while Pulse is 0.x.
+
+> Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): the variable is gone, alerts go to each organization's destinations.
 
 ### 7. catcher and flaky in the Compose profile `demo`
 

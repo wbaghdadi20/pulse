@@ -90,6 +90,9 @@ one in globex: the lines carried the request id only.
   adds it as `organization` when it is set. The slug, not the schema name: it is
   what customers and operators see in URLs. `orgs.slugs.slug_of` derives it from
   the schema name (`org_` removed, `_` back to `-`), so no query.
+
+  > Replaced on 2026-11-27 by [ADR 0033](0033-organization-identity-and-slug-lifecycle.md):
+  > lines carry the organization's public id and its slug, and `slug_of` is gone.
 - Set by the tenant middleware for `/t/<slug>/`, by every task from the schema its
   message names (`orgs.worker.OrganizationTask`), and by `in_each_organization` for
   each pass, a pass's failure line included.

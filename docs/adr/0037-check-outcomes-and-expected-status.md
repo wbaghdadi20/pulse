@@ -189,6 +189,9 @@ max(N, M) checks, whatever they were:
   never stored or shown (Q4). The breakdown of ADR 0038 is the first answer that
   shows names.
 - **`blocked` stays `down`.** `invalid` is defined here and not built.
+
+  > Since 2026-12-14 every reader leaves an `invalid` check out; nothing writes one yet
+  > ([ADR 0057](0057-pulse-side-network-failures.md)).
 - **The expected status (decided, Q4).** `expected_status` becomes
   `{"classes": [...], "codes": [...]}`, stored as `expected_status_classes`
   (`2xx` to `5xx`) and `expected_status_codes` (200 to 599, at most 20, never
@@ -210,6 +213,10 @@ max(N, M) checks, whatever they were:
   maintenance checks / checks is shown next to every `uptime_percent` (the
   uptime endpoint, the status page, the breakdown). The share of slow answers is
   ADR 0038's `slow_percent`.
+
+  > Replaced on 2026-12-26 by [ADR 0065](0065-reports-by-time.md), part 2: shares of the
+  > time the checks stand for, not of their number. What counts as up and what is left out
+  > stay.
 - **The roll-up**: `failures` counts `down` checks, which is what "not ok" meant;
   new `degraded`, `maintenance_checks`, `maintenance_failures` and
   `maintenance_degraded` counts sit next to it ([ADR 0024](0024-check-retention.md), ADR 0038).

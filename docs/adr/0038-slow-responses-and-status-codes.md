@@ -134,6 +134,9 @@ How the breakdown counts codes the standard calls invalid (question Q4, decided)
 | `availability` | `down` | N failing in a row | M passing in a row |
 | `latency` | `degraded`, with `down` checks left out | N in a row, only while a threshold is set | M `up` in a row |
 
+> Since 2026-12-25 intermittent failures and slow answers open an incident too, and an
+> incident decides at its opening how many passes end it (amendment of that day).
+
 - **The latency rule leaves `down` checks out.** A `down` check in the window
   leaves it fewer answers to judge: with N at least M (the defaults, 3 and 2),
   fewer than N, so no latency incident opens until that check has left the
@@ -162,6 +165,8 @@ How the breakdown counts codes the standard calls invalid (question Q4, decided)
   before still sets `state`, which Pulse computes.
   The status description and the `state` help text say, from then on, that
   values may be added; they say nothing of it today.
+
+  > Since 2026-12-14 `unknown` is built ([ADR 0047](0047-truthful-status.md)).
 - **Each hourly row also keeps** `degraded` (a count), `status_counts`
   (`{"200": 57, "503": 3}`), `error_counts` (`{"timeout": 2}`) and
   `passing_latency_buckets` (`up` and `degraded` checks only), filled by the same

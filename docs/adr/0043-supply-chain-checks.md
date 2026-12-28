@@ -162,6 +162,9 @@ something signs with the key; a test fails the day something does.
   upstream Postgres and Redis images compose runs (we do not build them; on
   2026-12-10 `postgres:16` had 35 fixable High). Production Postgres and Redis
   are decided with the deployment artefact.
+
+  > Replaced on 2026-12-14 by [ADR 0053](0053-deployment-artefact.md): the upstream images
+  > production runs are scanned every week.
 - CI's service containers and the pre-commit hooks are pinned by tag.
 - Pinning `anchore/scan-action` does not pin the scanner: at run time it downloads
   Grype's install script and the v0.122.1 release from GitHub by tag, checked

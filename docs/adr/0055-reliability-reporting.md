@@ -418,6 +418,9 @@ Over 500 monitors, 30 days took 0.25 s and 90 days 0.4 s on a development laptop
 
 - Availability is by checks, not time; a team's figure is a mean of monitors;
   incident time is in monitor-seconds.
+
+  > Replaced on 2026-12-26 by [ADR 0065](0065-reports-by-time.md), part 2: availability is
+  > by time.
 - p95 latency is read from buckets, within 5% (ADR 0024).
 - Days and months are UTC.
 - Team periods that ended before the horizon are deleted (part 2). An incident

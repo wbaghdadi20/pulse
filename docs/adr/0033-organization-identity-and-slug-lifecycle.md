@@ -162,7 +162,11 @@ unique field to a table with rows); then each schema renamed with `ALTER SCHEMA
   worker empty its queue before `make down`. Cached status pages (15 s) and locks
   (90 s) under old names expire by themselves.
 
+  > Since 2026-12-15 a sweep queues waiting alerts again ([ADR 0062](0062-unsent-deliveries.md)).
+
 ### Rollback, and its limits
+
+> Since v0.2.0 this is no longer a way back (amendment of 2026-12-17).
 
 A public id never changes, so a rollback may cross the rename and not, once
 anything outside Pulse holds public ids, the public id's own migrations. Two

@@ -47,6 +47,9 @@ binary's Go standard library, the same version is built from source in a pinned
 `golang` stage (Go's checksum database checks the module); no Grype exception is
 added for it.
 
+> Replaced on 2026-12-17 by [ADR 0043](0043-supply-chain-checks.md): that case came, and the image
+> builds restic from its source.
+
 ### Where the copies go: the operator's choice
 
 Pulse never chooses a vendor, provider or platform for the copies (the owner,

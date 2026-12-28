@@ -36,9 +36,18 @@ a TTL from `PULSE_STATUS_CACHE_SECONDS` (default 15, 0 turns it off). What is
 cached is the page as data, after the queries and before JSON rendering: the
 queries are the cost.
 
+> Replaced on 2026-11-20 by [ADR 0026](0026-schema-per-tenant.md): one page and one key for each
+> organization.
+>
+> Replaced on 2026-12-14 by [ADR 0048](0048-soft-deleted-monitors.md): the key also names the
+> release, `status:page:<release>`.
+
 `open_incident_for` and `resolve_incident` call `status_page.invalidate()`, which
 deletes the key on commit. Before commit a concurrent request would rebuild the
 page from the old rows and cache that for another full TTL.
+
+> Since 2026-12-27 an incident drops the page only when its monitor is public (amendment of
+> that day).
 
 The cache is Django's Redis backend on database 1. The broker stays on database
 0, so clearing the cache cannot drop queued tasks.

@@ -54,6 +54,9 @@ For the reference from a tenant row (a monitor) to a person, decided in the Tena
   letter first, not reserved. No underscore, so the schema name (`org_` and the slug
   with `_` for `-`) is never two slugs' nor a schema that is not an organization's.
   SQL that names a schema, table or constraint uses `psycopg.sql.Identifier`.
+
+  > Replaced on 2026-11-27 by [ADR 0033](0033-organization-identity-and-slug-lifecycle.md): a
+  > schema is `org_` and the organization's integer id. The slug is only its name in URLs.
 - **Signup** (`accounts.services.signup`) creates the user, the organization (row
   and cloned schema) and the owner's membership in one transaction: DDL is
   transactional, so a failure at any step leaves no account, row or schema.
@@ -93,6 +96,9 @@ With these changes to the library's defaults:
    template's applied tenant migrations equal those on disk, `TemplateNotReady`, a
    503 with `Retry-After: 30`, its detail logged only. An advisory lock, exclusive in
    `migrate_template` and shared by clones, keeps them apart. `NODATA` copies no row.
+
+   > Replaced on 2026-12-10 by [ADR 0041](0041-releases-that-stay-compatible.md): a template
+   > at most one release ahead of the code, fully migrated, is cloned too.
 4. **Pulse's own middleware** (`orgs.middleware.TenantMiddleware`): slug to schema
    name cached in the process, nothing else (not the organization's id: a slug
    freed by a deletion must not let its old members in; replaced by _Amended

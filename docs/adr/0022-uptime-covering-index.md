@@ -48,6 +48,9 @@ latency_ms)` replaces `checks_monitor_checked_idx`. It has the same key
 columns, so everything that used the old index uses the new one, and there is
 still one index on the table.
 
+> Replaced on 2026-12-02 by [ADR 0037](0037-check-outcomes-and-expected-status.md): the index is
+> `checks_monitor_checked_outcome`, with the outcome and the maintenance mark in place of `ok`.
+
 `uptime.aggregates()` counts `*` instead of `id`. `id` is never null, so the
 number is the same, but `id` is not in the index and asking for it sent
 Postgres back to the table for every row.

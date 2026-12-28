@@ -31,6 +31,9 @@ constraint fired (`core.db.violated_constraint`) and raises the matching domain
 error. Any other integrity error is re-raised. The serializers' automatic
 uniqueness validators are switched off so there is one source of truth.
 
+> Replaced on 2026-11-20 by [ADR 0026](0026-schema-per-tenant.md): a monitor's name is unique in
+> its organization (`uq_monitor_name`), not per owner.
+
 Rules about a single row (ranges, enum values) cannot race. They are validated
 at the API boundary by model validators and are not duplicated as `CHECK`
 constraints. (Replaced for new rules by the amendment of 2026-12-07, which lists

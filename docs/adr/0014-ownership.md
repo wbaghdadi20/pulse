@@ -39,6 +39,13 @@ needs an owner, and every path to a monitor has to respect it.
   cached page on commit ([ADR 0009](0009-status-page-cache.md), amended 2026-12-27).
 - Celery tasks load monitors by id without an owner: they act for the system.
 
+> Replaced on 2026-12-02 by [ADR 0036](0036-visibility-inside-an-organization.md): every
+> member of an organization reads every monitor, and each write checks the caller's role.
+> The owner became the assignee on 2026-11-20, then the contact, who has no right from it.
+>
+> Replaced on 2026-11-20 by [ADR 0026](0026-schema-per-tenant.md): a monitor belongs to its
+> organization, names are unique in it, and each organization has its own status page.
+
 ## Consequences
 
 - The owner is a required argument, so a new view that forgets it fails type

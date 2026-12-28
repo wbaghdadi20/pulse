@@ -57,6 +57,8 @@ backstop.
 - `latency_ms` is still the time to the complete response, or to giving up.
 - The body is collected in memory with no size cap. A very large response is
   read in full, up to the deadline.
+
+  > Since 2026-12-14 at most 1 MiB is read, decompressed (amendment of that day).
 - Alert delivery is unchanged: `PULSE_WEBHOOK_TIMEOUT_S` per wait, then retries.
 
 ## Amended 2026-12-02: an answer after `timeout_s` is a timeout ([ADR 0037](0037-check-outcomes-and-expected-status.md))

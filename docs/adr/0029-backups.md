@@ -286,6 +286,9 @@ at the same commit.
 checkout. Without it a release host kept the first `backup` image it built, and
 fixes to `backup.py` never reached it.
 
+> Replaced on 2026-12-14 by [ADR 0053](0053-deployment-artefact.md): the second option, a published
+> `pulse-backup`.
+
 The values given on the command line (`FILE`, `ORG_ID`, `DIR`, `CONFIRM`) were
 put inside `'...'` or `"..."`, so a quote in one ran as shell.
 

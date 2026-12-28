@@ -164,6 +164,9 @@ system. Redis has no `maxmemory`: the queue must never evict, so past its limit 
 append-only file, losing at most about a second (ADR 0042). A worker killed at its limit loses its running check
 and can leave an alert `pending` (README, _When the worker is killed anyway_).
 
+> Since 2026-12-15 no alert stays behind that way: a delivery left `pending`, or `sending` by a killed
+> `deliveries`, is queued again within minutes ([ADR 0062](0062-unsent-deliveries.md)).
+
 ### D6. A TLS proxy shipped, off by default, its certificate authority the operator's choice
 
 | Option | Gives | Costs |
@@ -245,6 +248,8 @@ _To do at handover_, and it is a known limit until it is done.
   host (D6); `docs/DEPLOY.md`, _The proxy check_, step 4 checks it.
 - Postgres has no memory limit. A container killed at its limit restarts; a worker loses its running check and can
   leave an alert `pending`; Redis loses about a second of queue.
+
+  > Since 2026-12-15 no alert stays behind that way ([ADR 0062](0062-unsent-deliveries.md)).
 - Upstream postgres, redis and caddy can carry fixable Highs Pulse cannot fix; the weekly scan comments on its
   `image-scan` issue every week until upstream ships a fix, seen by whoever watches the repository's issues.
 - The memory defaults come from one machine and one load, and the worker's grew during the measurement; another

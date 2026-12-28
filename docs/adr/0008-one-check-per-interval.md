@@ -68,6 +68,9 @@ was missed, the grid restarts from now; missed checks are not replayed. A queued
 **Lock.** `run_check` takes `lock:monitor:<id>` before checking and skips if it
 is held.
 
+> Replaced on 2026-11-20 by [ADR 0026](0026-schema-per-tenant.md): the key names the schema too,
+> `lock:<schema>:monitor:<id>`.
+
 - `SET ... NX EX` tests and sets in one command. A separate "is it locked?" and
   "lock it" would let two workers both see "free".
 - The value is a random token. Release is a Lua script that deletes the key only

@@ -35,6 +35,9 @@ that can run twice. `send_alert` can: it stops unless the row is still `pending`
 and the receiver drops a repeat by its `alert_id` (ADR 0006). `run_check` is safe
 for a different reason: the lock and the expiry stop the second run.
 
+> Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): `send_alert` became `send_delivery`, which
+> claims its delivery under a lease, and a receiver drops a repeat by its `webhook-id`.
+
 ## Decision
 
 - Acknowledgement stays early.
@@ -67,6 +70,8 @@ Measured with `flaky` answering after 20 s, stopping the worker 5 s into a check
   better repair than late acknowledgement: it also covers the broker being down
   when the alert was committed, which late acknowledgement does not, and it does
   not wait an hour. Not built (ADR 0006).
+
+  > Built on 2026-12-15: [ADR 0062](0062-unsent-deliveries.md).
 
 ## Amended 2026-12-14: deliveries ([ADR 0054](0054-delivery-per-destination.md))
 
