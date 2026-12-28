@@ -131,6 +131,7 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
 - Runbooks list exact, complete commands (never shortened with `...`), tried before they are written down, and say
   where each is typed and what each part does (`{api|worker}` where several containers work). Steps someone runs
   live use `make` targets, with the undo next to every step that changes state.
+- A PR that changes a file in a skill's `metadata.sources` updates the skill where it is no longer right.
 
 ## Workflow and reviews
 
@@ -174,7 +175,3 @@ code, its comments, docs and test data, commit messages, branch and file names, 
 Agents: `pulse-planner` (writes an implementation contract), `pulse-reviewer` and `pulse-security-reviewer`
 (independent reviews at a commit). Claude Code's built-in Explore and Plan subagents don't load this file: use Explore
 only to find things, plan with `pulse-planner`, and put any rule they need in their prompt.
-
-Upkeep: a skill's `metadata.sources` lists the files it describes. It is stale when
-`git log --oneline <verified-at>..origin/main -- <sources>` prints anything. A PR that changes a listed source
-updates that skill in the same PR.
