@@ -180,7 +180,29 @@ info:
     every request to a webhook or Slack destination, `User-Agent: Pulse-Webhook`. The values
     hold no version and do not change between releases, so a firewall rule or a log filter
     can match them whole. Anyone can send the same header: use it to filter, never to
-    trust. What proves a webhook is Pulse's is its `X-Pulse-Signature`.
+    trust. What proves a webhook is Pulse's is its signature.
+
+    ## Receiving webhooks
+
+    Each request to a webhook destination is signed as
+    [Standard Webhooks](https://www.standardwebhooks.com/) says, with the headers
+    `webhook-id`, `webhook-timestamp` and `webhook-signature`. Check it with a library of that
+    name, the destination's `secret` and the raw body; then check that the body's
+    `organization_id` is the one the secret belongs to, and drop a repeat by its `webhook-id`.
+    The README, _Receiving alerts_, has the code.
+
+    A receiver written for v0.2.0 changes in this order:
+
+    1. Before the upgrade: check a request that has `webhook-signature` as above, with the new
+       secret only. Keep the old check, `X-Pulse-Signature` with `PULSE_WEBHOOK_SECRET`, for a
+       request that has none.
+    2. Right after it: make the destination, `POST /t/{slug}/destinations/`. Store its `secret`,
+       shown this once, and the `organization_id` of `GET /t/{slug}/` in the receiver.
+    3. Send a test, `POST /t/{slug}/destinations/{id}/ping/`.
+    4. Once a rollback is ruled out: remove the old check and the old secret.
+
+    `docs/upgrade/from-v0.2.0.md`, _Webhook receivers_, has each step's commands, one function
+    that takes both releases, and what else changed in a request.
 
     ## Compatibility
 
@@ -192,7 +214,9 @@ info:
     removed is marked `deprecated` here, and its successful answers carry
     `Deprecation` (RFC 9745) and `Link: <...>; rel="deprecation"`. Once its removal
     date is decided, at least 90 days and one release after the deprecation, it is in
-    `x-sunset` and in a `Sunset` header (RFC 8594). The README, _API_,
+    `x-sunset` and in a `Sunset` header (RFC 8594). A change to a webhook's body, headers or
+    signature that breaks a receiver is announced in the release notes with the same notice
+    from 1.0.0 on; before that, the upgrade notes say what to do. The README, _API_,
     _Compatibility_, has the whole promise.
 
     ## Not described here
@@ -10859,7 +10883,7 @@ paths:
                       since: '2026-12-14T09:00:01Z'
                       observed_at: '2026-12-14T09:40:12Z'
                       reason: null
-                    secret: whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+                    secret: whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=
                   summary: A webhook
                 ASlackChannel:
                   value:
@@ -16001,8 +16025,9 @@ components:
           type: string
           nullable: true
           readOnly: true
-          description: 'Webhook only, null otherwise: the key of the `X-Pulse-Signature`
-            HMAC. Pulse keeps it sealed and never shows it again: store it now.'
+          description: 'Webhook only, null otherwise: the secret its requests are
+            signed with, as a Standard Webhooks library takes it. Pulse keeps it sealed
+            and never shows it again: store it now.'
       required:
       - created_at
       - health

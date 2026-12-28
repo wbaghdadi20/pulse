@@ -76,10 +76,12 @@ smoke() {
     --catcher "$catcher_url" --catcher-checked http://catcher:8001
 }
 
-# One catcher for the whole drill: alerts of every phase land in its inboxes.
+# One catcher for the whole drill: alerts of every phase land in its inboxes. Releases
+# before the Standard Webhooks format sign the body alone.
 docker build --quiet --tag compat-catcher "$here/../catcher" >/dev/null
 docker run --detach --name compat-catcher --network "$network" --network-alias catcher --publish 127.0.0.1:8001:8001 \
-  --env CATCHER_DATA=/tmp/catcher.json compat-catcher uvicorn main:app --host 0.0.0.0 --port 8001 >/dev/null
+  --env CATCHER_DATA=/tmp/catcher.json --env CATCHER_BODY_SIGNATURES=1 \
+  compat-catcher uvicorn main:app --host 0.0.0.0 --port 8001 >/dev/null
 curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 "$catcher_url/" >/dev/null
 
 echo "== seed on $base (${SECONDS} s)"

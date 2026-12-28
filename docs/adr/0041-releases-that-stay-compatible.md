@@ -236,10 +236,17 @@ proved yet: the first pull request after v0.2.0 is tagged does (Known limits).
    new response fields, new error answers for new input; clients ignore fields they
    do not know. Breaking: removing or renaming an endpoint, field or enum value; a
    new required request field; a narrower range; a changed type, status, error
-   shape, authentication or order of answers; a changed alert webhook payload.
+   shape, authentication or order of answers; a change to an alert webhook's
+   payload, headers or signature that breaks a receiver.
 3. **Deprecation is a minimum, not a date.** At least 90 days and one release
    between the release that deprecates and the one that removes; removal is
-   decided from measured use, never automatic. A deprecated operation is marked with
+   decided from measured use, never automatic. One exception, decided
+   2026-12-28: v0.3.0 replaces v0.2.0's webhook signature without notice, because every
+   v0.2.0 receiver must take a new secret at that upgrade anyway, so sending the old
+   signature beside the new one would keep none of them working
+   ([ADR 0074](0074-standard-webhooks.md)). For webhooks the 90 days are a promise from
+   1.0.0 on; before that, a change that breaks a receiver is marked and the upgrade notes
+   say what to do. A deprecated operation is marked with
    `core.deprecation.deprecated(since=..., link=...)`: `deprecated: true` in the
    schema and, on its answers below 400, `Deprecation: @<seconds>` and
    `Link: <link>; rel="deprecation"`. Once removal is decided, `sunset=` (at least

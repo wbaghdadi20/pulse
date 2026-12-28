@@ -373,7 +373,7 @@ demo-fix: ## Start shop's Redis again
 	$(SHOP) start shop-redis
 
 demo-alerts: ## What the catcher's inboxes received, newest first: webhooks (alerts and destination tests) with their signatures, Slack lines
-	@curl -s localhost:8400/ | python3 -c 'import json, sys; about = lambda b: (b["monitor"], "incident_state=%s" % b.get("incident_state", "-")) if "monitor" in b else ("destination=%s" % b["destination_id"],); [print(a["received_at"][11:19], a["inbox"], *((a["body"]["event"], *about(a["body"]), "signature=%s..." % a["headers"]["x-pulse-signature"][:16]) if "event" in a["body"] else (a["body"]["text"],)), sep="  ") for a in json.load(sys.stdin)]'
+	@curl -s localhost:8400/ | python3 -c 'import json, sys; about = lambda b: (b["monitor"], "incident_state=%s" % b.get("incident_state", "-")) if "monitor" in b else ("destination=%s" % b["destination_id"],); [print(a["received_at"][11:19], a["inbox"], *((a["body"]["event"], *about(a["body"]), "signature=%s..." % a["headers"]["webhook-signature"][:16]) if "event" in a["body"] else (a["body"]["text"],)), sep="  ") for a in json.load(sys.stdin)]'
 
 loadtest-up: ## Run api as it is load-tested: make loadtest-up WORKERS=8. Undo: make loadtest-down
 	$(development_only)

@@ -1,0 +1,119 @@
+{
+  "secrets": {
+    "current": "whsec_cHVsc2UtdGVzdC12ZWN0b3ItY3VycmVudC1zZWNyZXQ=",
+    "next": "whsec_cHVsc2UtdGVzdC12ZWN0b3ItYW5vdGhlci1zZWNyZXQ=",
+    "URL-safe": "whsec_-__7__v_-__7__v_-__7__v_-__7__v_-__7__v_-_8",
+    "URL-safe, rewritten": "whsec_+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+/8="
+  },
+  "id": "c2a9e6d4-71b8-4f35-b0de-64f1a7c95d20",
+  "timestamp": 1798333200,
+  "body": "{\"attempt\":1,\"delivery_id\":\"c2a9e6d4-71b8-4f35-b0de-64f1a7c95d20\",\"event\":\"incident.resolved\",\"monitor\":\"café\",\"version\":1}",
+  "signed": [
+    {
+      "name": "one secret",
+      "secrets": [
+        "current"
+      ],
+      "headers": {
+        "webhook-id": "c2a9e6d4-71b8-4f35-b0de-64f1a7c95d20",
+        "webhook-timestamp": "1798333200",
+        "webhook-signature": "v1,Q+O2v5uyTN/T5XS1sbPSXQriFwsA6NKD+A3pddfk6Bs="
+      }
+    },
+    {
+      "name": "two secrets",
+      "secrets": [
+        "next",
+        "current"
+      ],
+      "headers": {
+        "webhook-id": "c2a9e6d4-71b8-4f35-b0de-64f1a7c95d20",
+        "webhook-timestamp": "1798333200",
+        "webhook-signature": "v1,Lh7HqDaUeFb2lp+ya+niFABQVezv8xmpMYvf6SCXF4M= v1,Q+O2v5uyTN/T5XS1sbPSXQriFwsA6NKD+A3pddfk6Bs="
+      }
+    },
+    {
+      "name": "a secret made in URL-safe base64",
+      "secrets": [
+        "URL-safe"
+      ],
+      "headers": {
+        "webhook-id": "c2a9e6d4-71b8-4f35-b0de-64f1a7c95d20",
+        "webhook-timestamp": "1798333200",
+        "webhook-signature": "v1,bz6iB5L7lDzr1zymVpCSbyobzS7Rkv7K2v1/KIqOnBk="
+      }
+    }
+  ],
+  "received": [
+    {
+      "name": "as sent",
+      "signed": "one secret",
+      "secret": "current",
+      "accepted": true
+    },
+    {
+      "name": "300 s later",
+      "signed": "one secret",
+      "secret": "current",
+      "seconds_later": 300,
+      "accepted": true
+    },
+    {
+      "name": "301 s later",
+      "signed": "one secret",
+      "secret": "current",
+      "seconds_later": 301,
+      "accepted": false
+    },
+    {
+      "name": "an hour later under a new time",
+      "signed": "one secret",
+      "secret": "current",
+      "seconds_later": 3600,
+      "headers": {
+        "webhook-timestamp": "1798336800"
+      },
+      "accepted": false
+    },
+    {
+      "name": "a changed body",
+      "signed": "one secret",
+      "secret": "current",
+      "body": "{\"attempt\":1,\"delivery_id\":\"c2a9e6d4-71b8-4f35-b0de-64f1a7c95d20\",\"event\":\"incident.opened\",\"monitor\":\"café\",\"version\":1}",
+      "accepted": false
+    },
+    {
+      "name": "another id",
+      "signed": "one secret",
+      "secret": "current",
+      "headers": {
+        "webhook-id": "5f0f7a52-3c1e-4d0b-8a57-9d3f2b6c1e84"
+      },
+      "accepted": false
+    },
+    {
+      "name": "another secret",
+      "signed": "one secret",
+      "secret": "next",
+      "accepted": false
+    },
+    {
+      "name": "two signatures, the receiver on the new secret",
+      "signed": "two secrets",
+      "secret": "next",
+      "accepted": true
+    },
+    {
+      "name": "two signatures, the receiver still on the old secret",
+      "signed": "two secrets",
+      "secret": "current",
+      "accepted": true
+    },
+    {
+      "name": "a URL-safe secret rewritten by the receiver",
+      "signed": "a secret made in URL-safe base64",
+      "secret": "URL-safe, rewritten",
+      "accepted": true
+    }
+  ]
+}

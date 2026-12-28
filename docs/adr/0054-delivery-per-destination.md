@@ -633,12 +633,69 @@ A mail to the owner was left out: mail can be off, and it needs a rule on how of
 Refusing a monitor while there is no destination was left out too: it would break
 every script that makes the monitors first.
 
+## Signed time and version
+
+Added 2026-12-26. A signature over the body alone says who made it, not when: a
+captured "resolved" sent again during a real outage still verified, for ever. And no
+body said which format it had.
+
+**What is signed**, and in which headers, is [ADR 0074](0074-standard-webhooks.md)'s: the
+delivery's id, the attempt's time and the body, as Standard Webhooks says.
+
+- **The receiver enforces the window.** Only it knows its clock and its tolerance. The
+  README's guide and the catcher use 300 s ("Why 300 s and 7 days", below).
+- **Every attempt is signed again**, so a retry an hour later is not stale.
+- **The time is the attempt's**, read once from the database's clock at the claim, not
+  read again at the signature. The whole attempt ends within its hard limit, 2T + 5 s, so
+  the time is at most that old when the request leaves: 15 s with the default
+  `PULSE_DELIVERY_TIMEOUT_S` (5), 65 s with the longest (30). One exception: when the
+  destination's type cannot be read as the message is queued, the message carries a
+  mail's limit, 135 s at most, still well inside 300 s.
+
+**Why 300 s and 7 days.** Both are advice to receivers; Pulse enforces neither.
+
+- *The window has a floor*: the age a genuine request can have, 65 s at most (135 s in the
+  exception above), plus the difference between the database's clock and the receiver's.
+  300 s leaves 235 s for the clocks (165 s in the exception). Below the floor, a slow
+  attempt could be refused as a replay, so the README tells receivers 135 s.
+- *It has no sharp ceiling*: inside it, a replay is still dropped by `webhook-id`, as long
+  as the receiver keeps ids for longer than the window. A shorter window protects only a
+  receiver that keeps no ids.
+- *300 s is also what others use*: the default of [Stripe's libraries](https://docs.stripe.com/webhooks),
+  [Slack's advice](https://docs.slack.dev/authentication/verifying-requests-from-slack) and the
+  [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) reference library. None of
+  them says why, so the floor above is the reason here, not their choice.
+- *Assumed, not measured*: that receivers' clocks are within 165 s of Pulse's. To check it:
+  a receiver logs its clock minus `webhook-timestamp`; in Pulse, a wrong clock shows as 401
+  on every attempt and `receiver_auth_refused` in the delivery log.
+- *Ids for 7 days cover every repeat Pulse makes by itself*: no attempt starts once a
+  delivery is older than `PULSE_DELIVERY_MAX_AGE_HOURS`, 168 at most. At the limit of 600
+  attempts an hour for an organization, that is at most 100,800 ids of 36 characters, about
+  3.6 MB, and it does not grow with the months.
+- *They do not cover a retry by hand made later*: its age counts from the retry (ADR 0063).
+  It is a `failed` or `expired` delivery, which the receiver has handled only if its answer
+  was lost. One that must never act twice keeps the ids for good.
+
+**What the body says.** Pulse's own fields are the same for every event: `version` (1),
+`event_id`, `event`, `organization_id`, `organization`, `occurred_at`, `delivery_id` and
+`attempt`. They are added at each attempt over the producer's fields, and win on a name
+both have. The stored payload of an alert keeps its `event` and organization: after a
+rollback, the previous release sends it as it is. A test of a destination has them too,
+its id as both `event_id` and `delivery_id`. An alert also says `fallback`, false until
+fallback routes exist.
+
+Repeats are dropped by `webhook-id`, which is signed. The body's `delivery_id` is the same
+id, for a receiver that stores bodies and not headers.
+
+The release drill (ADR 0041) runs the previous release against this commit's catcher, so
+there, and only there, the catcher also takes a body-only signature
+(`CATCHER_BODY_SIGNATURES`). It goes once the previous release signs as ADR 0074 says.
+
 ## Not done here
 
 - Dropping `alerts.status`, `attempts` and `sent_at` and the `send_alert` stub: the
   next release.
-- Timestamped signatures and the body's ids
-  ("Signed time and payload version"); routes; the fallback; purging deliveries.
+- Two signatures while a secret rotates; routes; the fallback; purging deliveries.
   Ping, the delivery log and manual retry are ADR 0063's.
 
 ## Consequences
@@ -687,6 +744,14 @@ every script that makes the monitors first.
   before that worker reads or records, is still sent it: by the same attempt, by a
   retry, or by the next claim once the lease has run out.
 - "Sent" means the receiver or relay accepted it; a later bounce is not seen.
+- Pulse cannot tell whether a receiver checks the signed time: one that does not
+  accepts a captured request for ever.
+- A receiver that forgets ids after 7 days takes a later retry by hand as new, even if it
+  had handled the delivery and only its answer was lost.
+- A receiver whose clock is more than its window off refuses every webhook (401, retried
+  until the window ends, then `receiver_auth_refused`).
+- The body's format is held by tests (`tests/monitors/test_alerts.py`), not by CI's
+  comparison with the last release (ADR 0041).
 - An ending can reach a receiver that did not keep its opening (an attempt it
   answered with an error still counts as told).
 - A destination's 409 counts open incidents at the request: one opening right
@@ -707,6 +772,11 @@ every script that makes the monitors first.
 
 ## When to revisit
 
+- `PULSE_DELIVERY_TIMEOUT_S` may go above 30, or an attempt gains a network step: the
+  window's floor (2T + 5 s) moves, and the guide's 300 s with it.
+- Receivers report genuine requests refused as stale: their clocks differ by more than
+  assumed; measure the difference before changing the window.
+- A field must change or go: the body's `version` 2, announced as ADR 0041 says.
 - The delivery log shows deliveries that failed at the end of the window and were
   sent by a manual retry within the next hour more than a few times a month: a
   longer window, or one per destination.

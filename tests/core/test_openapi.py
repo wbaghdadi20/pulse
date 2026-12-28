@@ -672,7 +672,8 @@ def test_the_examples_hold_made_up_values_only():
 
     assert "eyJ..." in text
     assert not re.search(r"eyJ[A-Za-z0-9_-]{10,}", text), "a real-looking token"
-    hosts = set(re.findall(r"https?://([a-z0-9.-]+)", text))
+    linked = {"www.standardwebhooks.com"}  # the description's, not an example's
+    hosts = set(re.findall(r"https?://([a-z0-9.-]+)", text)) - linked
     assert all(h.endswith((".example", ".example.com")) for h in hosts), hosts
 
 

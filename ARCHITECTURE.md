@@ -1743,12 +1743,14 @@ sequenceDiagram
     R->>D: send_delivery(delivery_id), in the header's schema
     D->>DB: claim: lease, attempt row (ADR 0054)
     Note over D: render the message from the incident as it is now
-    D->>C: POST, signed, webhook-id = delivery_id
+    D->>C: POST, its id, time and body signed, webhook-id = delivery_id
     D->>DB: record the attempt: sent, retried later or failed
 ```
 
 Delivery is at least once: every attempt of one delivery carries the same
-`webhook-id`, and receivers drop repeats by it (README, _Alerts_, _Receiving alerts: dropping repeats_). The
+`webhook-id`, and receivers drop repeats by it (README, _Receiving alerts_). A webhook's
+attempt is signed over its id, its own time and its body, as Standard Webhooks says, so a
+retry an hour later passes the receiver's window and a captured request does not (ADR 0074). The
 claim, the lease, the retries and the order per destination are ADR 0054's and
 the state machine "Delivery (ADR 0054)" below. `orgs.tenancy.on_commit` notes the schema the alert
 was written in and queues from there once the transaction commits, whichever
@@ -2777,7 +2779,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints | Accepted; replaced in part by 0026 |
 | [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks | Accepted |
 | [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due | Accepted; replaced in part by 0008 |
-| [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery | Accepted; replaced in part by 0033, 0054 |
+| [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery | Accepted; replaced in part by 0033, 0054, 0074 |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services | Accepted |
 | [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis | Accepted; replaced in part by 0026 |
 | [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes | Accepted; replaced in part by 0026, 0048 |
@@ -2803,7 +2805,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0029](docs/adr/0029-backups.md) | Backups: a daily pg_dump of the whole database, kept a week, restored by make targets | Accepted; replaced in part by 0053 |
 | [0030](docs/adr/0030-sessions.md) | Sessions: 30 days fixed, access tokens of 15 minutes, refresh tokens that work once | Accepted |
 | [0032](docs/adr/0032-settings-checks-at-start.md) | The settings checks run when the API, the worker and beat start, through Django's system checks | Accepted |
-| [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | Organization identity and slug lifecycle | Accepted |
+| [0033](docs/adr/0033-organization-identity-and-slug-lifecycle.md) | Organization identity and slug lifecycle | Accepted; replaced in part by 0074 |
 | [0034](docs/adr/0034-teams.md) | Teams inside an organization; a monitor in at most one, and its contact | Accepted |
 | [0035](docs/adr/0035-roles-in-two-scopes.md) | Roles in two scopes: the organization and the team | Accepted; replaced in part by 0049 |
 | [0036](docs/adr/0036-visibility-inside-an-organization.md) | Who reads what inside an organization, and how every change is held to its action | Accepted |
@@ -2836,6 +2838,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0064](docs/adr/0064-documentation-by-audience.md) | Documentation by audience: a short README and one file per reader's task | Accepted |
 | [0065](docs/adr/0065-reports-by-time.md) | Reports by time | Accepted |
 | [0071](docs/adr/0071-addresses-no-allow-list-opens.md) | Some addresses are refused whatever an allow list names | Accepted |
+| [0074](docs/adr/0074-standard-webhooks.md) | Webhooks signed as Standard Webhooks says | Accepted |
 
 0031 and 0051 do not exist; 0031 was written on a parked branch, and 0035 replaces it.
 

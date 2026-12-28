@@ -120,6 +120,9 @@ is the purge ticket's.
   until every delivery has its own `delivery_id` (`webhook-id`), in "Delivery per
   destination" and "Signed time and payload version".
 
+  > Replaced on 2026-12-28 by [ADR 0074](0074-standard-webhooks.md): receivers drop repeats by
+  > `webhook-id`, which is signed.
+
 ### Where operators still see the schema name
 
 In database-side tooling only: `psql`, `pg_stat_activity`, Postgres's own logs,
@@ -323,3 +326,10 @@ _Rollback, and its limits_ and _Rollback, run_ describe a database of the time, 
 records with their data. Neither level is a way back for any release since: a release goes back by restoring a
 backup (docs/RESTORE.md), and the README no longer gives the steps. `make migrate-orgs-back` stays a development
 tool for undoing an `orgs` migration being written.
+
+## Amended 2026-12-28: the temporary repeat rule is gone
+
+Every delivery has its `delivery_id`, sent as `webhook-id`
+([ADR 0054](0054-delivery-per-destination.md)) and signed since
+[ADR 0074](0074-standard-webhooks.md). Receivers drop repeats by it, no longer by
+`(organization_id, alert_id)`.

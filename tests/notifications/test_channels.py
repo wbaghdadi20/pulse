@@ -125,7 +125,7 @@ def test_slack_gets_the_line_as_text_only_at_its_url(slack, receiver, clock, sen
     assert request.headers["Content-Type"] == "application/json"
     assert request.headers["User-Agent"] == "Pulse-Webhook"
     assert json.loads(request.content) == {"text": "Report 7 is ready."}
-    assert "X-Pulse-Signature" not in request.headers
+    assert "webhook-signature" not in request.headers
     assert delivery.status == DeliveryStatus.SENT
 
 

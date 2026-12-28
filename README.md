@@ -639,7 +639,8 @@ What a client may rely on, from one release to the next
 - **Breaking** means a new version line (_Releases_, _Which number_): an endpoint,
   a field or an enum value removed or renamed; a new required request field; a
   narrower range of accepted values; a changed type, status, error shape,
-  authentication or order of answers; a changed alert webhook payload.
+  authentication or order of answers; a change to an alert webhook's payload, headers or
+  signature that breaks a receiver.
 - **Deprecation comes first, whatever the version.** A deprecated operation is
   marked `deprecated: true` in the schema, and every answer it gives below 400
   carries `Deprecation: @<Unix seconds of the day it was deprecated>`
@@ -652,7 +653,9 @@ What a client may rely on, from one release to the next
   release after the release that deprecated it; a new version number never
   shortens that. A deprecated field is marked `deprecated: true` in the schema
   and named in the release notes; it gets no header, since the headers name an
-  operation.
+  operation. A webhook's payload, headers and signature get the same notice from
+  1.0.0 on, in the release notes only; before that, a change that breaks a receiver
+  is marked as breaking and the [upgrade notes](docs/upgrade/) say what to do.
 
 For a developer: `core.deprecation.deprecated(since=..., link=...)` on the view's
 method, above or below its `extend_schema`, and `sunset=...` once removal is
@@ -686,7 +689,7 @@ What holds each promise, and what that does not show:
 | Unknown request fields are ignored | `test_a_request_field_pulse_does_not_know_is_ignored` (`tests/orgs/test_every_route.py`), on every route that changes something and reads a body, with one body for each | an unknown field inside a nested object, or in another form of a route's body (signing up with an invitation, an email destination) |
 | The order of answers | `tests/orgs/test_response_contract.py` | no comparison with the last release: a change to the order and to its test in one pull request is seen in review only |
 | The deprecation headers, on answers below 400 only | `tests/core/test_deprecation.py` | that an operation meant to be deprecated was marked |
-| No operation removed without notice | `.github/compat_removals.py` in the `compat` job (`tests/test_compat_removals.py`): the last release must have announced a sunset, and it must have passed. A sunset under 90 days after `since` does not start (`test_a_notice_under_90_days_is_refused`) | `since` is a date someone types: that the release came out by then is not checked. For a field or a parameter, only its sunset is checked: 90 days ahead or more when it is first written or moved earlier (counted from the day CI runs, at the release too). One removed before that sunset by a commit marked breaking passes |
+| No operation removed without notice | `.github/compat_removals.py` in the `compat` job (`tests/test_compat_removals.py`): the last release must have announced a sunset, and it must have passed. A sunset under 90 days after `since` does not start (`test_a_notice_under_90_days_is_refused`) | `since` is a date someone types: that the release came out by then is not checked. For a field or a parameter, only its sunset is checked: 90 days ahead or more when it is first written or moved earlier (counted from the day CI runs, at the release too). One removed before that sunset by a commit marked breaking passes. Nothing checks the notice of a change to webhooks |
 | The alert webhook payload | `test_the_payload_is_the_documented_contract` (`tests/monitors/test_alerts.py`) pins every key and value of one `incident.resolved` | no comparison with the last release: a pull request that changes the test with the payload is seen in review only |
 
 ### API documentation
@@ -1314,7 +1317,7 @@ alerted.
   destination receives every alert, as a new URL does.
 - **A webhook.** `POST /t/<slug>/destinations/` with
   `{"name": "On-call", "type": "webhook", "url": "https://hooks.example.com/T0/abc"}`.
-  The answer (201) holds `secret`, `whsec_` and 43 characters, this once: the
+  The answer (201) holds `secret`, `whsec_` and 44 characters, this once: the
   receiver checks each alert's signature with it. Afterwards the URL shows as
   `https://hooks.example.com/…`, so name two webhooks of one host apart; the full
   URL and the secret are kept encrypted ([docs/CONFIGURATION.md, _The secrets key_](docs/CONFIGURATION.md#the-secrets-key)).
@@ -1401,11 +1404,14 @@ sent and retried on its own by the `deliveries` container
 holds back another.
 
 - **What a webhook receives.** A `POST` of the JSON body, with `Content-Type:
-  application/json`, `webhook-id: <the delivery's id>` and `X-Pulse-Signature:
-  <hex HMAC-SHA256 of the raw body with the destination's secret>`. Check the
-  signature over the bytes received, before parsing them. Its `User-Agent` is
-  `Pulse-Webhook`, Slack's too: for filtering, not proof (_The name Pulse's requests
-  carry_).
+  application/json` and the three headers of
+  [Standard Webhooks](https://www.standardwebhooks.com/)
+  ([ADR 0074](docs/adr/0074-standard-webhooks.md)): `webhook-id: <the delivery's id>`,
+  `webhook-timestamp: <unix seconds>`, the attempt's time, and `webhook-signature:
+  v1,<base64>`, the HMAC-SHA256 of `<id>.<timestamp>.<raw body>` with the
+  destination's secret. Every attempt is signed again with its own time. How to check
+  it: _Receiving alerts_. Its `User-Agent` is `Pulse-Webhook`, Slack's too: for
+  filtering, not proof (_The name Pulse's requests carry_).
 - **What Slack receives.** `{"text": "<the line>"}` at the destination's URL,
   with `&`, `<` and `>` escaped, so a monitor named `<!channel>` notifies nobody,
   and with no link: a dot inside a word (a full-width or ideographic one too) shows
@@ -2675,17 +2681,152 @@ never given to another organization. `organization` is its slug, for people read
 the alert; the slug of a purged organization can be given to a new one once its
 hold is over ([docs/OPERATIONS.md, _The purge_](docs/OPERATIONS.md#the-purge)), so a receiver never tells organizations apart by it.
 `alert_id`, `monitor_id` and `incident_id` are counted per organization.
-`event_id` names the event, the same at every destination told of it; `delivery_id`,
-also the `webhook-id` header, one event for one destination, the same on every attempt;
-`attempt` counts them. A new field can appear without a new `version`: ignore one you do
-not know.
 
-**Receiving alerts: dropping repeats.** Drop a repeat by its `webhook-id`, the
-delivery's id: a random UUID, the same on every attempt of one delivery and never
-given to another. Keep the ids at least 7 days (`PULSE_DELIVERY_MAX_AGE_HOURS`'s
-upper bound is 168). The `(organization_id, alert_id)` pair of earlier releases
-still names one alert, but one alert sent to two of your destinations is two
-deliveries.
+#### Receiving alerts
+
+For whoever writes a webhook's receiver. Pulse signs its requests as
+[Standard Webhooks](https://www.standardwebhooks.com/) says, so check each one with a
+library of that name before you act on it: there is one for Python, JavaScript, Go,
+Java, Ruby, PHP, C#, Rust and Elixir
+([the list](https://github.com/standard-webhooks/standard-webhooks/tree/main/libraries)).
+Give it the destination's secret as you got it, `whsec_` included, and the raw bytes of
+the body, before any parsing.
+
+In Python (`pip install standardwebhooks`):
+
+```python
+from standardwebhooks import Webhook
+
+
+def received(headers, raw_body, secret, organization_id):
+    """The alert, or an exception for a request to refuse with 401."""
+    alert = Webhook(secret).verify(raw_body, dict(headers))
+    if alert["organization_id"] != organization_id:
+        raise ValueError("another organization's alert")
+    return alert
+```
+
+In JavaScript (`npm install standardwebhooks`):
+
+```javascript
+import { Webhook } from "standardwebhooks";
+
+// The alert, or an exception for a request to refuse with 401.
+export function received(headers, rawBody, secret, organizationId) {
+  const alert = new Webhook(secret).verify(rawBody, headers);
+  if (alert.organization_id !== organizationId) {
+    throw new Error("another organization's alert");
+  }
+  return alert;
+}
+```
+
+`headers` is a plain object, as Node's `req.headers` is. A fetch `Headers` (Next.js, Workers,
+Deno) is not: pass `Object.fromEntries(headers)`, or every request is refused.
+
+Store the organization's id beside the secret, when you make the destination:
+`organization_id` in the answer of `GET /t/<slug>/`. Comparing it matters as soon as the
+receiver serves a second organization: whoever holds one organization's secret can sign a
+body that names another. Give each destination a URL of its own, so that the URL, not the
+body, says which secret and which organization to check.
+
+The library refuses a body, an id or a time that is not the one Pulse signed, and a time
+more than 5 minutes from your clock, in either direction: keep the clock synchronized
+(NTP). It does not drop repeats. That part is yours: remember the `webhook-id` header,
+which is signed and is also the body's `delivery_id`, together with the alert, only once
+it is stored, and answer a repeat 200. If you remember it first and then fail to store
+the alert, you drop Pulse's retry and the alert is lost.
+
+**Without a library**, the same check in Python (`headers` ignores case, as every web
+framework's do):
+
+```python
+import base64
+import hashlib
+import hmac
+import json
+import time
+
+WINDOW_S = 300
+
+
+def received(headers, raw_body, secret, organization_id):
+    """The alert, or ValueError for a request to refuse with 401."""
+    key = base64.b64decode(secret.removeprefix("whsec_"), validate=True)
+    if not key:
+        raise ValueError("no secret")
+    timestamp = headers.get("webhook-timestamp", "")
+    signed = f"{headers.get('webhook-id', '')}.{timestamp}.".encode() + raw_body
+    digest = hmac.new(key, signed, hashlib.sha256).digest()
+    expected = b"v1," + base64.b64encode(digest)
+    if not any(
+        hmac.compare_digest(expected, given.encode())
+        for given in headers.get("webhook-signature", "").split(" ")
+    ):
+        raise ValueError("bad signature")
+    if abs(time.time() - int(timestamp)) > WINDOW_S:
+        raise ValueError("stale timestamp")
+    alert = json.loads(raw_body)
+    if alert["organization_id"] != organization_id:
+        raise ValueError("another organization's alert")
+    return alert
+```
+
+The key is what the text after `whsec_` decodes to, not the text itself. The signature
+header is a list separated by spaces, one value today: accept if any matches, compare in
+constant time, and ignore values that do not start with `v1,`. A genuine request
+is rarely more than 15 s old when it leaves Pulse but can be 135 s, so never use a window
+shorter than that plus your clock's error ([ADR 0054](docs/adr/0054-delivery-per-destination.md), _Signed time and version_).
+
+**The window and the ids do different jobs.** The window stops someone who captured
+a request from sending it again later. The ids stop Pulse's own repeats, which are
+signed afresh and can come days later: keep them at least 7 days, the longest Pulse
+goes on by itself (`PULSE_DELIVERY_MAX_AGE_HOURS`, 168 at most). A person can send a
+`failed` delivery again even later (_The delivery log_): if acting twice would do
+harm, keep the ids for good.
+
+**Which id names what:**
+
+| Field | Names | Use it to |
+| ----- | ----- | --------- |
+| `delivery_id`, also the `webhook-id` header | one event for one destination: the same on every attempt | drop repeats |
+| `event_id` | the event: the same at every destination told of it | match one event received by two of your destinations |
+| `attempt` | this request of the delivery, from 1 | see that it was tried before |
+| `organization_id` | the organization, for good | tell organizations apart |
+| `alert_id`, `monitor_id`, `incident_id` | counted per organization | read and support only |
+
+**`occurred_at` and `fallback`.** `occurred_at` is when the event happened, not when it
+was sent: when the incident opened or ended, the same on every attempt; in a `ping`,
+the time of the test. The time a request was sent is `webhook-timestamp`. `fallback`,
+in an alert, is always `false` today: it is there for alerts sent by a fallback route,
+which Pulse does not have yet.
+
+**Events.** `incident.opened`, then `incident.resolved` (it recovered) or
+`incident.closed` (it ended without recovering: its monitor was deleted); each says
+in `incident_state` how the incident stands at this attempt, so a late `opened` can
+already say `resolved`. `ping` is a test of the destination, with `destination_id`
+and `sent_at` in place of the incident's fields; its `event_id` and `delivery_id`
+are both the test's id.
+
+**What may change.** `version` is 1. New events and new fields can appear without a
+new version: ignore an `event` or a field you do not know, and answer it 200. A
+change that would break a receiver, in the body, the headers or the signature, is
+marked as breaking, and the [upgrade notes](docs/upgrade/) say what to do: read them
+before each upgrade. From 1.0.0 on it is also announced in the release notes at least
+90 days and one release before what it replaces stops being sent (_API_,
+_Compatibility_). A body changed that way says `version` 2.
+
+**What to answer.** 200 once you have stored it. Refuse a bad signature or a stale
+timestamp with 401: Pulse retries it, signed again, for
+`PULSE_DELIVERY_RETRY_MINUTES`. Which answers stop the retries: _Sending to a
+destination_, _Answers_.
+
+**Changing the secret.** A webhook keeps its secret for as long as it exists. To
+replace it, make a second destination with the same URL, accept both secrets in the
+receiver, then delete the first once it has no open incident (its endings would not
+come). An event sent while both exist comes from each, with the same `event_id` and
+two `delivery_id`s. After a leak, stop accepting the old secret at once: what is
+still sent with it is refused and retried in vain.
 
 ### Maintenance windows
 

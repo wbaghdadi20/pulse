@@ -222,9 +222,9 @@ class NewDestinationSerializer(DestinationSerializer):
     this answer only."""
 
     secret = serializers.SerializerMethodField(
-        help_text="Webhook only, null otherwise: the key of the "
-        "`X-Pulse-Signature` HMAC. Pulse keeps it sealed and never shows it again: "
-        "store it now."
+        help_text="Webhook only, null otherwise: the secret its requests are signed "
+        "with, as a Standard Webhooks library takes it. Pulse keeps it sealed and never "
+        "shows it again: store it now."
     )
 
     class Meta(DestinationSerializer.Meta):
