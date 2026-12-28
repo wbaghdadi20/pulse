@@ -113,6 +113,20 @@ def test_a_listed_name_that_is_their_address_is_refused(dns, addresses):
         safe_address("http://alias:8000/", "alias")
 
 
+def test_they_are_looked_up_by_the_name_as_configured(settings, monkeypatch, dns):
+    """Without its final dot a name goes through the resolver's search domains, and can
+    be another host's."""
+    configure(settings, monkeypatch, postgres="db.prod.", redis="redis://cache.prod./1")
+    settings.CELERY_BROKER_URL = "redis://cache.prod./0"
+    dns["db.prod."], dns["cache.prod."] = [POSTGRES], [REDIS]
+    dns["db.prod"] = dns["cache.prod"] = [TARGET]
+
+    for theirs in (POSTGRES, REDIS):
+        dns["alias"] = [theirs]
+        with pytest.raises(ssrf.BlockedAddress):
+            safe_address("http://alias/", "alias")
+
+
 def test_every_address_of_theirs_counts(dns):
     dns["db"] = ["172.18.0.200", POSTGRES]
     dns["alias"] = [POSTGRES]

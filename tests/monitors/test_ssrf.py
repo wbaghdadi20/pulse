@@ -249,6 +249,14 @@ def test_an_international_name_is_allowed_however_it_is_written(
     assert safe_address(f"http://{asked}/") == DOCKER
 
 
+@pytest.mark.parametrize("asked", ["erp.internal", "erp.internal."])
+def test_an_entry_with_a_final_dot_opens_its_host(settings, dns, asked):
+    settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["erp.internal."]
+    dns[asked] = [DOCKER]
+
+    assert safe_address(f"http://{asked}/") == DOCKER
+
+
 def test_a_name_that_only_resembles_an_allowed_one_is_not_allowed(settings, dns):
     settings.PULSE_ALLOWED_PRIVATE_HOSTS = ["strasse.example", "not a host/"]
     dns["xn--strae-oqa.example"] = [DOCKER]

@@ -152,6 +152,9 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   - with an empty list too, the very host named in `POSTGRES_HOST`, `PULSE_REDIS_URL` or `CELERY_BROKER_URL`, on a public
     address: use another name for the site.
 
+  An entry written with a final dot (`erp.internal.acme.test.`) did nothing in v0.2.0 and now opens its host: take it out
+  if it should stay refused.
+
   The new list `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` opens the same addresses. To see what each listed host and the
   hosts of those three settings resolve to, on the Pulse host, before the checkout moves to v0.3.0 (the last word is the
   name; reads only):

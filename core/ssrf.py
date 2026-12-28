@@ -159,7 +159,7 @@ def _is_among(host: str, names: Set[str]) -> bool:
 
 def _as_httpx_writes(name: str) -> str:
     try:
-        return host_of(httpx.URL(scheme="http", host=name))
+        return host_of(httpx.URL(scheme="http", host=name)).rstrip(".")
     except httpx.InvalidURL:
         return name.lower()  # not a host: it equals none
 
