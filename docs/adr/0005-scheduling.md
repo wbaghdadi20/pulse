@@ -32,6 +32,10 @@ Beat queues `enqueue_due_checks` every 10 s. That task selects monitors whose
 `run_check(monitor_id)` each. The schedule is data in `monitors`, so the API
 changes it with no redeploy. Tasks take ids and load the row fresh.
 
+> Replaced on 2026-11-11 by [ADR 0008](0008-one-check-per-interval.md): what is due is
+> `next_check_at`, claimed in one transaction before anything is queued, so neither the
+> 10 to 20 s nor the duplicate checks below remain.
+
 ## Consequences
 
 - Workers scale horizontally; beat must stay at one instance.

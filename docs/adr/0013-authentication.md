@@ -43,6 +43,10 @@ to log in, and something to send with each request.
   `PULSE_JWT_SECRET`, valid `PULSE_JWT_TTL_SECONDS` (default 3600). Verification
   names the algorithm and requires `exp` and `sub`: a token cannot choose how it
   is checked.
+
+  > Replaced on 2026-11-27 by [ADR 0030](0030-sessions.md): `PULSE_JWT_TTL_SECONDS`
+  > defaults to 900, and the token also names its session (`sid`), its login and how it was
+  > obtained.
 - `PULSE_JWT_SECRET` is its own variable, not `DJANGO_SECRET_KEY`, and a startup
   check refuses one shorter than 32 characters.
 - `IsAuthenticated` and `JWTAuthentication` are DRF's defaults. A view is public
@@ -79,9 +83,14 @@ to log in, and something to send with each request.
   password does not end existing tokens. The lifetime is the exposure, which is
   why it is bounded at one day by a startup check.
 - Rotating `PULSE_JWT_SECRET` logs everyone out.
+
+  > Neither holds since 2026-11-27 ([ADR 0030](0030-sessions.md)): an ended session's token
+  > is refused at its next request, and `make end-sessions` logs everyone out.
 - One query per request loads the user. Query-count tests include it.
 - `/signup` answers 409 for a registered email, which reveals who has an account.
   Hiding that needs email verification. Not built, and neither is password reset.
+
+  > Password reset was built on 2026-12-14 ([ADR 0050](0050-mail-that-carries-a-token.md)).
 - Every endpoint added later is closed until someone makes it public on purpose.
   `tests/accounts/test_authentication.py` holds the list of public routes.
 

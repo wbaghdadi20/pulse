@@ -277,6 +277,9 @@ already reads every monitor.
   that was in flight at the deletion; a skipped alert keeps no reason; a lost
   `send_alert` message leaves the "closed" alert pending. Since ticket 34, a lost
   delivery message is queued again by the sweep ([ADR 0062](0062-unsent-deliveries.md)).
+
+  > Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): alerts go to each destination in order, one at a
+  > time for an incident, and a skipped delivery keeps its reason.
 - A deleted monitor stays in the database until the daily purge after its
   `purge_after`, and in backups after that ([ADR 0059](0059-purge.md)): a URL that
   held a token is rotated, not deleted (SECURITY.md).

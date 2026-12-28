@@ -42,6 +42,9 @@ They are built on first use, not at import. gunicorn and Celery fork their
 workers after importing the code, and a client built before the fork would be
 shared with the parent process. Built lazily, each worker process has its own.
 
+> Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): `webhook_client()` is gone, and every request to
+> a customer's URL uses one client, `core.outbound.client()` (amendment of 2026-12-14).
+
 `probe(monitor, client=None)` keeps its `client` argument: that is the
 injection point, and tests pass a client built on `httpx.MockTransport`.
 

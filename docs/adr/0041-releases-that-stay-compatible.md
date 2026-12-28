@@ -43,6 +43,9 @@ The first release anything can be compatible with is v0.2.0, not tagged yet.
 | A planned stop on every release | Any migration is allowed | Minutes without checks, API or status pages for every client, every release |
 | **Migrate first, while the previous release serves; then roll the code (chosen)** | Nothing answers 500, no check is lost; a rollback is the previous image | Every migration must work with the previous release's code: removing or renaming takes two releases |
 
+> Measured on 2026-12-28: "Nothing answers 500, no check is lost" holds for the migrations. While
+> the containers are replaced, checks are lost and the API does not answer (note of that day, below).
+
 ### Options: how compatibility is proven
 
 | Option | Gives | Costs |

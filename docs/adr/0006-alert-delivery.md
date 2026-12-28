@@ -38,6 +38,10 @@ task can run more than once and the receiver can be down.
   in the body, not a header, because only the body is signed. The catcher stores
   each id once and answers a repeat with 200, so the sender stops retrying.
 
+> Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): a delivery for each destination, claimed
+> under a lease, in place of `send_alert`; receivers tell a repeat by the `webhook-id`
+> header, not by `alert_id`.
+
 ## Consequences
 
 - Queued twice or run twice, an alert that was delivered is not sent again.
@@ -56,6 +60,8 @@ task can run more than once and the receiver can be down.
   what makes this repairable: a periodic task that re-queues old pending rows
   closes the gap. Not built. Late acknowledgement would cover only the second
   case, an hour later: ADR 0021.
+
+  > Built on 2026-12-15: [ADR 0062](0062-unsent-deliveries.md).
 - Every delivery and failure is a row that can be queried.
 
 ## Amended 2026-11-24 (Tenancy, "Background work per tenant")
@@ -71,6 +77,9 @@ repeat, and Pulse marked both sent.
 - A repeat is the same `(organization, alert_id)`. The catcher keeps one entry per
   pair. A payload whose `organization` is not a string, or whose `alert_id` is not
   an integer (`1`; not `1.0`, `"1"` or `true`), is stored every time.
+
+  > Replaced on 2026-11-27 by [ADR 0033](0033-organization-identity-and-slug-lifecycle.md): told
+  > apart by the organization's public id, not its slug (until ADR 0054, below).
 - The task is queued with `orgs.tenancy.on_commit`, not `transaction.on_commit`:
   it queues from the schema the alert was written in (ADR 0026).
 
@@ -90,6 +99,8 @@ one's.
   alert_id)`. The catcher keeps one entry per pair; a payload whose
   `organization_id` is not a string that reads as a UUID, or whose `alert_id` is not
   an integer (`true` included), is stored every time.
+
+  > Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): receivers drop a repeat by `webhook-id`.
 
 Options for the repeat key until every delivery has an id of its own: keep
 `(organization, alert_id)`, which breaks on the first reused slug; the integer id,

@@ -55,7 +55,13 @@ author's machine, and "the version of Pulse" meant whatever `main` was that day.
 
 - A release is rebuilt from the tagged commit, not promoted from the CI build
   (option 3). The base image or a wheel could differ between the two builds.
+
+  > Replaced on 2026-12-14 by [ADR 0053](0053-deployment-artefact.md): the tested image is
+  > promoted, not rebuilt.
 - Nothing stops a tag on a commit that is not on `main`. CI still has to pass on it.
+
+  > Replaced on 2026-12-14 by [ADR 0053](0053-deployment-artefact.md): the release refuses a tag
+  > on a commit `main` lacks.
 - A tag is never moved: a published version would change under whoever runs it.
   A bad release is followed by the next release, numbered by the README's _Which
   number_ (amended 2026-12-10; this line first said "the next patch version").
@@ -64,6 +70,9 @@ author's machine, and "the version of Pulse" meant whatever `main` was that day.
 - The actions are pinned to major versions (`actions/checkout@v7`), as GitHub's
   guides show. Pinning to commit hashes would protect against a moved tag, at the
   cost of updates by hand or by Dependabot.
+
+  > Replaced on 2026-12-10 by [ADR 0043](0043-supply-chain-checks.md): actions are pinned by
+  > commit, updated by Dependabot.
 - The mutation tests are not in CI: minutes per run, and a score to read, not a
   pass or fail.
 - A new package on ghcr.io is private until its visibility is changed by hand.

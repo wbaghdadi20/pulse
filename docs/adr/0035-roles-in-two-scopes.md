@@ -146,6 +146,9 @@ choices) and engineering choices:
   `uq_membership_one_owner`, a partial unique index on `(organization_id)` where
   `role = 'owner'`; the services keep at least one. Existing rows keep `owner`.
   `team_members.role` is `lead` or `member` (`ck_team_member_role`, ADR 0034).
+
+  > Replaced on 2026-12-14 by [ADR 0049](0049-closed-signup-and-operator-created-organizations.md):
+  > an organization the operator created has no owner until someone accepts its invitation.
 - **The owner** may do everything. **Admins** may do everything but the owner's
   own actions (inviting, promoting, demoting or removing an admin, transferring
   ownership, deleting or restoring the organization), in every team, without

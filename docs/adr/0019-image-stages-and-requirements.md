@@ -57,6 +57,8 @@ development, so the tools cannot simply be removed.
 - A new Django app must be added to the `COPY` lines. Forgetting it fails the
   same CI step.
 - The base image's own packages are not pinned beyond `python:3.14-slim`.
+
+  > Since 2026-12-10 it is pinned by digest ([ADR 0043](0043-supply-chain-checks.md)).
 - The image is built for linux/amd64 only.
 
 ## Amended 2026-11-25 (API documentation)

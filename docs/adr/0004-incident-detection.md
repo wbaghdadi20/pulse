@@ -31,6 +31,10 @@ booleans and returns `OPEN`, `RESOLVE` or `NOTHING`. No Django, no database.
 answer. "Is this monitor down" has one definition: an incident row with
 `resolved_at IS NULL`.
 
+> Since 2026-12-25 N failures and M passes in a row are one pattern of three: intermittent
+> failures open an incident too, and an incident decides at its opening how many passes end
+> it (amendment of 2026-12-25).
+
 ## Consequences
 
 - The logic is tested exhaustively and cheaply: unit cases, Hypothesis

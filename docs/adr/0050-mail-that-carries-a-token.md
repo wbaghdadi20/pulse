@@ -170,6 +170,8 @@ in between wins and the login answers 401
   refused" needs MFA, which does not exist yet: it belongs to ticket 57a, and nothing
   here clears a second factor.
 
+  > Since 2026-12-15 a second factor exists ([ADR 0056](0056-mfa.md)).
+
 ## Consequences
 
 - A forgotten password no longer needs the operator while mail is on.

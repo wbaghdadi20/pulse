@@ -193,7 +193,7 @@ rounded figure: a 99.9 target met at exactly 999 of 1,000 is met.
   and each period judged by the target of its time. About one more day of work
   and a trigger. Chosen: (a), until contractual reports are wanted (below).
 
-> Since 2026-12-26 it is (b): [ADR 0065](0065-reports-by-time.md), part 3.
+> Replaced on 2026-12-26 by [ADR 0065](0065-reports-by-time.md), part 3: it is (b).
 
 #### Where the arithmetic lives
 

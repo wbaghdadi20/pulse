@@ -189,6 +189,9 @@ destination. `contact` because the field says who to ask, not who works on it:
 Erin stays the contact of `erp-login` after it moves, and she has no right over
 it that her role does not give.
 
+> Alert routes and default destinations aren't built: every destination receives every
+> alert of its organization ([ADR 0046](0046-destinations.md)).
+
 ## Consequences
 
 - A monitor's team is a join, not a convention; a monitor with no team is

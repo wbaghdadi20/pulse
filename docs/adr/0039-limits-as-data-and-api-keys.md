@@ -231,6 +231,9 @@ is stopped by gitleaks; one who mistypes it gets a 401 without a database read.
   team.
 - **A real pipeline reaches 120 a minute** (429s per key in the logs, more than
   once a week): raise that organization's value; if many do, the default.
+
+  > A value for one organization isn't built: `limits_of()` gives every organization the
+  > same defaults.
 - **Keys revoked while still in use** (a 401 on a key revoked in the last hour,
   more than once a month): a rotation endpoint with an overlap.
 - **"Check now" used in floods** (one key or person over 60 checks now a minute):

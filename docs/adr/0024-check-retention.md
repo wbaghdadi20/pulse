@@ -70,6 +70,9 @@ is computed from raw checks as before and is exact. A longer one is the hourly
 rows from the top of its first hour, plus the raw checks newer than the last
 hour summed up. A check is in exactly one of the two.
 
+> Replaced on 2026-12-26 by [ADR 0065](0065-reports-by-time.md), part 2: uptime is a share of the
+> time the checks stand for, not of their number.
+
 ## Consequences
 
 Measured on a copy of the load-test database: 4,666,100 checks of 500 monitors.
@@ -298,6 +301,8 @@ When to revisit: the hourly delete takes more than 5 s in an organization
 
 - Each hourly row also has `judged_ms`, `down_ms`, `degraded_ms` and `maintenance_ms`,
   written by the same statement. No figure reads them yet.
+
+  > Since the same day uptime, coverage and the report read them (ADR 0065, part 2).
 - **A row can have `checks` 0** in an hour that an earlier check stands for: the hour
   after a monitor's last check, or up to 24 rows a day at an interval over an hour.
 - **Raw checks are kept a little longer than "Deleting" says**: also those of the

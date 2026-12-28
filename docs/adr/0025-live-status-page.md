@@ -46,6 +46,9 @@ asking while the tab is hidden. Names are written with `textContent`, and the
 response carries a Content-Security-Policy that allows only the page's own
 script and style (a nonce, new for every response) and requests to Pulse itself.
 
+> Replaced on 2026-11-20 by [ADR 0026](0026-schema-per-tenant.md): each organization has its
+> own pages, `/t/<slug>/status` and `/t/<slug>/status/live`.
+
 ## Consequences
 
 - An incident shows within 5 seconds with nobody touching anything: opening or

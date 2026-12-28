@@ -32,6 +32,9 @@ logs in and accepts her token; Globex is untouched.
 | A temporary password set by the inviter | one step for the invitee | the inviter knows the password; the answer differs for emails that have accounts |
 | Add an existing account directly | no token | joins someone to an organization without their consent, and tells the inviter the email has an account |
 
+> Replaced on 2026-12-14 by [ADR 0050](0050-mail-that-carries-a-token.md) wherever mail is
+> on: Pulse mails the token and the inviter never sees it. With mail off this holds.
+
 | What the inviter learns | Gives | Costs |
 | --- | --- | --- |
 | **The same answer whether or not the email has an account; 409 only for an active member here** (chosen) | making an invite tells nobody which emails are registered; the 409 tells the inviter nothing the member list does not | two branches for the invitee: sign up with the token, or log in and accept. The inviter holds the token, and sign-up with it answers 409 for an email that has an account, as plain `POST /signup` already does for anyone |
