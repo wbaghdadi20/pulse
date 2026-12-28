@@ -2,10 +2,13 @@
 
 import fnmatch
 import re
+import shutil
+import subprocess
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -195,6 +198,42 @@ def test_the_audit_reads_both_requirement_files():
     for number, line in enumerate(lines):
         if line.startswith("ignore+="):
             assert_dated(line, lines[number - 1] if number else "")
+
+
+def test_the_link_checker_is_pinned_by_digest_has_no_network_and_gates():
+    step = ci_step("ci", "Links between the documents (lychee)")
+    script = (ROOT / ".github/check-links").read_text()
+
+    assert step.keys() == {"name", "run"}, "no continue-on-error or if:"
+    assert step["run"] == ".github/check-links"
+    assert "--network none" in script
+    assert ':/repository:ro" --workdir / ' in script
+    assert "--config /dev/null --offline --include-fragments " in script
+    assert len(IMAGE_TAG_DIGEST.findall(script)) == script.count("lycheeverse/") == 1
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker")
+def test_no_file_in_the_repository_switches_the_link_checker_off(tmp_path):
+    documents = ["README.md", "#notes.md", "é.md", "a[1].md"]
+    settings = {
+        "lychee.toml": 'exclude = [".*"]\n',
+        ".lycheeignore": ".*\n",
+        "pyproject.toml": '[tool.lychee]\nexclude = [".*"]\n',
+    }
+    for number, name in enumerate(documents):
+        (tmp_path / name).write_text(f"[link](gone-{number}.md)\n")
+    for name, text in settings.items():
+        (tmp_path / name).write_text(text)
+    for command in (["init", "--quiet"], ["add", "--", *documents, *settings]):
+        subprocess.run(["git", *command], cwd=tmp_path, check=True)
+
+    checked = subprocess.run(
+        [ROOT / ".github/check-links"], cwd=tmp_path, capture_output=True, text=True
+    )
+
+    assert checked.returncode == 2, checked.stderr
+    for number in range(len(documents)):
+        assert f"gone-{number}.md" in checked.stdout
 
 
 def test_every_grype_exception_has_a_reason_and_a_date():

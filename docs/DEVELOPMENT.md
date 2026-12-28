@@ -13,7 +13,8 @@ Run all checks manually with `pre-commit run --all-files`.
 The hooks fix a missing final newline and trailing whitespace, check YAML files,
 large files and private keys (pre-commit-hooks), validate the Dependabot file and
 the workflows against their schemas (check-jsonschema), and run gitleaks on what is
-staged, ruff and mypy (strict, with django-stubs). Run the type checker alone with `mypy`. pre-commit downloads Go to
+staged, ruff and mypy (strict, with django-stubs). When a document changes,
+`.github/check-links` checks the links between all of them; it needs Docker running. Run the type checker alone with `mypy`. pre-commit downloads Go to
 build gitleaks the first time, which takes a minute; no Go install is needed.
 
 `compose.override.yaml` is merged automatically by Docker Compose. It builds the
@@ -377,6 +378,7 @@ The job `ci`, in this order, stopping at the first failure:
 | Lint (ruff)                  | `ruff check .` and `ruff format --check .`                           |
 | Tenant boundaries (script)   | `python .claude/skills/pulse-tenancy/scripts/check-tenant-boundaries.py`: fails on a foreign key across schemas, or a schema switch outside `orgs/tenancy.py` and `orgs/middleware.py` (tests and migrations included) without `# noqa: TID251` on one of its lines; prints SQL built in Python for review |
 | Migration rules (script)     | `python .claude/skills/pulse-data/scripts/check-migrations.py --all`: every migration of the root apps; the two released before their rule print as `known` |
+| Links between the documents (lychee) | `.github/check-links`: fails on a link to a missing file or heading in any Markdown file, without a network ([ADR 0064](adr/0064-documentation-by-audience.md)) |
 | Types (mypy)                 | `mypy`                                                               |
 | Migrations match the models  | `manage.py makemigrations --check --dry-run`                         |
 | API schema is current        | `manage.py spectacular --validate --fail-on-warn` into a temporary file, then `diff -u` with `docs/openapi.yaml`. Fails on a warning, an invalid schema or any difference: run `make openapi` and commit the file |
