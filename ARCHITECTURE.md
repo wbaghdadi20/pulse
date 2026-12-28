@@ -2,7 +2,7 @@
 
 Pulse described with the [C4 model](https://c4model.com/): context, containers,
 components. Level 4 (code) is the code itself; in its place are the data model, the
-three flows worth tracing end to end, and the two state machines.
+flows worth tracing end to end, and the state machines.
 
 The diagrams are Mermaid, so they live in Git, are reviewed in the same PR as the
 code they describe, and render on GitHub without a build step. Decisions and their
@@ -11,25 +11,11 @@ alternatives are in [`docs/adr/`](docs/adr/).
 Box notation: **name**, [type: technology], what it does. Arrow labels: what
 travels, [protocol].
 
-Sections headed **Planned** show a design that is decided and not built: roles
-in two scopes, managing teams and their people, and limits stored per
-organization and counted per person ([ADRs 0034 to 0039](docs/adr/),
-accepted on 2026-12-02; the whole design in
-[docs/design/teams-roles-and-signals.md](docs/design/teams-roles-and-signals.md)).
-In their diagrams a dashed border marks what is new. Everything outside them
-describes Pulse as it runs today, teams included: the `teams` app, a monitor's
-team and contact, reading teams, creating, renaming and deleting them, moving
-a monitor between them, and a team's people (adding by email, changing a role,
-taking out, leaving) are built (ADR 0034), and so are a check's
-outcome, the checks run during maintenance and the expected status as classes
-and codes (ADR 0037), slow answers judged `degraded` against a threshold, the
-`latency` incident they open, the status page's `degraded` and `maintenance`
-states and the counts per code and cause (ADR 0038), the three
-organization roles, the role table of `orgs/policy.py`, every member reading
-every monitor and every change to a monitor held to the caller's roles (ADRs
-0035 and 0036), with the maintenance limits, and API keys for scripts, counted
-per key and per organization against limits read through `orgs/limits.py`
-(ADR 0039).
+This describes Pulse as it runs today; a known limit that planned work will lift says
+so. What is decided and not built is in
+[docs/HANDOVER.md, _Planned and not built_](docs/HANDOVER.md#planned-and-not-built).
+The design of teams, roles and signals, written before they were built, with what was
+deferred: [docs/design/teams-roles-and-signals.md](docs/design/teams-roles-and-signals.md).
 
 ## Level 1: system context
 
@@ -81,9 +67,9 @@ role table: the caller's organization role, and their role in the monitor's team
 (`orgs/policy.py`). A monitor's URL is untrusted input that Pulse itself will request,
 so the host is resolved and judged before every check ([SECURITY.md](SECURITY.md)).
 
-### Planned: people inside an organization (ADRs 0034 to 0036)
+### People inside an organization (ADRs 0034 to 0036)
 
-Built: an organization has teams, which own its monitors
+An organization has teams, which own its monitors
 ([ADR 0034](docs/adr/0034-teams.md)). A person keeps one membership per
 organization, with an organization role (owner, admin, member), and may be in
 any number of its teams with a team role in each (lead, member)
@@ -103,13 +89,10 @@ make or unmake leads; anyone leaves a team. A team may have no lead. The lead of
 monitor's team, admins and the owner set its contact; the contact steps down. The
 owner hands the organization to an admin, and becomes one.
 
-In the diagram below, what each person does today is plain text and what is
-planned is marked.
-
 ```mermaid
 flowchart TB
     admins["<b>Owner and admins</b><br/>[Person]<br/>Every monitor of the organization;<br/>create and delete teams, move monitors,<br/>make leads, put anyone in a team;<br/>invite people, only the owner makes admins<br/>and hands the organization to one;<br/>the API keys and the alert destinations"]
-    lead["<b>Team lead</b><br/>[Person]<br/>Publishes and deletes the team's monitors,<br/>maintenance beyond 24 hours, renames<br/>the team and sets its slow-response<br/>default, puts members in it and takes<br/>them out, sets the monitors' contact.<br/>Planned: destinations"]
+    lead["<b>Team lead</b><br/>[Person]<br/>Publishes and deletes the team's monitors,<br/>maintenance beyond 24 hours, renames<br/>the team and sets its slow-response<br/>default, puts members in it and takes<br/>them out, sets the monitors' contact"]
     member["<b>Team member</b><br/>[Person]<br/>Creates and changes the team's monitors,<br/>checks now, maintenance up to<br/>24 hours from the window's start;<br/>leaves the team"]
     reader["<b>Member in no team</b><br/>[Person]<br/>Reads every monitor<br/>of the organization, changes none;<br/>steps down as a monitor's contact"]
     visitor["<b>Visitor</b><br/>[Person]<br/>Reads the public status page"]
@@ -128,11 +111,9 @@ flowchart TB
     classDef person fill:#08427b,stroke:#052e56,color:#ffffff
     classDef system fill:#1168bd,stroke:#0b4884,color:#ffffff
     classDef external fill:#6b6b6b,stroke:#4a4a4a,color:#ffffff
-    classDef planned stroke:#d97706,stroke-width:3px,stroke-dasharray: 6 4
     class admins,lead,member,reader,visitor person
     class pulse system
     class targets,receiver external
-    class lead planned
 ```
 
 The order "owner > admin > team lead > member", decided on 2026-12-01, holds as
@@ -217,34 +198,6 @@ alert from the request.
 `api` keeps nothing between requests: the token sent with each request names a
 session kept in Postgres, so any replica can answer any request. Only `api` checks tokens and counts requests.
 `worker` acts for the system and for every organization, each in its own schema.
-
-### Planned: what each container takes on (ADRs 0034 to 0039)
-
-No container is added or removed; `beat` and `redis` do not change.
-
-```mermaid
-flowchart TB
-    people["<b>Owner, admins, leads, members</b><br/>[Person]"]
-
-    subgraph pulse ["Pulse: the planned changes only"]
-        api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>Planned: people counted against their<br/>organization's ceiling, limits stored<br/>per organization"]
-        postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>Planned: public: memberships with the roles<br/>owner, admin and member, an organization's<br/>limits")]
-    end
-
-    people -- "REST calls with a bearer token<br/>[JSON over HTTP, host port 8100]" --> api
-    api -- "the caller's membership, then their<br/>team roles when a change needs them<br/>[SQL, psycopg]" --> postgres
-
-    classDef person fill:#08427b,stroke:#052e56,color:#ffffff
-    classDef container fill:#438dd5,stroke:#2e6295,color:#ffffff
-    classDef store fill:#438dd5,stroke:#2e6295,color:#ffffff
-    class people person
-    class api container
-    class postgres store
-```
-
-Teams live in each organization's schema, not in `public`: a forgotten filter
-cannot show one organization another's teams, and a monitor's team is a real
-foreign key ([ADR 0034](docs/adr/0034-teams.md)).
 
 ### Deployment: every service, and who talks to whom
 
@@ -780,56 +733,15 @@ settings, the public and the tenant URLs, `config/urls_schema.py` (both, the ten
 ones under `t/<slug>/`, used only to build the schema), the schema's description,
 the Celery app, typed environment readers.
 
-### Planned: components (ADRs 0034 to 0039)
+### Rules of roles and teams (ADRs 0034 to 0036)
 
-Only the components that are added or change, and the arrows between them; the
-rest of the diagram above stays as it is. The tenant app `teams` sits next to
-`monitors`; its services read memberships from `orgs/members.py` when they add
-people (built).
-
-```mermaid
-flowchart TB
-    subgraph entry ["Entry points: no business rules"]
-        teamviews["<b>teams/views.py, serializers.py</b><br/>[DRF APIView]<br/>Teams, rosters and their people"]
-    end
-
-    subgraph domain ["Domain: no HTTP in, no Celery in"]
-        policy["<b>orgs/policy.py</b><br/>The role table in two scopes, organization<br/>and team; Actor, allows, require.<br/>RoleNotAllowed is a 403, then the<br/>second factor's for an owner or admin.<br/>Every monitor write is checked by it"]
-        members["<b>orgs/members.py</b><br/>Memberships: active_membership,<br/>require_active_member,<br/>active_member_with_email"]
-        teamservices["<b>teams/services.py</b><br/>Teams; adding a member by email,<br/>changing a role, removing, leaving"]
-        services["<b>monitors/services.py</b><br/>Every write service checks its action"]
-    end
-
-    subgraph infra ["Infrastructure"]
-        teammodels["<b>teams/models.py</b><br/>[Django ORM]<br/>Team, TeamMember, in each<br/>organization's schema"]
-    end
-
-    teamviews --> policy
-    teamviews --> teamservices
-    teamservices --> policy
-    teamservices -- "an active member,<br/>under the organization's lock" --> members
-    teamservices --> teammodels
-    services --> policy
-```
-
-| Rule (planned, except where it says built)                   | Kept by                                              |
+| Rule                                                         | Kept by                                              |
 | ------------------------------------------------------------ | ---------------------------------------------------- |
-| Only `orgs/policy.py` decides by role (built)                | one mapping per scope; `tests/orgs/test_policy.py` writes the table out again, one test per cell; a test fails for an action without a scope |
-| A change reaches a monitor only after its own action is checked (built) | every write service (`update_monitor`, `delete_monitor`, `check_monitor_now`, `open_incident_by_hand`, `create_monitor`, `move_monitor`; and the team services, `create_team`, `change_team`, `delete_team`, `add_team_member`, `change_team_member`, `remove_team_member`) takes the actor and calls `policy.require` for its action before writing; the tenancy test's member in no team gets 403 on every unsafe method of every route under `/t/<slug>/` but a written list; `tests/orgs/test_route_actions.py`, built from the map of routes to actions, catches a wrong action |
-| A team action checked without its team fails closed (built)  | `require` then falls back to the organization table: for a member, a 403 |
-| A team membership's membership id is an active member here   | `teams.services.add_team_member` finds the person among the active members under the organization's row lock (built); the end of a membership deletes the person's team rows in the same transaction (built, `orgs.departures`); `team_member_problems()` after every test of `tests/teams/test_team_members.py` and `test_team_member_races.py` (built), and of every lifecycle test |
-| A monitor in no team is changed by the owner and admins only (built) | every action on it is checked with no team, so the organization table decides; the per-role test includes such a monitor |
-
-### Planned: limits per organization and per person (ADR 0039)
-
-API keys and `limits_of()` with defaults in code are built (above). Still to be
-built, by "Quotas per organization" and "Rate limits per person"
-([ADR 0039](docs/adr/0039-limits-as-data-and-api-keys.md)):
-
-| Rule (planned) | Kept by |
-| -------------- | ------- |
-| What the operator sets lives on `public.organizations`; what an organization's admins choose lives in its schema | the operator's limits (quotas, rates, later a plan) cannot be changed by the organization, nor by restoring one organization's dump; its own settings (later an organization latency default) travel with its data; values per organization behind `limits_of()`, set with `make limits` |
-| People are counted per person and against their organization's ceiling | the throttle counts a person under their own counter and under `org:<organization id>`, the counter keys already share |
+| Only `orgs/policy.py` decides by role                        | one mapping per scope; `tests/orgs/test_policy.py` writes the table out again, one test per cell; a test fails for an action without a scope |
+| A change reaches a monitor only after its own action is checked | every write service (`update_monitor`, `delete_monitor`, `check_monitor_now`, `open_incident_by_hand`, `create_monitor`, `move_monitor`; and the team services, `create_team`, `change_team`, `delete_team`, `add_team_member`, `change_team_member`, `remove_team_member`) takes the actor and calls `policy.require` for its action before writing; the tenancy test's member in no team gets 403 on every unsafe method of every route under `/t/<slug>/` but a written list; `tests/orgs/test_route_actions.py`, built from the map of routes to actions, catches a wrong action |
+| A team action checked without its team fails closed          | `require` then falls back to the organization table: for a member, a 403 |
+| A team membership's membership id is an active member here   | `teams.services.add_team_member` finds the person among the active members under the organization's row lock; the end of a membership deletes the person's team rows in the same transaction (`orgs.departures`); `team_member_problems()` after every test of `tests/teams/test_team_members.py` and `test_team_member_races.py`, and of every lifecycle test |
+| A monitor in no team is changed by the owner and admins only | every action on it is checked with no team, so the organization table decides; the per-role test includes such a monitor |
 
 ## Data model
 
@@ -3088,15 +3000,7 @@ request.
 | A worker can still send once after its last read | between the check right before the request and the request itself, a paused worker can send a delivery whose lease passed, whose monitor was purged or whose destination was deleted or switched off meanwhile; Pulse holds no transaction across a network call | accepted: ADRs 0054, 0059 |
 | An invite mail lost by a killed worker or a broker outage stays `queued` | the person gets nothing until someone resends | a sweep that requeues old `queued` invites (ADR 0050) |
 | An invite's `sent` means the relay took it | bounces are not seen | bounce handling (ADR 0050) |
-
-### Planned: limits the planned design keeps (ADRs 0034 to 0039)
-
-| Limit | Effect | Where it is addressed |
-| ----- | ------ | --------------------- |
 | Probes measure Pulse's own requests | one request every `interval_s` from Pulse's host: a 503 count is Pulse's requests that got a 503, not a share of the service's users, and an hour's p95 at one check a minute is its 4th-slowest check | accepted: real traffic's error rates and latencies belong to the service's logs or metrics; every endpoint that reports them says so |
 | A target that needs credentials cannot be monitored | the URL may not carry a user name or password, and no other credential field exists | later: authenticated checks, with write-only credential fields (ADR 0036) |
-| Checks from before the maintenance mark count their windows | figures over those days include planned work | accepted: nothing can tell them apart (ADR 0037) |
 | Hours rolled up before the counts per code exist have none | their status codes and causes are `{}` | accepted: only development and load-test databases have such hours (ADR 0038) |
-| A failure that spares the references is the service's | with every reference of the scope answering, a connection failure is `down`, so a failure of another path Pulse takes still opens an incident | later: checks from several locations (ADR 0057) |
-| A real outage during Pulse's own network failure shows as `unknown` | while a scope's references fail, its failed checks are `invalid`, and the monitor turns `unknown` at the freshness limit, not `down` | accepted: Pulse cannot judge then (ADR 0057) |
-| A scope without references is judged as before | with no reference set, every connection failure is `down`, Pulse's own included | accepted: references are the operator's choice (ADR 0057) |
+| Pulse's own network failure reads as every service's | with nothing to compare with, a connection failure is `down` whoever caused it, and opens incidents | planned: _Pulse-side network failures_ ([ADR 0057](docs/adr/0057-pulse-side-network-failures.md), whose _Known limits_ say what stays) |
