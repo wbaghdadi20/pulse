@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from accounts import password_reset, tasks
 from accounts.models import AccountEvent, PasswordReset, User
+from core.db import database_clock
 from tests.conftest import TenantClient
 
 pytestmark = [pytest.mark.django_db, pytest.mark.starts_in_public]
@@ -49,7 +50,7 @@ def bob() -> User:
 def mailed_token() -> str:
     """A reset link for Bob, as the task mails it."""
     django_mail.outbox.clear()
-    tasks.send_password_reset(User.objects.get(email=EMAIL).pk)
+    tasks.send_password_reset(User.objects.get(email=EMAIL).pk, database_clock())
     (message,) = django_mail.outbox
     found = LINK.search(str(message.body))
     assert found

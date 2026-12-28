@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from accounts import challenge, enrolment, mfa, password_reset, recovery
 from accounts.models import AccountEvent, MfaFactor, RecoveryProof, Session, User
+from core.db import database_clock
 from orgs.policy import SecondFactor
 from tests.conftest import TenantClient, enrol, totp
 
@@ -277,7 +278,7 @@ def test_a_proof_spent_between_the_steps_leaves_an_ordinary_login(carol):
 
 
 def test_after_a_password_reset_the_next_login_still_asks_for_a_code(carol):
-    minted = password_reset._mint(carol.pk)
+    minted = password_reset._mint(carol.pk, database_clock())
     assert minted is not None
     password_reset.reset_password(minted.token, "a new long passphrase for carol")
 

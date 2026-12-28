@@ -11,12 +11,17 @@ from typing import Any
 import pytest
 from django.contrib.auth import authenticate
 from django.contrib.auth.hashers import Argon2PasswordHasher
-from django.db import connection
+from django.core import mail as django_mail
+from django.db import connection, transaction
 from django.utils import timezone
 
 from accounts import password_reset, services, tasks
 from accounts.errors import InvalidCredentials, InvalidResetToken
 from accounts.models import PasswordReset, Session, User
+from core import mail
+from core.db import database_clock
+from core.models import MailKind, OutgoingMail
+from tests.accounts.test_password_reset_request import token_in
 from tests.accounts.test_recovery_race import (
     joined,
     pause_once,
@@ -169,3 +174,55 @@ def test_two_logins_upgrading_the_old_hash_at_once_both_open_a_session(
     assert outcomes == ["ok"]
     assert Session.objects.filter(user=racer, revoked_at__isnull=True).count() == 2
     assert authenticate(email=EMAIL, password=PASSWORD) is not None
+
+
+@pytest.fixture
+def mailing(racer, settings) -> Iterator[None]:
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"
+    settings.PULSE_EMAIL_FROM = "Pulse <alerts@pulse.test>"
+    settings.PULSE_PUBLIC_URL = "https://pulse.example.com"
+    try:
+        yield
+    finally:
+        OutgoingMail.objects.filter(kind=MailKind.PASSWORD_RESET).delete()
+
+
+def test_two_copies_of_one_message_at_once_mail_one_link_that_works(
+    racer, mailing, monkeypatch
+):
+    """The copy runs while the relay still has the first one's mail."""
+    asked_at = database_clock()
+    outcomes: list[str] = []
+
+    def attempt() -> None:
+        assert password_reset.send_link(racer.pk, asked_at) is None
+
+    at_the_relay, go = pause_once(monkeypatch, mail, "deliver", after=True)
+    first = in_thread(attempt, outcomes)
+    assert at_the_relay.wait(10)
+    copy = in_thread(attempt, outcomes)
+    joined(copy)
+    go.set()
+    joined(first)
+
+    assert outcomes == ["ok", "ok"]
+    (message,) = django_mail.outbox
+    password_reset.confirm(token_in(message), NEW_PASSWORD)
+
+
+def test_two_copies_waiting_for_the_same_lock_mail_one_link(racer, mailing):
+    asked_at = database_clock()
+    outcomes: list[str] = []
+
+    def attempt() -> None:
+        assert password_reset.send_link(racer.pk, asked_at) is None
+
+    with transaction.atomic():
+        services.lock_person(racer.pk)
+        copies = [in_thread(attempt, outcomes) for _ in range(2)]
+        wait_for_lock_waits('FROM "users"', 2)
+    joined(*copies)
+
+    assert outcomes == ["ok", "ok"]
+    (message,) = django_mail.outbox
+    password_reset.confirm(token_in(message), NEW_PASSWORD)

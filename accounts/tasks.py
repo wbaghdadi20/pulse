@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any
 
 from celery import Task, shared_task
@@ -33,12 +34,16 @@ def delete_expired_password_resets() -> int:
     time_limit=MAIL_TIME_LIMIT_S,
     max_retries=len(password_reset.RESET_MAIL_DELAYS_S),
 )
-def send_password_reset(self: Task[Any, Any], user_id: int | None) -> None:
+def send_password_reset(
+    self: Task[Any, Any], user_id: int | None, since: datetime | None = None
+) -> None:
     """The account's id, None for an email with no account: never the email, which
-    the worker logs on receiving the message, nor the token, made in the attempt."""
-    wait = password_reset.send_link(user_id, self.request.retries)
-    if wait is not None:
-        raise self.retry(countdown=wait)
+    the worker logs on receiving the message, nor the token, made in the attempt.
+    `since` tells a copy of the message from a newer request (`send_link`); a message
+    of a release before it has none."""
+    retry = password_reset.send_link(user_id, since, self.request.retries)
+    if retry is not None:
+        raise self.retry(args=(user_id, retry.since), countdown=retry.wait_s)
 
 
 @shared_task(
