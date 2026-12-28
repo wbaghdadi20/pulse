@@ -124,8 +124,8 @@ redelivers only after the broker's visibility timeout, an hour); every 60 second
 the `deliveries` queue; a `pending` delivery 2 minutes past due is taken as lost; at
 most 1000 rows per organization and run of each kind, the oldest first, as
 constants; an outage ends nothing by itself; `PULSE_DELIVERY_MAX_AGE_HOURS` (48)
-read when it is used; `failed` (tried and refused) and `expired` (never tried in
-time) kept apart.
+read when it is used; `failed` (tried and refused) and `expired` (never tried, or
+not again, in time) kept apart.
 
 ### Decision
 
@@ -216,7 +216,7 @@ Also:
   tried before an outage gets its whole window afterwards; one tried before it is
   past its window at its next attempt, and a temporary failure then ends it
   `failed` (`retry_window_ended`). One older than `PULSE_DELIVERY_MAX_AGE_HOURS` ends
-  `expired` (`not_sent_in_time`) with no attempt.
+  `expired` (`not_sent_in_time`) with no further attempt.
 - One organization failing is logged at ERROR, as by every loop over
   organizations, and the others are swept; the task then fails naming it.
 - Rolling back: beat and the workers roll back together (one image). A beat of

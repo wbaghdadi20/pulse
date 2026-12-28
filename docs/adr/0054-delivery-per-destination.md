@@ -118,9 +118,9 @@ again 2 s later):
    `failed` (`retry_window_ended`, `last_error` `lease_lost`): a lost attempt is an
    attempt.
 5. Older than `PULSE_DELIVERY_MAX_AGE_HOURS` from `age_from`: `expired`
-   (`not_sent_in_time`), no attempt. A delivery no message reaches is queued by
-   the sweep ([ADR 0062](0062-unsent-deliveries.md)), and its claim ends it here:
-   no sweep writes a delivery's state.
+   (`not_sent_in_time`), with no further attempt. A delivery no message reaches is
+   queued by the sweep ([ADR 0062](0062-unsent-deliveries.md)), and its claim ends it
+   here: no sweep writes a delivery's state.
 6. The destination deleted or inactive: `skipped` with that reason.
 7. A delivery to the same destination with the same ordering key and a lower
    sequence still `pending` or `sending`: wait; it is queued when that one ends.
@@ -217,8 +217,13 @@ pinned clock, one receiver answering 503 and then 200, 100 deliveries at once:
 
 What still ends a waiting delivery: once it gets its slot after its window, that
 attempt is its last, sent or `failed`; if it never gets one, its age limit
-(`PULSE_DELIVERY_MAX_AGE_HOURS`, `expired`), read at every claim before the slot. A
-slot is at most 60 minutes away, so it ends at most 60 minutes after that limit.
+(`PULSE_DELIVERY_MAX_AGE_HOURS`, `expired`), read at every claim before the slot. No
+attempt starts after that limit; `expired` can be recorded later than it. A slot is at
+most 60 minutes away, so its message comes at most 60 minutes after the limit, and the
+claim ends the delivery. If that message was lost, the sweep queues another 2 to 3
+minutes after the slot ([ADR 0062](0062-unsent-deliveries.md)): about 63 minutes after
+the limit. Time in the queue, or with `deliveries`, `beat` or the broker down, comes on
+top.
 `rate_limited` stays a reason: rows ended that way are kept, and the previous release
 writes it.
 
