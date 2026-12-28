@@ -241,11 +241,16 @@ alice GET -> 200
 - An outsider at another organization's URLs: 404, the same as for an unknown slug, on
   every route and method (`test_every_tenant_route_and_method_follows_the_contract`).
 - A member of one organization, at their own organization's URLs, with the ids of
-  another's rows: 404 on every route that takes an id, and none of the other
-  organization's rows changed (`test_an_id_of_another_organization_is_not_found_in_ones_own`).
-  Both are in `tests/orgs/test_every_route.py`. Ids sent in a body have tests where the
-  field is: teams in `tests/monitors/test_monitor_teams.py`, `test_moving_monitors.py` and
-  `tests/apikeys/test_api_keys.py`, a contact in `tests/monitors/test_monitor_contact.py`.
+  another's rows: on every route whose path takes an id, the 404 an id nobody has gets,
+  and none of the other organization's rows changed
+  (`test_an_id_of_another_organization_is_not_found_in_ones_own`). A new route that takes
+  a parameter fails it until it has a case. Both are in `tests/orgs/test_every_route.py`.
+- The same member with another organization's id in a body or a query. No test covers
+  every such field; each has its own: a team in `tests/monitors/test_monitor_teams.py`,
+  `test_moving_monitors.py`, `test_reliability_route.py` (the query) and
+  `tests/apikeys/test_api_keys.py`, a contact in `tests/monitors/test_monitor_contact.py`,
+  the next owner in `tests/orgs/test_ownership.py`, the delivery log's `destination` in
+  `tests/notifications/test_delivery_log.py`.
 - Inside one organization every member reads every monitor, on purpose, and a change
   outside the caller's roles is a 403 that changes nothing
   (`tests/monitors/test_monitors_of_another_team.py`, which fails for a new
@@ -962,7 +967,8 @@ one login ([ADR 0016](docs/adr/0016-rate-limiting.md), amended 2026-12-10).
 - The proof works once, for 15 minutes, for at most 3 passwords. Each attempt is
   claimed before its password is checked, in one statement that Postgres checks
   again after a lock wait, so requests sent at once cannot get more than 3
-  passwords checked (`tests/accounts/test_recovery_race.py`, on real connections).
+  passwords checked past the count per email; the others are ordinary logins, checked
+  and counted as such (`tests/accounts/test_recovery_race.py`, on real connections).
 - Any proof that is not live for that email (made up, another email's, expired,
   used, ended, used up) makes an ordinary login: the same answers, counts and
   events. Ordinary logins for the email keep their 429 before and after.
