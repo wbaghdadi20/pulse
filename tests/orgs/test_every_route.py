@@ -46,7 +46,14 @@ from core.openapi import PulseSchemaGenerator
 from monitors.models import Incident, Monitor
 from notifications import ping
 from notifications import services as notifications
-from notifications.models import Delivery, DeliveryStatus, Destination, Reason
+from notifications.models import (
+    Delivery,
+    DeliveryStatus,
+    Destination,
+    DestinationType,
+    Reason,
+    Scope,
+)
 from orgs import invites, middleware
 from orgs.limits import Limits
 from orgs.models import Invite, Membership, Organization
@@ -874,6 +881,8 @@ class Own:
 
     monitor: Monitor
     team: Team
+    # To an email address.
+    destination: Destination
     # An admin, in the team.
     admin: Membership
 
@@ -899,7 +908,14 @@ def own(rows, globex) -> Own:
         )
         team = create_team("globex-erp", {admin: TeamRole.MEMBER}, pk=1_000_000)
         monitor = create_monitor(owner, name="globex-web", team=team, pk=1_000_000)
-    return Own(monitor, team, admin)
+        destination = Destination.objects.create(
+            pk=1_000_000,
+            scope=Scope.ORGANIZATION,
+            name="globex-mail",
+            type=DestinationType.EMAIL,
+            config={"to": "oncall@globex.example"},
+        )
+    return Own(monitor, team, destination, admin)
 
 
 # As FILLERS, with globex's rows, by route and name: for the ids that must be the
@@ -911,6 +927,7 @@ OWN_FILLERS: dict[str, Callable[[Own], Any]] = {
     "team-member-list pk": lambda own: own.team.pk,
     "team-member-detail pk": lambda own: own.team.pk,
     "team-member-detail membership_id": lambda own: own.admin.pk,
+    "destination-detail pk": lambda own: own.destination.pk,
 }
 
 
@@ -921,6 +938,33 @@ class Asked:
     path: str
     body: dict[str, Any] | None
     ids: list[Any]
+    # What an answer that grants it holds of this one request: the field itself, the
+    # new row's id and times.
+    masked: frozenset[str] = frozenset()
+
+
+def shape(asked: Asked, response: Any) -> Any:
+    """What two answers must have in common: all but what `asked` says may differ."""
+    status, content, headers = but_for(asked.ids, response)
+    if status >= 400 or not asked.masked:
+        return status, content, headers
+    shown = {
+        key: type(value).__name__ if key in asked.masked else value
+        for key, value in response.json().items()
+    }
+    return status, shown, headers
+
+
+def touched(
+    before: dict[str, list[str]], after: dict[str, list[str]], may_add: bool
+) -> bool:
+    """Whether a row changed or went, or one came: where a request may add its own,
+    one in `public` does not count."""
+    return any(
+        set(rows) - set(after[table])
+        or (after[table] != rows and not (may_add and table.startswith("public.")))
+        for table, rows in before.items()
+    )
 
 
 def told_apart(
@@ -935,9 +979,9 @@ def told_apart(
         after = stored(acme)
         transaction.set_rollback(True)
     unknown = call(client, method, nobodys.path, nobodys.body)
-    if but_for(theirs.ids, found) != but_for(nobodys.ids, unknown):
+    if shape(theirs, found) != shape(nobodys, unknown):
         problems.append("not an unused id's answer")
-    if after != before:
+    if touched(before, after, may_add=bool(theirs.masked)):
         problems.append("changed a row")
     return found.status_code, problems
 
@@ -1010,6 +1054,10 @@ class Given:
 
     theirs: Callable[[Rows], Any]
     own: Callable[[Own], Any]
+    # The rest of the body, where the route's case has another form of it.
+    body: dict[str, Any] | None = None
+    # Not empty: whose it is makes no difference, it is granted (Asked.masked).
+    masked: frozenset[str] = frozenset()
 
 
 A_TEAM = Given(lambda rows: rows.team.pk, lambda own: own.team.pk)
@@ -1021,8 +1069,22 @@ A_MONITOR = Given(lambda rows: rows.monitor.pk, lambda own: own.monitor.pk)
 A_DESTINATION = Given(lambda rows: rows.destination.pk, lambda own: 1)
 A_DELIVERY = Given(lambda rows: rows.failed.pk, lambda own: 1)
 
+
+def an_address(field: str, *new: str, body: dict[str, Any]) -> Given:
+    """Anyone's, whatever they belong to: acme's admin's, against nobody's."""
+    return Given(
+        lambda rows: "acme-admin@example.com",
+        lambda own: "nobody@example.com",
+        body,
+        frozenset({field, *new}),
+    )
+
+
 # Every field of a tenant route's query or body that names a row.
 GIVEN: dict[tuple[str, str, str], Given] = {
+    ("invite-list", "post", "email"): an_address(
+        "email", "id", "token", "created_at", "expires_at", body={"role": "member"}
+    ),
     ("ownership", "post", "membership_id"): A_MEMBER,
     ("monitor-list", "get", "team"): A_TEAM,
     ("monitor-list", "get", "after"): A_MONITOR,
@@ -1038,41 +1100,47 @@ GIVEN: dict[tuple[str, str, str], Given] = {
     ("team-member-list", "post", "email"): A_PERSON,
     ("api-key-list", "post", "team_id"): A_TEAM,
     ("destination-list", "get", "after"): A_DESTINATION,
+    ("destination-list", "post", "to"): an_address(
+        "to", "id", "created_at", body={"name": "added", "type": "email"}
+    ),
+    ("destination-detail", "patch", "to"): an_address("to", body={}),
     ("destination-deleted-list", "get", "after"): A_DESTINATION,
     ("delivery-list", "get", "destination"): A_DESTINATION,
     ("delivery-list", "get", "before"): A_DELIVERY,
 }
 
-# The fields that name none, by name, or by route and name.
-NOT_GIVEN = {
+MONITOR_FIELDS = {
     "assertions",
-    "cause",
-    "challenge",
-    "code",
     "codes",
     "degraded_latency_ms",
-    "expires_in_days",
     "interval_s",
-    "invite-list email",  # anyone can be invited, whatever they belong to
-    "invite_token",
-    "kind",
-    "limit",
-    "login email",
-    "month",
     "name",
-    "offset",
-    "organization_name",
-    "password",
-    "password-reset email",
-    "recovery_proof",
-    "refresh_token",
-    "signup email",
-    "slug",
     "timeout_s",
-    "to",
-    "token",
-    "type",
     "url",
+}
+# The fields that name no row, per route; "limit" and "offset" do on none.
+NOT_GIVEN: dict[str, set[str]] = {
+    "api-key-list": {"expires_in_days", "name"},
+    "delivery-list": {"kind"},
+    "destination-detail": {"name", "type", "url"},
+    "destination-list": {"name", "url"},
+    "invite-accept": {"token"},
+    "login": {"email", "password", "recovery_proof"},
+    "login-mfa": {"challenge", "code"},
+    "monitor-detail": MONITOR_FIELDS,
+    "monitor-incidents": {"cause"},
+    "monitor-list": MONITOR_FIELDS,
+    "my-mfa-confirm": {"code"},
+    "password-reset": {"email"},
+    "password-reset-confirm": {"password", "token"},
+    "reauth": {"code", "password"},
+    "reliability": {"month"},
+    "reliability-monitors": {"month"},
+    "reliability-teams": {"month"},
+    "signup": {"email", "invite_token", "organization_name", "password", "slug"},
+    "team-detail": {"degraded_latency_ms", "name"},
+    "team-list": {"name"},
+    "token-refresh": {"refresh_token"},
 }
 
 
@@ -1133,17 +1201,21 @@ def fields_that_could_hold_an_id() -> tuple[
 
 
 def test_an_id_of_another_organization_in_a_query_or_a_body_is_nobodys(
-    callers, rows, own, acme
+    callers, rows, own, acme, settings
 ):
-    """As above, with acme's ids in a query or a body, and globex's own row in the
-    path. The fields come from the OpenAPI schema: a new one fails, by name, until it
+    """As above, with acme's ids, or the email of a member of it, in a query or a
+    body, and globex's own row in the path. An email that may be anyone's, an invite's
+    or a destination's, is taken, with the same answer as nobody's. The fields come from the OpenAPI schema: a new one fails, by name, until it
     is in GIVEN or in NOT_GIVEN."""
+    settings.PULSE_EMAIL_HOST = "smtp.relay.test"  # for a destination of type email
+    settings.PULSE_EMAIL_FROM = "alerts@pulse.test"
+    settings.PULSE_PUBLIC_URL = "https://pulse.example"
     other = callers[1]
     fields, documented = fields_that_could_hold_an_id()
     problems = [
         f"{route} {method.upper()} takes {field}: what does it name?"
         for route, method, field in sorted(fields.keys() - GIVEN.keys())
-        if not {field, f"{route} {field}"} & NOT_GIVEN
+        if field not in NOT_GIVEN.get(route, set()) | {"limit", "offset"}
     ]
     problems += [f"{key} is not in the schema" for key in GIVEN.keys() - fields.keys()]
     problems += [
@@ -1158,14 +1230,16 @@ def test_an_id_of_another_organization_in_a_query_or_a_body_is_nobodys(
     for (route, method, field), given in GIVEN.items():
         ids = {p: OWN_FILLERS[f"{route} {p}"](own) for p in converters[route]}
         path = "/t/globex" + reverse(route, urlconf=urlconf, kwargs=ids)
-        usual = filled(TENANT_CASES[route, method].body, other, rows) or {}
+        usual = given.body
+        if usual is None:
+            usual = filled(TENANT_CASES[route, method].body, other, rows) or {}
         if field == "email":  # a contact is named by it or by id, not both
             usual.pop("contact_id", None)
         theirs = given.theirs(rows)
         mine, acmes, nobodys = (
             Asked(f"{path}?{urlencode({field: value})}", None, [value])
             if fields.get((route, method, field)) == "query"
-            else Asked(path, usual | {field: value}, [value])
+            else Asked(path, usual | {field: value}, [value], given.masked)
             for value in (given.own(own), theirs, unused(theirs))
         )
         passes = call(other.client, method, mine.path, mine.body)
