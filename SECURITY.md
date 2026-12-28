@@ -1311,10 +1311,12 @@ task, never queued, stored as its sha256 and sent in the fragment of a link on
 `PULSE_PUBLIC_URL` (`https://` outside development, `pulse.E031`), which browsers
 never send to a server. It works once, for 30 minutes by default
 (`PULSE_PASSWORD_RESET_LINK_MINUTES`, 5 to 120); only the newest link of an
-account works. The request makes the same indexed read and queues one message for
-every address, so its answer, headers and time are the same for each; the message
-carries the account's id (or nothing), never the email, which a worker would log on
-receiving it. A link's expiry is on the database's clock. A login re-hashing a
+account works. The request makes the same indexed read, reads the database's clock and
+queues one message for every address, so its answer, headers and time are the same for
+each; the message carries the account's id (or nothing) and that time, never the email,
+which a worker would log on receiving it. A copy of the message makes no link once one
+was made, was used or failed to be mailed after that time, nor when the time is over a
+day old: a used link is never followed by a new one nobody asked for. A link's expiry is on the database's clock. A login re-hashing a
 password made with older settings writes only over the hash it checked, so a reset
 committing meanwhile keeps its password. It does not revoke API keys the person made, nor a live
 recovery proof, which works only with the new password ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md);

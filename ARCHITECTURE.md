@@ -980,7 +980,7 @@ erDiagram
         timestamptz used_at "nullable; set once"
         timestamptz revoked_at "nullable"
         varchar mail_status "queued, sent, refused or not_sent"
-        smallint mail_round "0 until mailed; one more for each resend"
+        smallint mail_round "0 until mailed; one more for each resend and each attempt"
     }
     TEAM {
         bigint id PK
@@ -1660,15 +1660,15 @@ sequenceDiagram
         P-->>Person: 202, nothing queued
     else counted
         P->>DB: the account's id by its email (the same read for every address)
-        P->>Q: send_password_reset(id, or None: then the task does nothing)
+        P->>Q: send_password_reset(id, or None: then the task does nothing; the database's time)
         P-->>Person: 202, the same bytes for every address
     end
-    Q->>W: send_password_reset(id)
-    W->>DB: one transaction: the user's row FOR NO KEY UPDATE; gone, or no usable password: stop, INFO with no address
+    Q->>W: send_password_reset(id, time)
+    W->>DB: one transaction: the user's row FOR NO KEY UPDATE; gone, no usable password, or a link made or used since that time (a copy of the message), or a time over a day ago: stop, INFO with no address
     W->>DB: upsert password_resets: sha256 of a new token, expires in 30 minutes
     W->>R: core.mail.send(the account's address, the link #token=..., password_reset)
     alt unavailable, limited or a temporary refusal
-        Note over W: retried after 30, 60, 120 s, each attempt a new token; then the row is deleted, WARNING with the user id
+        Note over W: retried after 30, 60, 120 s, each attempt a new token, its time in the retry's message; then the link is expired, its row kept a day for the copies of the message, WARNING with the user id
     end
     Person->>V: POST /password-reset/confirm, token, password (per-address throttle, fail closed)
     V->>P: confirm(token, password)
@@ -2077,9 +2077,9 @@ sequenceDiagram
     else mail on
         I->>DB: no hash yet, mail_round 1, queued; the task queued in acme after the commit
         V-->>Alice: 201, token null, mail_status queued
-        T->>DB: organization FOR UPDATE, the invite FOR UPDATE if pending and still round 1: the new token's sha256
+        T->>DB: organization FOR UPDATE, the invite FOR UPDATE if pending and still round 1: the new token's sha256, round 2, so a copy of the message stops here
         T-->>Dan: the link with the token after #, through core.mail
-        T->>DB: sent (or refused, or not_sent after the retries, the hash cleared) where the round is still 1
+        T->>DB: sent (or refused, or not_sent after the retries, the hash cleared) where the round is still 2
     end
     Dan->>V: POST /signup email, password, invite_token
     V->>AS: signup_by_invite(email, password, token)
@@ -2900,7 +2900,7 @@ found, the record says so.
 | [0047](docs/adr/0047-truthful-status.md) | Accepted, built: every monitor is `up`, `degraded`, `down`, `maintenance` or `unknown`, by one rule in `monitors/state.py` shared by the status API, the live page and the monitor API; a result is fresh for the larger of 3 × `interval_s` and 180 s; an open incident no longer checked is `stale`, never resolved; a check is dated when its probe starts on the database clock and `last_checked_at` never moves back; a changed interval is due one new interval after the last result; uptime comes with `coverage_percent` and `hours_without_checks`, an hour covered when it or an hour before it within the freshness limit holds a check |
 | [0048](docs/adr/0048-soft-deleted-monitors.md) | Accepted, parts 1 to 3 built: a deleted monitor is hidden by the default manager, never due again (`NEVER_DUE`, for the previous release too), and kept with its history until `purge_after` (`PULSE_GRACE_DAYS`, 30 by default, stored at deletion); its name is free (partial unique index); its open incidents close as `monitor_deleted`, a pending `opened` alert with no attempt is `skipped`, and an `opened` with an attempt gets one `incident.closed`; a team's deleted monitors move to organization level when it is deleted; `POST /monitors/<id>/restore/` (whoever may delete it, before `purge_after`, 409 if its name was taken) and `GET /monitors/deleted/`, the incidents it closed staying closed. How an incident ended, `incidents.closed_reason` (`recovered`, `monitor_deleted`), added then backfilled in batches outside a transaction; read through `Incident.ending`, which takes an ended row without a reason as recovered until the next release's contract step; an incident ends once (conditional UPDATEs); `closed_reason` in the incident API, the status page and the webhook body |
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Accepted, built: the operator creates each customer organization with no member and an owner invitation in `invites` (role `owner`, one pending per organization), its audit entries by `system`; resends it, or drops an organization nobody ever joined with its schema, its slug free at once; `make create-organization`, `resend-owner-invite`, `drop-unclaimed-organization`; sign-up without an invitation closed by default (`PULSE_SIGNUP`, `open` the operator's choice), 403 `signup_closed` |
-| [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset and, amended, invites by email with a resend route (the create answer's `token` null with mail on: a breaking change, shipped on the 0.3 line by the owner's decision): a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock |
+| [0050](docs/adr/0050-mail-that-carries-a-token.md) | Accepted, built for password reset and, amended, invites by email with a resend route (the create answer's `token` null with mail on: a breaking change, shipped on the 0.3 line by the owner's decision): a token made by the mail task, stored as its sha256 and sent in the same attempt, never queued; links on `PULSE_PUBLIC_URL` with the token in the fragment; the reset request answers the same for every address and counts per address and per email in Redis, 503 when it cannot; one live link per account for 30 minutes, spent once under the person's lock, ending every session; a login racing it re-reads the hash under that lock; amended 2026-12-28: a copy of a mail's queue message mails nothing, so a mailed link keeps working |
 | [0052](docs/adr/0052-offsite-backups.md) | Accepted, built: each dump copied off-site with restic to any remote repository the operator chooses (Pulse picks no provider), encrypted before it leaves; secrets in `.env.backup`, read by `backup` alone; `restic check` after each upload, 35 days kept from the newest; `health` fails on a failed or late copy (interval + 2 h), and 39 publishes `.offsite`'s fields; RPO 1 h and RTO 4 h proposed; restore from the copy on a fresh host |
 | [0053](docs/adr/0053-deployment-artefact.md) | Accepted, built: each release image built once, pushed by digest, tested by CI on those bytes, then tagged (`promote`); a tag on a commit `main` lacks refused by the release's own check (a guard against mistakes, not writers); `pulse-backup` published beside `pulse`; amended: `notes` publishes the release page from `docs/upgrade/` with the digests as the asset `release-images.txt`, attached before publishing; amended: a host runs only those digests, `deploy/release` checking them against the asset (v0.2.0's from `deploy/releases-without-metadata.txt`) and the registry's tags before anything runs, recording them in `.release-images` and passing them to `compose.release.yaml`, which requires them (D4's comparison by hand replaced); what Pulse ships and tests is Compose on one Linux host with the release images, the platform being the operator's; `compose.release.yaml` as the production overlay (memory limits, worker concurrency, api and worker off `pulse-targets`); Caddy as an optional TLS proxy, off by default, on a network of its own with the api, IPv4 only; `.env` mode 600; a weekly scan of what production runs, amended: in `image-scan.yml`, a scan that did not finish never green, one `image-scan` issue for findings and one for a scan that could not complete, commented on each week, never closed by the scan; amended: Postgres gets 256 MB of shared memory; `docs/DEPLOY.md`. The timed drill is a step at handover |
 | [0054](docs/adr/0054-delivery-per-destination.md) | Accepted: alerts are notifications, deliveries per destination and one row per attempt in each organization; a claim in one short transaction (the organization's advisory lock, the destination `FOR SHARE`, the delivery `FOR NO KEY UPDATE`) and a lease of 2T + 10 s; the attempt outside any transaction, recorded only under its lease; a 30-minute retry window with capped backoff and `Retry-After`; order per destination and incident; one attempt at a time per destination, two per organization, 600 an hour, a limit that delays a delivery and never ends it; the queue and the container `deliveries`; reasons as codes; 409 `open_incidents` before a destination's address changes or it is deleted |

@@ -86,7 +86,9 @@ least the limit's `retry_after`, `None` once spent); `accounts.mailing.attempt` 
 `orgs.invite_mail.attempt` for an organization's mail (locks, then a round number on the row so a stale task writes
 nothing; its outcome written `WHERE` the round is unchanged). `core.mail.MAIL_SOFT_TIME_LIMIT_S` and
 `MAIL_TIME_LIMIT_S` are the time limits of a task that sends one message. A token a
-mail carries is made in the attempt, never passed in the message (ADR 0050). Those two
+mail carries is made in the attempt, never passed in the message (ADR 0050); the commit that stores its hash also takes
+the message's turn (an invite's round moves on; a reset's link is newer than the message's `since`, and a failed one keeps its row, expired), and the retry
+carries the new one, so a copy of the message makes no second token and the mailed link keeps working. Those two
 limits are the only bound on a whole attempt: smtplib's timeout is per read, and a relay can trickle reply lines
 without end (ADR 0045, D8). `SoftTimeLimitExceeded` is a reason to retry, as in `accounts.mailing.attempt`.
 

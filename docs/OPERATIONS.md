@@ -523,8 +523,8 @@ docker compose exec {api|worker|beat} celery -A config call accounts.tasks.delet
 
 Run twice, the second deletes nothing.
 
-A password-reset link that was never used is deleted a day after it expired (a
-used one is deleted when used), at 03:25 UTC
+A password-reset link that was never used is deleted a day after it expired, or after
+its mail failed for good (a used one is deleted when used), at 03:25 UTC
 (`accounts.tasks.delete_expired_password_resets`), in `public`, with the line
 `deleted 2 expired password resets`. To run it now:
 
