@@ -1366,6 +1366,23 @@ alerted.
   down, also shows `failing`, and its reason says so. An attempt cut short by a
   worker's end changes nothing.
 
+What holds this (tests in `tests/notifications/`), and what that does not show. Whether
+and when an alert arrives is _Sending to a destination_'s subject, not this table's:
+
+| Promise | Held by | Not shown |
+| --- | --- | --- |
+| Owner and admins only; members and API keys refused | `test_a_member_hears_about_the_role_before_an_unknown_id_or_a_bad_body`, `test_an_admin_api_key_is_refused_every_route` (`test_destinations.py`), `test_a_member_and_a_key_are_refused` (`test_ping.py`); a new route that changes something needs a case in `tests/orgs/test_route_actions.py` | - |
+| A recent password for each change that names one above | the `..._needs_a_recent_password` tests of `test_destinations.py` | - |
+| The secret is shown once; the URL's credential part never, in answers, logs or the audit log | `test_a_webhook_secret_is_answered_once_and_the_url_never_again`, `test_a_slack_url_shows_its_team_and_channel_never_its_token` (`test_destinations.py`), `test_no_log_line_or_answer_holds_the_url_or_its_secret` (`test_ping.py`) | what a proxy or the receiver logs |
+| Only an address Pulse may call | `test_a_private_or_odd_address_is_refused_on_create_and_on_change`, `test_catcher_is_accepted_only_through_the_destination_allow_list`, `test_a_slack_url_off_the_base_is_refused` (`test_destinations.py`), `test_a_url_of_2048_characters_is_taken_and_one_more_is_not` (`test_strategies.py`) | the address is judged as it resolves then; it is judged again at each send (`test_a_ping_to_a_blocked_address_sends_nothing`, `test_ping.py`) |
+| `409` `open_incidents` before a new address or a deletion | `test_open_incidents.py` | - |
+| Switched off, what waits is skipped and does not come back | `test_switching_it_off_skips_what_is_pending_and_on_again_brings_nothing_back` (`test_open_incidents.py`) | one being sent at that moment is not stopped |
+| Restored as it was until `purge_after`, then purged | `test_a_deleted_destination_waits_its_grace_period_and_comes_back_as_it_was`, `test_past_purge_after_it_cannot_be_restored_though_no_purge_ran` (`test_destinations.py`), `test_purge_destinations.py` | that the purge runs each night: it needs `beat` and a worker |
+| Unique live names | `test_a_name_is_taken_while_live_and_free_once_deleted` (`test_destinations.py`), and at once, `test_destination_races.py` | - |
+| Each change in the audit log | `test_each_change_writes_one_entry_with_only_what_changed` (`test_destinations.py`) | - |
+| A test: its form, its limits, its result | `test_ping.py`, against a receiver and a relay played by the test | that Slack or a real mailbox shows it: `confirmed_by` `receiver` or `relay` means taken, not read. Asked for, a test is queued once: with the queue down at that moment it is lost (`test_a_failed_publish_is_logged_and_the_ping_still_answers_202`) |
+| `health` follows the last attempt | `test_health.py` | an idle destination's health is as old as its `observed_at` |
+
 #### Sending to a destination
 
 Each notification (an incident opened, say) becomes one delivery per destination,
