@@ -26,7 +26,13 @@ from django.conf import settings as django_settings
 from django.db import connection, transaction
 from django.http import HttpRequest
 from django.test import override_settings
-from django.urls import NoReverseMatch, URLResolver, get_resolver, reverse
+from django.urls import (
+    NoReverseMatch,
+    URLPattern,
+    URLResolver,
+    get_resolver,
+    reverse,
+)
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework.views import APIView
@@ -613,39 +619,54 @@ def schemas_seen(settings, monkeypatch) -> Iterator[Seen]:
     RecordSchemas.seen = []
 
 
-def routes(
-    urlconf: str, rows: Rows, prefix: str = ""
-) -> tuple[dict[str, str], list[str]]:
-    """({route name: its path, filled from `rows`}, problems)."""
-    found: dict[str, str] = {}
-    problems: list[str] = []
-
-    def walk(patterns: list[Any]) -> None:
+def entries(urlconf: str) -> Iterator[URLPattern]:
+    def walk(patterns: list[Any]) -> Iterator[URLPattern]:
         for entry in patterns:
             if isinstance(entry, URLResolver):
-                walk(entry.url_patterns)
-                continue
-            if not entry.name:
-                problems.append(f"route {entry.pattern} has no name")
-                continue
-            if entry.name in found:
-                problems.append(f"two routes are named {entry.name}")
-                continue
-            fillers = {p: filler(entry.name, p) for p in entry.pattern.converters}
-            missing = {p for p, fill in fillers.items() if fill is None}
-            if missing:
-                problems.append(f"{entry.name} takes {missing}, nothing fills it")
-                continue
-            kwargs = {p: fill(rows) for p, fill in fillers.items() if fill is not None}
-            try:
-                path = reverse(entry.name, urlconf=urlconf, kwargs=kwargs)
-            except NoReverseMatch:
-                problems.append(f"{entry.name}: no path could be built for it")
-                continue
-            found[entry.name] = prefix + path
+                yield from walk(entry.url_patterns)
+            else:
+                yield entry
 
-    walk(get_resolver(urlconf).url_patterns)
+    return walk(get_resolver(urlconf).url_patterns)
+
+
+def routes(
+    urlconf: str,
+    rows: Rows,
+    prefix: str = "",
+    change: Callable[[Any], Any] = lambda value: value,
+) -> tuple[dict[str, str], list[str]]:
+    """({route name: its path, filled from `rows`, each value through `change`},
+    problems)."""
+    found: dict[str, str] = {}
+    problems: list[str] = []
+    for entry in entries(urlconf):
+        if not entry.name:
+            problems.append(f"route {entry.pattern} has no name")
+            continue
+        if entry.name in found:
+            problems.append(f"two routes are named {entry.name}")
+            continue
+        fillers = {p: filler(entry.name, p) for p in entry.pattern.converters}
+        missing = {p for p, fill in fillers.items() if fill is None}
+        if missing:
+            problems.append(f"{entry.name} takes {missing}, nothing fills it")
+            continue
+        kwargs = {
+            p: change(fill(rows)) for p, fill in fillers.items() if fill is not None
+        }
+        try:
+            path = reverse(entry.name, urlconf=urlconf, kwargs=kwargs)
+        except NoReverseMatch:
+            problems.append(f"{entry.name}: no path could be built for it")
+            continue
+        found[entry.name] = prefix + path
     return found, problems
+
+
+def unused(value: Any) -> Any:
+    """An id of the same type that no row has."""
+    return uuid.uuid4() if isinstance(value, uuid.UUID) else 999_999
 
 
 def call(client: APIClient, method: str, path: str, body: Any = None) -> Any:
@@ -692,6 +713,13 @@ def cors_headers(response: Any) -> list[str]:
 def comparable(response: Any) -> tuple[int, bytes, dict[str, str]]:
     headers = {k: v for k, v in response.headers.items() if k != "X-Request-ID"}
     return response.status_code, response.content, headers
+
+
+def but_for_the_id(response: Any) -> tuple[int, bytes, dict[str, str]]:
+    """A 404 repeats the id it was asked for: "Monitor 7 not found."."""
+    status, content, headers = comparable(response)
+    headers.pop("Content-Length", None)
+    return status, re.sub(rb"[0-9a-f-]{36}|\d+", b"#", content), headers
 
 
 def sends_cors(name: str, slug: str | None) -> bool:
@@ -841,31 +869,39 @@ def stored(*organizations: Organization) -> dict[str, list[str]]:
 def test_an_id_of_another_organization_is_not_found_in_ones_own(
     callers, rows, acme, globex
 ):
-    """globex's owner, at globex's URLs, with the ids of acme's rows. globex's own
-    monitor and team go first: ids count from 1 in each schema and could be equal."""
+    """globex's owner, at globex's URLs, with the ids of acme's rows: the answer an
+    id nobody has gets. globex's own monitor and team go first: ids count from 1 in
+    each schema and could be equal. A route that takes a parameter and can't be tried
+    fails, naming it."""
     with globex:
         Monitor.objects.all().delete()
         Team.objects.all().delete()
     other = callers[1]
-    paths, problems = routes(django_settings.ROOT_URLCONF, rows, "/t/globex")
-    with_an_id = {name for name, path in paths.items() if re.search(r"/\d+/", path)}
+    urlconf = django_settings.ROOT_URLCONF
+    paths, problems = routes(urlconf, rows, "/t/globex")
+    nowhere, _ = routes(urlconf, rows, "/t/globex", unused)
+    with_an_id = {str(e.name) for e in entries(urlconf) if e.pattern.converters}
+    tried = {name for name, method in TENANT_CASES if method != "options"}
+    problems += [f"{name} has no case" for name in sorted(with_an_id - tried)]
     before = stored(acme)
 
     for name, method in sorted(TENANT_CASES):
-        if name not in with_an_id or method == "options":  # the same for any id
-            continue
+        if name not in with_an_id & set(paths) or method == "options":
+            continue  # OPTIONS looks nothing up: the same for any id
         body = filled(TENANT_CASES[name, method].body, other, rows)
+        unknown = call(other.client, method, nowhere[name], body)
         with transaction.atomic():
             answer = getattr(other.client, method)(paths[name], body, format="json")
             after = stored(acme)
             transaction.set_rollback(True)
         if answer.status_code != 404:
             problems.append(f"{name} {method.upper()}: {answer.status_code}, not 404")
+        elif but_for_the_id(answer) != but_for_the_id(unknown):
+            problems.append(f"{name} {method.upper()}: not an unused id's answer")
         if after != before:
             problems.append(f"{name} {method.upper()} changed a row")
 
     assert problems == []
-    assert {"monitor-detail", "destination-detail", "delivery-retry"} <= with_an_id
 
 
 # README, "Which endpoints are idempotent": every unsafe tenant route is in one of the
@@ -907,6 +943,13 @@ NOT_IDEMPOTENT = {
 }
 
 
+# The same endpoints with what lets them through while incidents are open.
+CONFIRMED: list[tuple[str, str, dict[str, Any] | None]] = [
+    ("destination-detail", "patch", {"url": "https://h.example/moved"}),
+    ("destination-detail", "delete", None),
+]
+
+
 def test_a_repeated_request_leaves_the_rows_as_the_first_did(callers, rows, acme):
     """As the owner. Leaving, which the owner may do only as the last one there: as
     the reader, the contact of monitors, and as the owner once alone."""
@@ -924,6 +967,7 @@ def test_a_repeated_request_leaves_the_rows_as_the_first_did(callers, rows, acme
         )
         for name, method in sorted(IDEMPOTENT | reads)
     ]
+    calls += [(member, n, m, "?confirm=true", body) for n, m, body in CONFIRMED]
     calls.append((reader, *leaving, "", None))
     for who, name, method, query, body in calls:
         path = paths[name] + query
@@ -955,8 +999,12 @@ def test_every_unsafe_tenant_route_is_said_to_be_idempotent_or_not():
     assert unsafe == IDEMPOTENT | NOT_IDEMPOTENT
 
 
-def test_a_request_field_pulse_does_not_know_is_ignored(callers, rows):
-    """README, "Compatibility": a script written for a later release still works."""
+def test_a_request_field_pulse_does_not_know_is_ignored(
+    callers, rows, open_signup, mail_on
+):
+    """README, "Compatibility": a script written for a later release still works.
+    Sign-up open and mail on: closed or off, those routes answer before they read the
+    body."""
     member = callers[0]
     tenant, _ = routes(django_settings.ROOT_URLCONF, rows, "/t/acme")
     public, _ = routes(django_settings.PUBLIC_SCHEMA_URLCONF, rows)
@@ -969,9 +1017,8 @@ def test_a_request_field_pulse_does_not_know_is_ignored(callers, rows):
             plain = call(member.client, method, paths[name], body)
             extra = {**(body or {}), "from_a_later_release": 1}
             response = call(member.client, method, paths[name], extra)
-            if (
-                response.status_code != plain.status_code
-                or b"from_a_later_release" in response.content
+            if response.status_code != plain.status_code or (
+                plain.status_code >= 400 and response.content != plain.content
             ):
                 problems.append(f"{name} {method.upper()}: {response.status_code}")
 

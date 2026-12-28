@@ -108,7 +108,8 @@ def test_the_former_owner_keeps_their_teams_contacts_and_other_organizations(
 
 
 def test_ownership_goes_to_no_one_but_another_active_admin(alice, bob, carol, globex):
-    gina = membership_of(User.objects.create_user("gina@example.com"), globex)
+    membership_of(User.objects.create_user("globex-owner@example.com"), globex)
+    gina = membership_of(User.objects.create_user("gina@example.com"), globex, ADMIN)
     gone = person("gone@example.com", ADMIN)
     assert gone.user
     gone.user.delete()
@@ -116,7 +117,7 @@ def test_ownership_goes_to_no_one_but_another_active_admin(alice, bob, carol, gl
     for pk in (carol.pk, alice.pk, gina.pk, gone.pk, 999_999, 2**70):
         response = transfer(alice, {"membership_id": pk})
         assert (response.status_code, response.json()) == (400, NOT_TRANSFERABLE), pk
-    assert roles(alice, bob, carol, gina) == [OWNER, ADMIN, MEMBER, OWNER]
+    assert roles(alice, bob, carol, gina) == [OWNER, ADMIN, MEMBER, ADMIN]
 
 
 @pytest.mark.parametrize(

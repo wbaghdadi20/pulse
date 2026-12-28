@@ -11,7 +11,7 @@ from django.db.models.functions import Now
 from apikeys import keys
 from apikeys.models import ApiKey
 from orgs.models import Membership
-from teams.models import TeamRole
+from teams.models import Team, TeamRole
 from tests.conftest import (
     api_key_creator_problems,
     client_for,
@@ -189,9 +189,10 @@ def test_a_team_keys_role_is_lead_or_member(api, erp):
 
 def test_a_team_of_another_organization_is_unknown(api, erp, globex):
     with globex:
-        other = create_team("Globex team")
+        other = Team.objects.create(pk=erp.pk + 1000, name="Globex team")
+    assert not Team.objects.filter(pk=other.pk).exists()
 
-    response = make(api, team_id=other.pk + 1000, role="member")
+    response = make(api, team_id=other.pk, role="member")
 
     assert (response.status_code, response.json()) == (
         400,
