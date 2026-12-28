@@ -190,6 +190,7 @@ def test_a_webhook_gets_the_signed_payload_with_the_incident_state(
     ).hexdigest()
     assert request.headers[SIGNATURE_HEADER] == expected
     assert request.headers["webhook-id"] == str(delivery.public_id)
+    assert request.headers["User-Agent"] == "Pulse-Webhook"
     body = json.loads(request.content)
     assert (body["event"], body["incident_state"]) == ("incident.opened", "open")
     assert body["resolved_at"] is None and body["downtime_seconds"] is None

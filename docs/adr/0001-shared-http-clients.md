@@ -77,3 +77,63 @@ no keep-alive for deliveries either: each attempt connects, which also means eac
 judges the address afresh.
 
 When to revisit: as for this ADR.
+
+## Amended 2026-12-28: every request names Pulse
+
+Requests went out as `python-httpx/<version>`, httpx's default. A customer could not tell
+a check from a visitor's request, a filter on that value broke with a library update, and
+firewalls have rules against HTTP libraries as such
+([AWS](https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-bot.html),
+`CategoryHttpLibrary`).
+
+`judged_request` now requires a `user_agent`, one of two fixed values, and it replaces any
+the caller's headers hold:
+
+- `Pulse-UptimeCheck`: checks, scheduled and "check now".
+- `Pulse-Webhook`: webhook and Slack destinations, tests included.
+
+[RFC 9110, section 10.1.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.1.5) asks
+for product names, each with an optional version and comments, and for no needless detail.
+What others document, read on 2026-12-28:
+
+| Sender | Value | What it tells customers |
+| --- | --- | --- |
+| [Google Cloud uptime checks](https://docs.cloud.google.com/monitoring/uptime-checks/using-uptime-checks) | `GoogleStackdriverMonitoring-UptimeChecks(https://cloud.google.com/monitoring)` | always this value; a header of the user's that replaces it is refused |
+| [Sentry](https://docs.sentry.io/product/monitors-and-alerts/monitors/uptime-monitoring/troubleshooting/) | `SentryUptimeBot/1.0 (+<address of its docs>)` | match on the name only |
+| [Better Stack](https://betterstack.com/docs/uptime/frequently-asked-questions/) | `Better Stack Better Uptime Bot Mozilla/5.0 (...)` | set the firewall by it; monitors made before a change of name keep the old one |
+| [UptimeRobot](https://help.uptimerobot.com/en/articles/11358489-what-is-the-uptimerobot-user-agent-string) | `Mozilla/5.0+(compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)` | match the whole value; anyone can send it, so allowing its addresses is safer ([its Cloudflare guide](https://help.uptimerobot.com/en/articles/17679682-how-to-monitor-websites-behind-cloudflare)) |
+| [GitHub webhooks](https://docs.github.com/en/webhooks/webhook-events-and-payloads) | `GitHub-Hookshot/044aadd` in its example | always the prefix `GitHub-Hookshot/` |
+
+| Choice | Gives | Costs |
+| --- | --- | --- |
+| **Two names** (chosen) | a customer can leave checks out of traffic figures and still count webhooks, or let in one and not the other | two rules for a firewall that lets in both |
+| One name | one rule | checks and webhooks cannot be told apart where one host gets both |
+| **No version** (chosen) | the whole value can be matched and never changes; an installation's release stays unknown to the sites it calls | the receiver of a faulty request cannot see which release sent it |
+| Pulse's release as version | that | every exact match breaks at each upgrade; the process does not know its release today, so a setting would be needed |
+| A fixed `/1.0` | looks like the others | it is no version, which the RFC advises against |
+| **No comment** (chosen) | nothing to keep true; the names say what the request is for | no address to ask at: Pulse has none that is the same for every installation |
+| `Mozilla/5.0 (compatible; ...)` | passes a rule that only looks for a browser's prefix | claims compatibility with another product, which the RFC discourages |
+
+Not plain `Pulse`: other products and crawlers have it in theirs, so a filter on it would
+match them.
+
+Effect on firewalls: a name alone passes no rule that blocks everything but browsers and
+verified bots (AWS `SignalNonBrowserUserAgent`), and AWS also has a category for monitoring
+bots. A stable name is what a customer can exempt there, from that rule only: AWS's
+[`Allow`](https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-action.html) ends the
+evaluation, so allowing the name alone lets anyone who sends it past every later rule. README
+says what to do instead. On 2026-12-28 neither name matched the
+scanner pattern of the OWASP Core Rule Set (rule file 913) or the 699 entries of the nginx
+bad-bot blocker; `isbot`, a library that tells bots from people, counts both as bots, as it
+should.
+
+A monitor has no headers of its own today, so nothing overrides the name. If it gets
+them, `User-Agent` stays Pulse's, as at Google: an override would take the check out of the
+customer's own filters.
+
+The values are a promise: `tests/core/test_outbound.py` pins them, and changing one is a
+breaking change for customers' rules.
+
+When to revisit: a customer whose service admits only a value they choose; receivers that
+need the sender's release to report a fault; signed requests (RFC 9421), if firewalls come to
+expect them of monitoring services.

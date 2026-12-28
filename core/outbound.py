@@ -11,12 +11,22 @@ import zlib
 from collections.abc import Callable, Iterator, Mapping, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import cache
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
 
 from . import ssrf
+
+
+class UserAgent(StrEnum):
+    """Who Pulse says it is. Customers' firewall rules and log filters hold these
+    values, so they never change: docs/adr/0001-shared-http-clients.md, amended
+    2026-12-28."""
+
+    CHECK = "Pulse-UptimeCheck"
+    WEBHOOK = "Pulse-Webhook"
 
 
 @cache
@@ -42,6 +52,7 @@ def judged_request(
     method: str,
     url: str,
     *,
+    user_agent: UserAgent,
     allowed_private_hosts: Set[str],
     timeout: float,
     headers: Mapping[str, str] | None = None,
@@ -54,6 +65,8 @@ def judged_request(
     name up again, and that answer has not been judged. The name still travels in
     the Host header and, for https, in the TLS handshake, so virtual hosts and
     certificates work as if the name had been used.
+
+    `user_agent` replaces any User-Agent in `headers`.
 
     `client` is `client()`, or in tests one built the same way on a fake
     transport: a client that follows redirects or reads proxy variables is
@@ -68,6 +81,7 @@ def judged_request(
     target = httpx.URL(url)
     sent = httpx.Headers(headers)
     sent["Host"] = target.netloc.decode("ascii")  # replaces any spelling of it
+    sent["User-Agent"] = user_agent
     sent["Accept-Encoding"] = ACCEPTED_CODINGS
     with client.stream(
         method,

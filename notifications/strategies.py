@@ -235,6 +235,7 @@ def post(
             outbound.client(),
             "POST",
             url,
+            user_agent=outbound.UserAgent.WEBHOOK,
             allowed_private_hosts=frozenset(
                 settings.PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS
             ),

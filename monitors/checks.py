@@ -55,6 +55,7 @@ def _ask(
             client,
             monitor.method,
             monitor.url,
+            user_agent=outbound.UserAgent.CHECK,
             allowed_private_hosts=frozenset(settings.PULSE_ALLOWED_PRIVATE_HOSTS),
             timeout=monitor.timeout_s,
             headers=headers,

@@ -467,3 +467,15 @@ def test_an_allow_listed_target_is_checked(monitor, allow_flaky, monkeypatch):
 
     assert result["ok"] is True
     assert target.requests[0].url == f"http://{DOCKER}:8000/health"
+    assert target.requests[0].headers["User-Agent"] == "Pulse-UptimeCheck"
+
+
+@pytest_db
+def test_a_check_now_names_itself_as_a_scheduled_check_does(api, monitor, monkeypatch):
+    target = Target()
+    monkeypatch.setattr(outbound, "client", lambda: target.client)
+
+    assert api.post(f"/monitors/{monitor.pk}/check/").status_code == 200
+
+    (request,) = target.requests
+    assert request.headers["User-Agent"] == "Pulse-UptimeCheck"

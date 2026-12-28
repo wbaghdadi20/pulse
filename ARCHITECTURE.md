@@ -2815,7 +2815,7 @@ found, the record says so.
 
 | ADR | Decision |
 | --- | -------- |
-| [0001](docs/adr/0001-shared-http-clients.md) | One shared HTTP client per process, keep-alive off for checks |
+| [0001](docs/adr/0001-shared-http-clients.md) | One shared HTTP client per process, keep-alive off for checks; amended: every request names Pulse in its `User-Agent`, checks and webhooks apart |
 | [0002](docs/adr/0002-layering.md) | Thin views and tasks over a service layer, the ORM as the repository; amended: "check now" is a diagnostic that records nothing |
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints |
 | [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks; amended: thresholds that fit the kept checks, and each monitor's time to detect; amended: incidents around maintenance windows (ADR 0037); amended: a second kind, `latency`, by the same `decide()` (ADR 0038); amended: intermittent failures open an incident (9 of the last 30), one that opened that way or soon after another ends after 10 passes, and an incident stores its pattern, its passes and its evidence |
