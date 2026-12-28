@@ -245,12 +245,16 @@ alice GET -> 200
   and none of the other organization's rows changed
   (`test_an_id_of_another_organization_is_not_found_in_ones_own`). An id behind another,
   as a team member's, is also tried behind one's own.
-- The same member with another organization's id, or a member's email, in a query or a
-  body: the answer one nobody has gets
-  (`test_an_id_of_another_organization_in_a_query_or_a_body_is_nobodys`). The fields come
-  from the OpenAPI schema: one that Pulse reads and the schema leaves out is not tried.
-- A new route or field fails these until it has a case, or a field is listed as naming
-  no row. The three are in `tests/orgs/test_every_route.py`.
+- The same member with another organization's id, or the email of a member of it, in a
+  query or a body: the answer one nobody has gets
+  (`test_an_id_of_another_organization_in_a_query_or_a_body_is_nobodys`). An invite's
+  email and an email destination's `to` may be anyone's: both are accepted, with the same
+  answer. Whether an invite's email has an account at all is
+  `test_the_answer_is_the_same_whether_or_not_the_email_has_an_account`
+  (`tests/orgs/test_invites.py`). The fields come from the OpenAPI schema: one that Pulse
+  reads and the schema leaves out is not tried.
+- A new route or field fails these until it has a case, or the field is listed, for that
+  route, as naming no row. The three are in `tests/orgs/test_every_route.py`.
 - Inside one organization every member reads every monitor, on purpose, and a change
   outside the caller's roles is a 403 that changes nothing
   (`tests/monitors/test_monitors_of_another_team.py`, which fails for a new
