@@ -14,6 +14,7 @@ it. A new endpoint follows the response contract (tests/orgs/test_response_contr
 and gets its case here. A fifth caller, an `admin` API key of globex, gets the bad
 token's 401 on every acme route but the status API's."""
 
+import re
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from typing import Any
 
 import pytest
 from django.conf import settings as django_settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.http import HttpRequest
 from django.test import override_settings
 from django.urls import NoReverseMatch, URLResolver, get_resolver, reverse
@@ -818,6 +819,53 @@ def test_every_public_route_shows_no_other_organization(
 
     assert problems == []
     assert {seen[1:] for seen in schemas_seen} == {(None, "public", "public")}
+
+
+def stored(*organizations: Organization) -> dict[str, list[str]]:
+    """Every row of `public` and of these organizations' schemas, per table."""
+    schemas = ["public", *(org.schema_name for org in organizations)]
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT format('%%I.%%I', schemaname, tablename) FROM pg_tables"
+            " WHERE schemaname = ANY(%s) ORDER BY 1",
+            [schemas],
+        )
+        tables = [name for (name,) in cursor.fetchall()]
+        found = {}
+        for table in tables:
+            cursor.execute(f"SELECT t::text FROM {table} t ORDER BY 1")
+            found[table] = [row for (row,) in cursor.fetchall()]
+    return found
+
+
+def test_an_id_of_another_organization_is_not_found_in_ones_own(
+    callers, rows, acme, globex
+):
+    """globex's owner, at globex's URLs, with the ids of acme's rows. globex's own
+    monitor and team go first: ids count from 1 in each schema and could be equal."""
+    with globex:
+        Monitor.objects.all().delete()
+        Team.objects.all().delete()
+    other = callers[1]
+    paths, problems = routes(django_settings.ROOT_URLCONF, rows, "/t/globex")
+    with_an_id = {name for name, path in paths.items() if re.search(r"/\d+/", path)}
+    before = stored(acme)
+
+    for name, method in sorted(TENANT_CASES):
+        if name not in with_an_id or method == "options":  # the same for any id
+            continue
+        body = filled(TENANT_CASES[name, method].body, other, rows)
+        with transaction.atomic():
+            answer = getattr(other.client, method)(paths[name], body, format="json")
+            after = stored(acme)
+            transaction.set_rollback(True)
+        if answer.status_code != 404:
+            problems.append(f"{name} {method.upper()}: {answer.status_code}, not 404")
+        if after != before:
+            problems.append(f"{name} {method.upper()} changed a row")
+
+    assert problems == []
+    assert {"monitor-detail", "destination-detail", "delivery-retry"} <= with_an_id
 
 
 # The test itself: a route that forgets IsMember fails it.

@@ -235,14 +235,21 @@ After:
 alice GET -> 200
 ```
 
-**The test.** `tests/monitors/test_assigned_to_another_member.py`: user B gets
-404 on all six ways to reach a monitor by id (read, edit, delete, check, uptime,
-open an incident), the body matches that of an unused id, and nothing changed
-afterwards. One test compares that list with the URL configuration, so a new
-`/monitors/<id>/...` route fails until it is covered. With the assignee filter
-removed, 15 of its 19 tests failed. Since roles (below) it is
-`tests/monitors/test_monitors_of_another_team.py`: every member reads a colleague's
-monitor, and a change outside the caller's roles is a 403.
+**The tests.** The fix above was for one user against another; organizations and roles
+(both below) have since replaced the owner filter. What holds the property today:
+
+- An outsider at another organization's URLs: 404, the same as for an unknown slug, on
+  every route and method (`test_every_tenant_route_and_method_follows_the_contract`).
+- A member of one organization, at their own organization's URLs, with the ids of
+  another's rows: 404 on every route that takes an id, and none of the other
+  organization's rows changed (`test_an_id_of_another_organization_is_not_found_in_ones_own`).
+  Both are in `tests/orgs/test_every_route.py`. Ids sent in a body have tests where the
+  field is: teams in `tests/monitors/test_monitor_teams.py`, `test_moving_monitors.py` and
+  `tests/apikeys/test_api_keys.py`, a contact in `tests/monitors/test_monitor_contact.py`.
+- Inside one organization every member reads every monitor, on purpose, and a change
+  outside the caller's roles is a 403 that changes nothing
+  (`tests/monitors/test_monitors_of_another_team.py`, which fails for a new
+  `/monitors/<id>/...` route until it is covered).
 
 The public status page is the deliberate exception: it shows the monitors of every
 member of the organization, but only those with `is_public` set (default off), and nothing about the
