@@ -51,7 +51,8 @@ They are on a private network, so the ranges alone would let a list open them.
 - **By name**: the hosts of `POSTGRES_HOST`, `PULSE_REDIS_URL` and `CELERY_BROKER_URL` are refused before any lookup
   (`core/own_services.py`), on a public address too and with both lists empty. A public site served under the very name
   of Pulse's database can no longer be checked: it needs another name.
-- **By address**: a listed name that resolves to one of their addresses is refused, on any port. Another service on the
+- **By address**: a listed name that resolves to one of their addresses is refused, on any port. Theirs are looked up by
+  the names exactly as configured: a final dot decides whether a resolver tries its search domains. Another service on the
   same machine can no longer be checked: it needs an address of its own.
 
 | When their addresses are looked up | Gives | Costs |
