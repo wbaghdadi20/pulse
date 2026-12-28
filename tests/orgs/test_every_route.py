@@ -955,6 +955,29 @@ def test_every_unsafe_tenant_route_is_said_to_be_idempotent_or_not():
     assert unsafe == IDEMPOTENT | NOT_IDEMPOTENT
 
 
+def test_a_request_field_pulse_does_not_know_is_ignored(callers, rows):
+    """README, "Compatibility": a script written for a later release still works."""
+    member = callers[0]
+    tenant, _ = routes(django_settings.ROOT_URLCONF, rows, "/t/acme")
+    public, _ = routes(django_settings.PUBLIC_SCHEMA_URLCONF, rows)
+    problems = []
+    for paths, cases in ((tenant, TENANT_CASES), (public, PUBLIC_CASES)):
+        for (name, method), case in cases.items():
+            if method not in UNSAFE:
+                continue
+            body = filled(case.body or {}, member, rows)
+            plain = call(member.client, method, paths[name], body)
+            extra = {**(body or {}), "from_a_later_release": 1}
+            response = call(member.client, method, paths[name], extra)
+            if (
+                response.status_code != plain.status_code
+                or b"from_a_later_release" in response.content
+            ):
+                problems.append(f"{name} {method.upper()}: {response.status_code}")
+
+    assert problems == []
+
+
 # The test itself: a route that forgets IsMember fails it.
 
 

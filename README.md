@@ -674,8 +674,19 @@ CI compares `docs/openapi.yaml` with the last release's (`oasdiff breaking`) and
 fails a breaking change unless its commit is marked breaking or the version went
 up as _Which number_ says (both there); and it
 fails an operation removed before its sunset, or never deprecated, whatever the
-version (`.github/compat_removals.py`). The webhook payload is not in the schema:
-review alone checks it.
+version (`.github/compat_removals.py`). The webhook payload is not in the schema.
+
+What holds each promise, and what that does not show:
+
+| Promise | Held by | Not shown |
+| --- | --- | --- |
+| No break in the schema without a new version line | `oasdiff` in CI's `compat` job, against the last release's `docs/openapi.yaml`: it fails a removed path, a removed answer field, a changed type or success status, a narrower range and a new required field | what it lets pass (tried with 1.41.0): a request field or query parameter removed (a warning), a value removed from an answer's enum, an error status or a route's authentication changed. What the schema does not say: a field's meaning, the order of answers. A commit marked breaking lets any break through: the mark is a person's judgement |
+| Answers are as the schema says | `test_real_answers_are_valid_against_the_schema` (`tests/core/test_openapi.py`) | answers it does not call: it has a list of them, not every one |
+| Unknown request fields are ignored | `test_a_request_field_pulse_does_not_know_is_ignored` (`tests/orgs/test_every_route.py`), on every route that changes something | an unknown field inside a nested object |
+| The order of answers | `tests/orgs/test_response_contract.py` | no comparison with the last release: a change to the order and to its test in one pull request is seen in review only |
+| The deprecation headers, on answers below 400 only | `tests/core/test_deprecation.py` | that an operation meant to be deprecated was marked |
+| No operation removed without notice | `.github/compat_removals.py` in the `compat` job (`tests/test_compat_removals.py`): the last release must have announced a sunset, and it must have passed. A sunset under 90 days after `since` does not start (`test_a_notice_under_90_days_is_refused`) | `since` is a date someone types: that the release came out by then is not checked. Nothing checks the notice of a deprecated field or parameter |
+| The alert webhook payload | `test_the_payload_is_the_documented_contract` (`tests/monitors/test_alerts.py`) pins every key and value of one `incident.resolved` | no comparison with the last release: a pull request that changes the test with the payload is seen in review only |
 
 ### API documentation
 
