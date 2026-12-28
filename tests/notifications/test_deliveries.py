@@ -18,6 +18,7 @@ from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from config.celery import app
+from core.system_checks import MAX_DELIVERY_RETRY_MINUTES
 from notifications import deliveries, messages, services, tasks
 from notifications.models import (
     AttemptOutcome,
@@ -349,6 +350,26 @@ def test_a_shorter_retry_window_ends_sooner(general, receiver, clock, send, sett
     last = attempts_of(delivery)[-1].started_at
     assert last == START + timedelta(minutes=5)
     assert delivery.reason == Reason.RETRY_WINDOW_ENDED
+
+
+def test_every_attempt_of_the_longest_retry_window_is_recorded(
+    general, receiver, clock, send, settings
+):
+    settings.PULSE_DELIVERY_RETRY_MINUTES = MAX_DELIVERY_RETRY_MINUTES
+    receiver.answer(GENERAL, httpx.Response(503))
+    delivery = only(notify([general]))
+
+    waits = send_until_it_ends(delivery, send, clock)
+
+    attempts = attempts_of(delivery)
+    assert len(attempts) > 72  # one every 5 minutes at the least
+    assert {a.outcome for a in attempts} == {AttemptOutcome.REJECTED}
+    assert max(waits) <= deliveries.MAX_DELAY
+    assert clock.now == START + timedelta(minutes=MAX_DELIVERY_RETRY_MINUTES)
+    assert (delivery.status, delivery.reason) == (
+        DeliveryStatus.FAILED,
+        Reason.RETRY_WINDOW_ENDED,
+    )
 
 
 @pytest.mark.parametrize(
