@@ -30,16 +30,14 @@ def for_a_person(context: Mapping[str, Any]) -> bool:
 
 
 def shown_email(membership: Membership, context: Mapping[str, Any]) -> str | None:
-    """The member's email, to a person (`for_a_person`); None once their account is
-    gone, and for a membership of another organization, which a tenant row could
-    hold by mistake (docs/adr/0026)."""
+    """The member's email, to a person (`for_a_person`), also once their membership
+    ended; None once their account is gone, and for a membership of another
+    organization, which a tenant row could hold by mistake (docs/adr/0026)."""
     if not for_a_person(context):
         return None
-    if membership.user is None or (
-        membership.organization.schema_name != current_schema()
-    ):
+    if membership.organization.schema_name != current_schema():
         return None
-    return membership.user.email
+    return None if membership.person is None else membership.person.email
 
 
 class MemberSerializer(serializers.ModelSerializer[Membership]):

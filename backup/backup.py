@@ -2030,6 +2030,13 @@ def shared_rows(
                 "SELECT * FROM users WHERE id IN (SELECT user_id FROM memberships"
                 f" WHERE organization_id = {org.id})",
             ),
+            NAMED_ACCOUNTS: copy_out(
+                scratch,
+                "SELECT id, created_at FROM users WHERE id IN ("
+                "SELECT unnest(ARRAY[invited_by_id, removed_by_id, former_user_id])"
+                f" FROM memberships WHERE organization_id = {org.id}"
+                f" UNION SELECT deleted_by_id FROM organizations WHERE id = {org.id})",
+            ),
         }
         for table in ACCOUNT_TABLES:
             confirmed = (
@@ -2073,10 +2080,16 @@ def shared_rows(
     return org, rows, members
 
 
+# Accounts the organization's rows name without being its members': never restored.
+NAMED_ACCOUNTS = "named_accounts"
+
+
 def temporary_tables(rows: Mapping[str, str]) -> str:
     """The dump's shared rows into temporary tables, gone at the transaction's end."""
+    columns_of = {NAMED_ACCOUNTS: "id bigint, created_at timestamptz"}
     return "".join(
-        f"CREATE TEMP TABLE restored_{table} (LIKE public.{table}) ON COMMIT DROP;\n"
+        f"CREATE TEMP TABLE restored_{table}"
+        f" ({columns_of.get(table, f'LIKE public.{table}')}) ON COMMIT DROP;\n"
         f"COPY pg_temp.restored_{table} FROM stdin;\n{data}\\.\n"
         for table, data in rows.items()
     )
@@ -2274,6 +2287,15 @@ def tenant_postlude(schema: str, token: str, event: str = "") -> str:
             ("users", "NOT EXISTS (SELECT FROM public.users u WHERE u.id = r.id)"),
         )
     )
+
+    def still_theirs(account: str) -> str:
+        """The account of this id if it is the person the dump means, else NULL: an
+        id may be missing, or another person's since."""
+        return (
+            "(SELECT u.id FROM public.users u JOIN pg_temp.restored_named_accounts n"
+            f" ON n.id = u.id AND n.created_at = u.created_at WHERE u.id = {account})"
+        )
+
     return f"""
 SET lock_timeout = {literal(RESTORE_LOCK_TIMEOUT)};
 SELECT pg_advisory_xact_lock({CLONE_LOCK});
@@ -2291,9 +2313,9 @@ END $$;
 -- So may be who invited or removed a member, or was one (docs/adr/0029, amended
 -- 2026-12-26).
 UPDATE public.memberships m SET
-    invited_by_id = (SELECT u.id FROM public.users u WHERE u.id = m.invited_by_id),
-    removed_by_id = (SELECT u.id FROM public.users u WHERE u.id = m.removed_by_id),
-    former_user_id = (SELECT u.id FROM public.users u WHERE u.id = m.former_user_id)
+    invited_by_id = {still_theirs("m.invited_by_id")},
+    removed_by_id = {still_theirs("m.removed_by_id")},
+    former_user_id = {still_theirs("m.former_user_id")}
     FROM pg_temp.restored_memberships r WHERE m.id = r.id;
 -- A membership that ended since the dump stays ended: nothing in the schema may
 -- name it, as the end of a membership leaves it (orgs/departures.py).
@@ -2305,12 +2327,9 @@ UPDATE {ident(schema)}.monitors SET contact_id = NULL WHERE contact_id IS NOT NU
     AND contact_id NOT IN (SELECT id FROM pg_temp.active_members);
 DELETE FROM {ident(schema)}.team_members
     WHERE membership_id NOT IN (SELECT id FROM pg_temp.active_members);
--- Who deleted it (docs/adr/0061) may be an account neither the dump nor the
--- database holds: forgotten, as deleting that account would.
-UPDATE public.organizations o SET deleted_by_id = NULL
-    FROM pg_temp.restored_organizations r
-    WHERE o.id = r.id AND o.deleted_by_id IS NOT NULL
-    AND NOT EXISTS (SELECT FROM public.users u WHERE u.id = o.deleted_by_id);
+-- Who deleted it (docs/adr/0061): see still_theirs.
+UPDATE public.organizations o SET deleted_by_id = {still_theirs("o.deleted_by_id")}
+    FROM pg_temp.restored_organizations r WHERE o.id = r.id;
 DO $$
 DECLARE
     t text;

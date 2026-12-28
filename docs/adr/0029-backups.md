@@ -586,7 +586,8 @@ transaction:
 
 - **`invited_by_id`, `removed_by_id` and `former_user_id` (whose an ended membership was)
   of the memberships it brings back are emptied when the database lacks the account they
-  name.** Otherwise the foreign key fails at
+  name, or has another person's under that id (told apart by `created_at`, as for
+  members), and so is the organization's `deleted_by_id`.** Otherwise the foreign key fails at
   the commit. The alternative, bringing those accounts back too, gives a login to
   someone who is no member of the organization being restored.
 - **A membership that ended since the dump stays ended**, when the organization's row

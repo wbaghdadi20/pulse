@@ -319,6 +319,21 @@ def test_invites_to_others_and_from_elsewhere_still_work(alice, carol, globex):
     assert invites.accept_invite(carol.user, elsewhere).organization == globex
 
 
+@pytest.mark.parametrize("how", ["removed", "leaves"])
+def test_the_owner_finds_a_leavers_keys_by_their_email(alice, bob, how):
+    """They keep working: whoever removed someone looks for them there."""
+    key, _ = create_api_key("member", created_by=bob)
+    if how == "removed":
+        remove(logged_in(alice), bob)
+    else:
+        leave(logged_in(bob))
+
+    (listed,) = logged_in(alice).get("/api-keys/").json()["results"]
+
+    assert listed["id"] == key.pk
+    assert listed["created_by"] == {"id": bob.pk, "email": "bob@example.com"}
+
+
 # Leaving.
 
 

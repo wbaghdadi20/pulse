@@ -1286,6 +1286,31 @@ def test_whoever_invited_or_removed_a_member_is_forgotten_when_not_restored(
     assert sql("SELECT count(*) FROM users WHERE id = 1") == "0"
 
 
+def test_nobody_else_is_named_when_an_id_was_given_to_another_account(db, directory):
+    """Ids handed out again: Alice, who had left, and Bob, who invited, removed and
+    deleted, have accounts of other people under their ids now."""
+    sql(
+        "UPDATE memberships SET invited_by_id = 2 WHERE id = 3;"
+        f"UPDATE memberships SET {ENDED}, removed_by_id = 2 WHERE id = 1;"
+        "UPDATE organizations SET deleted_by_id = 2 WHERE id = 1;"
+    )
+    name = made(directory)
+    sql(deleted_whole() + "DELETE FROM memberships WHERE user_id = 2;")
+    sql(
+        "DELETE FROM users WHERE id = 2;"
+        "INSERT INTO users (id, email, password_hash)"
+        " VALUES (1, 'yan@globex.test', 'y'), (2, 'zed@globex.test', 'z');"
+    )
+
+    restore_acme(directory, name)
+
+    assert sql(
+        "SELECT id, invited_by_id, removed_by_id, former_user_id FROM memberships"
+        " WHERE organization_id = 1 ORDER BY id"
+    ) == ("1|||\n3|||")
+    assert sql("SELECT deleted_by_id IS NULL FROM organizations WHERE id = 1") == "t"
+
+
 def test_who_had_left_is_still_known_after_a_restore(db, directory):
     sql(f"UPDATE memberships SET {ENDED}, removed_by_id = 3 WHERE id = 1;")
     name = made(directory)

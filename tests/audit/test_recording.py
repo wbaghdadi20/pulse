@@ -123,6 +123,23 @@ def test_a_person_whose_membership_ended_since_is_still_named(user, membership):
     assert (entry["actor_id"], entry["actor_email"]) == (user.pk, user.email)
 
 
+def test_an_entry_about_someone_who_left_names_them(user, membership):
+    Membership.objects.filter(pk=membership.pk).update(
+        removed_at=timezone.now(), user=None, former_user=user
+    )
+
+    record(
+        SYSTEM,
+        Action.MONITOR_CONTACT_CLEARED,
+        Target("monitor", 7),
+        before={"contact_id": membership.pk},
+        after={"contact_id": None},
+        subject=Membership.objects.get(pk=membership.pk),
+    )
+
+    assert only_entry()["subject_email"] == user.email
+
+
 def test_a_persons_role_in_the_targets_team_is_kept(user):
     member = membership_of(user)
     team = create_team(people={member: TeamRole.LEAD})

@@ -8,7 +8,7 @@ from typing import Any, TypeAlias
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models
-from django.db.models.functions import Cast, Coalesce, Concat, Lower, Now
+from django.db.models.functions import Cast, Concat, Lower, Now
 from django.db.models.lookups import Exact
 from django_tenants.models import TenantMixin
 
@@ -195,19 +195,6 @@ class MembershipQuerySet(models.QuerySet["Membership"]):
         not deactivated."""
         return self.filter(removed_at__isnull=True, user__is_active=True)
 
-    def person(self, pk: int) -> tuple[int | None, str | None]:
-        """The id and email of the account whose membership this is, or was before it
-        ended; None once the account is purged."""
-        found: tuple[int | None, str | None] = (
-            self.filter(pk=pk)
-            .values_list(
-                Coalesce("user_id", "former_user_id"),
-                Coalesce("user__email", "former_user__email"),
-            )
-            .get()
-        )
-        return found
-
 
 class MembershipRole(models.TextChoices):
     """What each may do is orgs/policy.py's."""
@@ -297,6 +284,12 @@ class Membership(models.Model):
 
     def __str__(self) -> str:
         return f"{self.user_id} in {self.organization_id} as {self.role}"
+
+    @property
+    def person(self) -> User | None:
+        """Whose membership it is, or was before it ended; None once that account is
+        purged. Not whether it gives access: `active()` says that."""
+        return self.user or self.former_user
 
 
 # The roles a member's invite can give. Never owner: ownership moves by a transfer,

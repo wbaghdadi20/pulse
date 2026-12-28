@@ -127,7 +127,10 @@ def list_keys(include_revoked: bool) -> QuerySet[ApiKey]:
     """Newest first, with their team and creator. Lazy: the paginator counts and
     slices first."""
     found = ApiKey.objects.select_related(
-        "team", "created_by__user", "created_by__organization"
+        "team",
+        "created_by__user",
+        "created_by__former_user",
+        "created_by__organization",
     ).order_by("-created_at", "-id")
     return found if include_revoked else found.filter(revoked_at__isnull=True)
 
