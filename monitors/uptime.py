@@ -167,7 +167,9 @@ def minutes_up_to(ms: int | Fraction) -> float:
 # hour or day (`starts`). The hours before the roll-up's end come from check_hours, the
 # rest from raw checks, in one statement so that a roll-up's commit in between moves
 # nothing. Rows are added up, never joined: a join on the monitor alone would compare
-# each hour with each other one.
+# each hour with each other one. An hour or day nobody monitored has no row, whatever
+# check_hours has of it: what the time of a day is joined to counts only while the
+# monitor was monitored.
 TIME = f"""
     picked AS ({{monitors}}),
     cut AS (
@@ -214,14 +216,16 @@ TIME = f"""
         FROM (
             SELECT monitor_id, starts, monitored_ms, checks_due, 0 AS maintenance_ms,
                    0 AS judged_ms, 0 AS degraded_ms, 0 AS down_ms,
-                   false AS time_estimated
+                   false AS time_estimated, true AS was_monitored
             FROM monitored
             UNION ALL
             SELECT monitor_id, date_trunc('{{unit}}', hour, 'UTC'), 0, 0,
-                   maintenance_ms, judged_ms, degraded_ms, down_ms, time_estimated
+                   maintenance_ms, judged_ms, degraded_ms, down_ms, time_estimated,
+                   false
             FROM observed
         ) AS parts
         GROUP BY 1, 2
+        HAVING bool_or(was_monitored)
     )"""
 
 

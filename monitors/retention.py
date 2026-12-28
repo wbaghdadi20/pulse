@@ -46,6 +46,10 @@ LATENCY = Incident.Kind.LATENCY.value
 # The time (timeline.MEASURED) is that of every monitor's checks in these hours and of
 # the newest one before them, whose slot may reach in. An hour of invalid checks only,
 # or one a check of an earlier hour stands for, gets a row with checks = 0.
+# So does an hour its monitor was deleted all through: the checks the previous release
+# made in it count in nothing (docs/adr/0009, amended 2026-12-27). One dated before its
+# monitor's creation, by a clock that is behind, counts in its hour's row, not in its
+# day's.
 ROLL_UP = f"""
     WITH picked AS (
         SELECT id, created_at FROM monitors
@@ -58,6 +62,7 @@ ROLL_UP = f"""
     ),
     {timeline.ALIVE},
     {timeline.MEASURED},
+    {timeline.monitored("hour")},
     hour_checks AS MATERIALIZED (
         SELECT monitor_id,
                date_trunc('hour', checked_at, 'UTC') AS hour,
@@ -66,8 +71,43 @@ ROLL_UP = f"""
         FROM checks
         WHERE checked_at >= %(start)s AND checked_at < %(until)s
     ),
+    checked_hours AS MATERIALIZED (
+        SELECT monitor_id, hour, in_a_gap,
+               CASE WHEN in_a_gap THEN 0 ELSE invalid END AS invalid_checks
+        FROM (
+            SELECT monitor_id, hour, invalid,
+                   NOT alive AND bool_or(alive) OVER (
+                       PARTITION BY monitor_id ORDER BY hour
+                   ) AS in_a_gap
+            FROM (
+                SELECT monitor_id, hour, max(invalid) AS invalid, bool_or(alive) AS alive
+                FROM (
+                    SELECT monitor_id, hour,
+                           count(*) FILTER (WHERE outcome = '{INVALID}') AS invalid,
+                           false AS alive
+                    FROM hour_checks
+                    GROUP BY 1, 2
+                    UNION ALL
+                    SELECT monitor_id, starts, NULL, true
+                    FROM monitored
+                    UNION ALL
+                    SELECT monitor_id,
+                           date_trunc('hour', least(first_since, created_at), 'UTC'),
+                           NULL, true
+                    FROM earliest
+                ) AS parts
+                GROUP BY 1, 2
+            ) AS each_hour
+        ) AS in_order
+        WHERE invalid IS NOT NULL
+    ),
     judged AS (
-        SELECT * FROM hour_checks WHERE outcome <> '{INVALID}'
+        SELECT * FROM hour_checks
+        WHERE outcome <> '{INVALID}' AND NOT EXISTS (
+            SELECT FROM checked_hours
+            WHERE in_a_gap AND checked_hours.monitor_id = hour_checks.monitor_id
+              AND checked_hours.hour = hour_checks.hour
+        )
     ),
     per_bucket AS (
         SELECT monitor_id, hour, bucket,
@@ -115,12 +155,6 @@ ROLL_UP = f"""
             GROUP BY 1, 2, 3
         ) AS causes
         GROUP BY 1, 2
-    ),
-    per_invalid AS (
-        SELECT monitor_id, hour, count(*) AS invalid_checks
-        FROM hour_checks
-        WHERE outcome = '{INVALID}'
-        GROUP BY 1, 2
     )
     INSERT INTO check_hours (
         monitor_id, hour, checks, failures, degraded,
@@ -141,7 +175,7 @@ ROLL_UP = f"""
            coalesce(judged_ms, 0), coalesce(down_ms, 0), coalesce(degraded_ms, 0),
            coalesce(maintenance_ms, 0), false
     FROM per_hour
-    FULL JOIN per_invalid USING (monitor_id, hour)
+    FULL JOIN checked_hours USING (monitor_id, hour)
     FULL JOIN measured USING (monitor_id, hour)
     LEFT JOIN per_code USING (monitor_id, hour)
     LEFT JOIN per_cause USING (monitor_id, hour)

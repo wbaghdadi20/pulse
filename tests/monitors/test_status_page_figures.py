@@ -2,7 +2,7 @@
 read day by day from hours and checks and added up here (docs/adr/0065, part 2, and
 docs/adr/0009, amended 2026-12-27)."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from random import Random
 from typing import Any
@@ -294,38 +294,91 @@ def test_days_nobody_was_monitored_on_leave_no_gap_in_the_figures():
     assert shown(Q()) == read_without_days(Q())
 
 
+def job_ran(days_ago: Iterable[int]) -> None:
+    """The hourly job's runs, each on the day so many days ago."""
+    for days in days_ago:
+        retention.roll_up(NOW - days * DAY)
+        daily.roll_up_days(NOW - days * DAY)
+
+
+@pytest.mark.parametrize("alone", [True, False], ids=["alone", "beside another"])
 @pytest.mark.parametrize(
-    ("days_ago", "counted"), [(30, True), (12, False)], ids=["passed over", "skipped"]
+    "runs",
+    [
+        range(44, -1, -1),
+        [*range(38, 0, -7), 0],
+        [28, 3, 0, 0],
+        [0, 0],
+    ],
+    ids=["every day", "every week", "in the middle of the gap", "after the restore"],
 )
-def test_checks_of_a_day_nobody_was_monitored_on_count_only_if_it_is_stored(
-    days_ago, counted
-):
-    """The previous release still checks a deleted monitor. The first run stores 31 days
-    from 45 days ago, the second begins with the day the monitor was restored."""
-    monitor = public("only", NOW - 45 * DAY, interval_s=21_600)
+def test_checks_made_while_a_monitor_was_deleted_count_in_nothing(alone, runs):
+    """The previous release still checks one. Whichever days a run of the hourly job
+    stores together, and whether it ran before the restore or after."""
+    monitor = public("back", NOW - 45 * DAY, interval_s=21_600)
+    if not alone:
+        checked(public("other", NOW - 45 * DAY, 21_600), NOW - 45 * DAY, NOW)
     checked(monitor, NOW - 45 * DAY, NOW - 40 * DAY)
     deleted_at(monitor, NOW - 40 * DAY)
-    restored_at(monitor, NOW - 5 * DAY)
-    checked(monitor, NOW - 5 * DAY, NOW)
-    Check.objects.bulk_create(
-        Check(
-            monitor=monitor,
-            checked_at=NOW - days_ago * DAY + n * timedelta(minutes=5),
-            outcome="up",
-            latency_ms=9_000,
+    for days_ago in (30, 12):
+        Check.objects.bulk_create(
+            Check(
+                monitor=monitor,
+                checked_at=NOW - days_ago * DAY + n * timedelta(minutes=5),
+                outcome=("up", "down", "invalid")[n % 3],
+                latency_ms=9_000,
+            )
+            for n in range(100)
         )
-        for n in range(100)
-    )
-    retention.roll_up(NOW)
-    every_check = read_without_days(Q())
+    checked(monitor, NOW - 5 * DAY, NOW)
+    before = [days for days in runs if days > 5]
+    job_ran(before)
+    restored_at(monitor, NOW - 5 * DAY)
+    job_ran(days for days in runs if days <= 5)
+    assert daily.rolled_until() == (NOW - DAY).date()
 
+    of_it = Q(pk=monitor.pk)
+    ((time, p95),) = shown(of_it).values()
+    assert shown(of_it) == read_without_days(of_it)
+    assert p95 is not None
+    assert p95 < 400  # the slowest it was checked with while it lived: 340
+    totals = uptime.totals(Q(monitor=monitor), 90, NOW)[monitor.pk]
+    assert (totals.checks, totals.invalid_checks) == (40, 0)
+    assert time.checks_due == 40
+    days = CheckDay.objects.filter(monitor_id=monitor.pk)
+    assert sum(days.values_list("checks", flat=True)) <= 40
+    assert not days.filter(
+        day__gt=(NOW - 40 * DAY).date(), day__lt=(NOW - 5 * DAY).date()
+    ).exists()
+
+
+@pytest.mark.parametrize("raw_left", [True, False], ids=["measured", "estimated"])
+def test_hours_v0_2_0_summed_up_while_a_monitor_was_deleted_are_in_no_day(raw_left):
+    """After a rollback: with their raw checks they are summed up again, to nothing."""
+    monitor = public("back", NOW - 20 * DAY, interval_s=3600)
+    other = public("other", NOW - 20 * DAY, interval_s=3600)
+    checked(other, NOW - 20 * DAY, NOW)
+    checked(monitor, NOW - 20 * DAY, NOW, "down")
+    retention.roll_up(NOW)
+    summed_up_as_v0_2_0_did()
+    deleted_at(monitor, NOW - 15 * DAY)
+    restored_at(monitor, NOW - 5 * DAY)
+    if not raw_left:
+        Check.objects.filter(checked_at__lt=NOW - 2 * DAY).delete()
+
+    retention.roll_up(NOW)
+    while estimates.fill():
+        pass
     store_days()
 
-    ((time, p95),) = shown(Q()).values()
-    ((same_time, _),) = every_check.values()
-    assert time == same_time
-    assert p95 is not None
-    assert (p95 > 8_000) is counted
+    in_the_gap = {"gt": NOW - 15 * DAY, "lt": NOW - 5 * DAY - HOUR}
+    days = {f"day__{side}": moment.date() for side, moment in in_the_gap.items()}
+    hours = {f"hour__{side}": moment for side, moment in in_the_gap.items()}
+    assert CheckDay.objects.filter(monitor_id=other.pk, **days).count() == 9
+    assert not CheckDay.objects.filter(monitor_id=monitor.pk, **days).exists()
+    if raw_left:
+        summed = CheckHour.objects.filter(monitor=monitor, **hours)
+        assert set(summed.values_list("checks", "judged_ms")) == {(0, 0)}
 
 
 def test_yesterday_counts_the_same_before_and_after_it_is_stored():

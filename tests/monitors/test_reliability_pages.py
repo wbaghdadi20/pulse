@@ -346,8 +346,8 @@ def test_the_note_on_estimated_time_names_the_day_after_the_last_one():
 
 @pytest.mark.parametrize("measured", [True, False])
 def test_a_page_lists_the_monitors_that_have_a_day(measured):
-    """One without a check, one deleted before the days not stored, and one with only
-    an hour summed up after its deletion, its time measured or still waiting."""
+    """Not the one deleted before the days not stored, nor one with only an hour summed
+    up after its deletion, its time measured or still waiting."""
     start = datetime(2026, 12, 10, tzinfo=UTC)
     for name in ("no check", "deleted before", "a check after its deletion"):
         alive_from(create_monitor(name=name), OCTOBER)
@@ -369,6 +369,7 @@ def test_a_page_lists_the_monitors_that_have_a_day(measured):
     listed = every_page(services.reliability_of_monitors, days=7, now=NOW)
 
     names = {each["id"]: each["name"] for each in listed}
-    # The two others have stored days of the period, or none at all.
+    # The other one has stored days of the period.
     assert set(names) - {999_999} == with_a_day
-    assert names[late.pk] == "a check after its deletion"
+    assert "no check" in names.values()
+    assert late.pk not in names

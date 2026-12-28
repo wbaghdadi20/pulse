@@ -168,10 +168,8 @@ sum up hours and delete checks during a build, and no figure moves.
 - **A day not stored yet** is read from its hours, as before: yesterday until the first hourly
   run after midnight, and every day after an upgrade from v0.2.0 until the hourly job has
   stored it. With no day stored the build is as slow as before.
-- **A day nobody was monitored on** counts no time either way. Checks dated on it, which only the
-  previous release makes, for a deleted monitor, are missing from the p95 when the hourly job began
-  a run after that day: it stores nothing for it. Accepted: Pulse was not to make those checks, and
-  their days count in no share.
+- **A day nobody was monitored on** has no row and counts no time.
+- **A check made while its monitor was deleted** counts in nothing, as below.
 - **A check saved after its day was stored** is not in the day (ADR 0055), so not on the page,
   which then agrees with the report. Before, it was not on the page either once its hour was
   summed up. After hours without any check in the organization it was: they stay open until the
@@ -192,6 +190,26 @@ where marked *:
 
 The first build after a start, with nothing of it in memory, took 2.4 to 3.0 s for 1,000 with 1 GB.
 Before any day is stored: 5 s for 200, 43 s for 1,000 with 1 GB, 15 s with 4 GB.
+
+### Checks made while a monitor was deleted
+
+Only the previous release makes them, during a roll or after a rollback, and they show once the monitor is restored. They
+stand for no time. In the p95 they counted or not by which days a run of the hourly job had stored together: the same
+history gave 351 ms when the days were stored one by one, and 8,974 ms when 31 were stored after the restore. The uptime
+endpoint said 8,974 ms each time.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Count them always | each check made is in the figures | a day would have to be stored for each deleted monitor someone may restore; the report counts checks of monitors that did not exist; they are of time that is in no share |
+| Leave them out when a day is stored | days no longer depend on the runs | the uptime endpoint and the hours of today still count them |
+| **Leave them out when an hour is summed up, and give a day nobody monitored no row** (chosen) | one answer from the page, the report and the endpoint's long windows, whenever the job ran | the hourly statement decides it for every hour it sums up: 0.58 to 0.62 s for an hour of 1,000 monitors checked every 30 s, 0.58 s before |
+
+It goes by the hour, as a day's counts do: a check in the hour of the deletion or of the restore counts. Hours v0.2.0 summed
+up are summed up again without them while their raw checks are kept (ADR 0065, part 2). What is left: a window short
+enough to be read from the raw checks still counts them, on the uptime endpoint, and so does the page for the last
+hour or two, or for the whole window's p95 with `PULSE_RAW_CHECK_DAYS` at 90 or more; and hours v0.2.0 summed up, whose raw
+checks are gone, still count on the endpoint, never in a stored day. So does a check dated in the hour before its monitor's
+creation, by a v0.2.0 worker whose clock is behind: it is in its hour, not in its day.
 
 **When to revisit.** A build takes over a second with days stored: the p95's buckets are then
 the largest part, and could be kept as sums of a month.
