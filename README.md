@@ -1339,7 +1339,9 @@ holds back another.
 - **What a webhook receives.** A `POST` of the JSON body, with `Content-Type:
   application/json`, `webhook-id: <the delivery's id>` and `X-Pulse-Signature:
   <hex HMAC-SHA256 of the raw body with the destination's secret>`. Check the
-  signature over the bytes received, before parsing them.
+  signature over the bytes received, before parsing them. Its `User-Agent` is
+  `Pulse-Webhook`, Slack's too: for filtering, not proof (_The name Pulse's requests
+  carry_).
 - **What Slack receives.** `{"text": "<the line>"}` at the destination's URL,
   with `&`, `<` and `>` escaped, so a monitor named `<!channel>` notifies nobody,
   and with no link: a dot inside a word (a full-width or ideographic one too) shows
@@ -1887,6 +1889,29 @@ one at a time for each organization, and only while Pulse is not busy with anoth
 request: otherwise 429 with `Retry-After: 5` and `"limit": "long_reports_at_once"`, so ask
 for one page after the other. Past 20 s it is 503 with `Retry-After: 60`: ask for one team
 or a past month ([ADR 0065](docs/adr/0065-reports-by-time.md), parts 5 and 6).
+
+### The name Pulse's requests carry
+
+Every request Pulse makes to a URL you gave it carries one of two `User-Agent` values,
+exactly as written here:
+
+| `User-Agent` | Sent with |
+| --- | --- |
+| `Pulse-UptimeCheck` | every check of a monitor, scheduled or "check now" |
+| `Pulse-Webhook` | every alert and test to a webhook or Slack destination |
+
+Use them where a firewall refuses bots or unknown clients (a check it refuses shows the
+monitor `down`), and to leave checks out of your traffic figures.
+Match the whole value: other products have "Pulse" in their names. Neither value holds a
+version, and neither changes when Pulse or a library is upgraded. No header or setting
+of a monitor or a destination replaces them.
+
+The name is for filtering, not for trust: anyone can send it. Do not open anything
+private to it, and never let a request past a firewall's other rules by the name alone.
+Exempt the name only from the rule that refuses bots, or match it together with the
+address Pulse's requests come from, which the operator of your Pulse installation knows.
+A webhook proves itself by its signature (_Sending to a destination_).
+Why these values: [ADR 0001](docs/adr/0001-shared-http-clients.md), amended 2026-12-28.
 
 ### Check now
 

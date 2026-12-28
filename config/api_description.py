@@ -168,6 +168,14 @@ request. Send your own, 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` an
 `-`, and Pulse keeps it; anything else, or none, gets a new random id. Quote it
 when you report a problem.
 
+## Requests Pulse sends
+
+Every check, scheduled or "check now", has the header `User-Agent: Pulse-UptimeCheck`;
+every request to a webhook or Slack destination, `User-Agent: Pulse-Webhook`. The values
+hold no version and do not change between releases, so a firewall rule or a log filter
+can match them whole. Anyone can send the same header: use it to filter, never to
+trust. What proves a webhook is Pulse's is its `X-Pulse-Signature`.
+
 ## Compatibility
 
 Within a version line changes are additive: new endpoints, new optional request

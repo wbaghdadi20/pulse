@@ -99,6 +99,7 @@ def test_a_webhook_ping_is_signed_and_names_its_organization_and_destination(
         "sent_at": body["sent_at"],
     }
     assert request.headers["webhook-id"] == ping_id
+    assert request.headers["User-Agent"] == "Pulse-Webhook"
     credentials = credentials_of(hook)
     assert credentials is not None
     secret = credentials["secret"]

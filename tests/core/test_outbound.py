@@ -39,6 +39,7 @@ def send(client: httpx.Client, url: str, **kwargs) -> int:
         client,
         "GET",
         url,
+        user_agent=outbound.UserAgent.CHECK,
         allowed_private_hosts=kwargs.pop("allowed_private_hosts", NO_PRIVATE_HOSTS),
         timeout=5,
         **kwargs,
@@ -134,6 +135,7 @@ def test_the_callers_headers_and_body_are_sent(dns):
         target.client,
         "POST",
         "https://example.com/hook",
+        user_agent=outbound.UserAgent.WEBHOOK,
         allowed_private_hosts=NO_PRIVATE_HOSTS,
         timeout=5,
         headers={"Content-Type": "application/json"},
@@ -221,6 +223,34 @@ def test_a_host_header_in_any_spelling_is_replaced_by_the_name(dns):
 
     (request,) = target.requests
     assert request.headers.get_list("host") == ["example.com"]
+
+
+def test_the_names_customers_filter_on_never_change():
+    assert [name.value for name in outbound.UserAgent] == [
+        "Pulse-UptimeCheck",
+        "Pulse-Webhook",
+    ]
+
+
+@pytest.mark.parametrize("user_agent", outbound.UserAgent)
+def test_the_request_carries_pulses_name_whatever_the_callers_headers_say(
+    dns, user_agent
+):
+    target = Target()
+
+    with outbound.judged_request(
+        target.client,
+        "GET",
+        "https://example.com/",
+        user_agent=user_agent,
+        allowed_private_hosts=NO_PRIVATE_HOSTS,
+        timeout=5,
+        headers={"user-agent": "one/1.0", "USER-AGENT": "two/1.0"},
+    ):
+        pass
+
+    (request,) = target.requests
+    assert request.headers.get_list("user-agent") == [user_agent.value]
 
 
 @pytest.mark.parametrize(
@@ -389,6 +419,7 @@ def test_a_large_fast_answer_holds_no_more_than_the_limit_in_memory(body, header
                 client,
                 "GET",
                 url,
+                user_agent=outbound.UserAgent.CHECK,
                 allowed_private_hosts=frozenset({"127.0.0.1"}),
                 timeout=5,
             ) as response:

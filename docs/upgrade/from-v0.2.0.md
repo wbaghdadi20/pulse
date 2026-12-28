@@ -118,6 +118,13 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
     `first_failed_at`, `error_type`, `status_code`, `fail_threshold` and `interval_s`. A request cannot set them.
   - While v0.2.0 and the new workers run together, a v0.2.0 worker still ends any incident after
     `PULSE_OK_THRESHOLD` passes, so a monitor that flaps can alert several times until the upgrade is over.
+- **Checks and webhooks carry a name of their own** ([ADR 0001](../adr/0001-shared-http-clients.md), amended
+  2026-12-28). v0.2.0 sent the HTTP library's `User-Agent`, `python-httpx/<version>`. Now a check sends
+  `Pulse-UptimeCheck`, and a webhook or Slack request `Pulse-Webhook`. Before upgrading, ask whoever runs the
+  monitored services and the receivers whether a firewall rule or log filter matches the old value, and have the
+  new ones added next to it: a firewall that lets only the old one through refuses the checks, and the monitor
+  goes `down`. Anyone can send these names: README, _The name Pulse's requests carry_, says how to match them
+  safely. Remove the old value once a rollback is ruled out.
 - **"Check now" no longer counts** ([ADR 0002](../adr/0002-layering.md), amended 2026-12-25).
   `POST /t/<slug>/monitors/<id>/check/` calls the URL and answers what it found, and records nothing: uptime,
   latency, coverage, targets, the status page, incidents and alerts come from scheduled checks only. Its answer
