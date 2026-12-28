@@ -120,11 +120,7 @@ def _named(actor: Actor) -> str:
         prefix = ApiKey.objects.filter(pk=actor.key_id).values_list("prefix", flat=True)
         return f"API key {prefix.get()}"
     assert actor.membership_id is not None
-    email = (
-        Membership.objects.filter(pk=actor.membership_id)
-        .values_list("user__email", flat=True)
-        .first()
-    )
+    _, email = Membership.objects.person(actor.membership_id)
     return email or "a former member"
 
 

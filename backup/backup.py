@@ -1674,12 +1674,12 @@ def restore(directory: Path, name: str, say: Callable[[str], None] = print) -> s
         return "\n".join([*lines, report])
 
 
-# Read as JSON: a dump from before memberships ended has neither column.
+# An ended membership has no user. is_active is read as JSON: a dump from before accounts
+# could be deactivated has no such column.
 ACCESS = """
 SELECT format('%s, %s in %s', u.email, m.role, o.slug) FROM memberships m
     JOIN users u ON u.id = m.user_id JOIN organizations o ON o.id = m.organization_id
-    WHERE to_jsonb(m) ->> 'removed_at' IS NULL
-    AND coalesce((to_jsonb(u) ->> 'is_active')::boolean, TRUE)
+    WHERE coalesce((to_jsonb(u) ->> 'is_active')::boolean, TRUE)
     ORDER BY 1;
 """
 
@@ -1860,18 +1860,20 @@ class Plan:
         ]
 
     def describe(self, member: Member) -> str:
-        if member.user_id is None:
-            return f"membership {member.id}, {member.role}, of an account purged since"
+        ended = ", ended" if member.ended else ""
+        this = f"membership {member.id}, {member.role}{ended}"
+        if member.email is None:
+            return f"{this}, of an account purged since"
+        if member.ended:
+            return f"{this}: {shown(member.email)}, who gets no access and no account"
         account = (
             "comes back with the dump's password"
             + (" and second factor" if member.factor_key else "")
             if member.user_id in self.users_missing
             else f"is in {database()}"
         )
-        ended = ", ended" if member.ended else ""
         return (
-            f"membership {member.id}, {member.role}{ended}: {shown(member.email or '')}, whose account "
-            f"{member.user_id} {account}"
+            f"{this}: {shown(member.email)}, whose account {member.user_id} {account}"
         )
 
 
@@ -2057,7 +2059,8 @@ def shared_rows(
         found = psql(
             "SELECT json_build_object('id', m.id, 'role', m.role, 'user_id', m.user_id,"
             " 'email', u.email, 'ended', m.removed_at IS NOT NULL)"
-            " FROM memberships m LEFT JOIN users u ON u.id = m.user_id"
+            " FROM memberships m"
+            " LEFT JOIN users u ON u.id = coalesce(m.user_id, m.former_user_id)"
             f" WHERE m.organization_id = {org.id} ORDER BY m.id;",
             scratch,
         )
@@ -2285,10 +2288,12 @@ BEGIN
     END IF;
 END $$;
 {inserts}
--- So may be who invited or removed a member (docs/adr/0029, amended 2026-12-26).
+-- So may be who invited or removed a member, or was one (docs/adr/0029, amended
+-- 2026-12-26).
 UPDATE public.memberships m SET
     invited_by_id = (SELECT u.id FROM public.users u WHERE u.id = m.invited_by_id),
-    removed_by_id = (SELECT u.id FROM public.users u WHERE u.id = m.removed_by_id)
+    removed_by_id = (SELECT u.id FROM public.users u WHERE u.id = m.removed_by_id),
+    former_user_id = (SELECT u.id FROM public.users u WHERE u.id = m.former_user_id)
     FROM pg_temp.restored_memberships r WHERE m.id = r.id;
 -- A membership that ended since the dump stays ended: nothing in the schema may
 -- name it, as the end of a membership leaves it (orgs/departures.py).
@@ -2472,7 +2477,7 @@ DELETE FROM public.schema_releases WHERE schema_name = {literal(schema)};
 DELETE FROM public.memberships WHERE id IN ({ids("memberships")});
 DELETE FROM public.organizations WHERE id IN ({ids("organizations")});
 DELETE FROM public.users u WHERE id IN ({ids("users")})
-    AND NOT EXISTS (SELECT FROM public.memberships m WHERE m.user_id = u.id);
+    AND NOT EXISTS (SELECT FROM public.memberships m WHERE u.id IN (m.user_id, m.former_user_id));
 """,
             database(),
             single_transaction=True,

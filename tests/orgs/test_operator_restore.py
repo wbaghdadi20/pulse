@@ -25,6 +25,7 @@ from orgs import operator_log
 from orgs.models import Invite, Membership, OperatorEvent, Organization
 from orgs.tenancy import in_schema
 from tests.conftest import (
+    client_for,
     create_monitor,
     create_team,
     mark_deleted,
@@ -32,7 +33,7 @@ from tests.conftest import (
     mark_purged,
     owner_problems,
 )
-from tests.orgs.conftest import logged_in
+from tests.orgs.conftest import logged_in, person
 from tests.orgs.test_organization_restore import (
     deleted_by,
     everything_in,
@@ -161,6 +162,21 @@ def test_it_comes_back_as_its_owner_would_bring_it_back(acme, alice, bob, carol)
         assert logged_in(who).get(f"/monitors/{monitor.pk}/").status_code == 200, who
     before, after = interval_periods(monitor)
     assert (before[2] is not None, after[2]) == (True, None)
+
+
+def test_who_left_before_the_deletion_stays_out(acme, alice, bob, carol):
+    assert logged_in(alice).delete(f"/members/{bob.pk}/").status_code == 204
+    assert logged_in(carol).post("/leave").status_code == 204
+    dan = person("dan@example.com", Membership.Role.MEMBER)
+    left = [User.objects.get(email=f"{who}@example.com") for who in ("bob", "carol")]
+    org = deleted_by(alice)
+
+    assert "2 members" in run(org)
+    confirmed(org)
+
+    assert set(Membership.objects.active()) == {alice, dan}
+    for user in left:
+        assert client_for(user).get("/").status_code == 404, user
 
 
 def test_checks_resume_at_the_next_tick(acme, alice):

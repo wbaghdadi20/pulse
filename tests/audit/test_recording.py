@@ -5,12 +5,14 @@ from datetime import UTC, datetime
 import pytest
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
+from django.utils import timezone
 
 from audit import recording
 from audit.actions import Action
 from audit.models import AuditEvent
 from audit.recording import SYSTEM, Target, record
 from core import logs
+from orgs.models import Membership
 from orgs.policy import Actor, SecondFactor
 from orgs.tenancy import in_public
 from teams.models import TeamRole
@@ -106,6 +108,19 @@ def test_a_person_is_kept_by_account_id_email_and_role(user, membership):
         "owner",
     )
     assert entry["actor_team_role"] == ""
+
+
+def test_a_person_whose_membership_ended_since_is_still_named(user, membership):
+    """Removed while their change waited to be recorded."""
+    actor = Actor.of(membership, SecondFactor.PROVEN)
+    Membership.objects.filter(pk=membership.pk).update(
+        removed_at=timezone.now(), user=None, former_user=user
+    )
+
+    record(actor, Action.TEAM_CREATED, Target.team(7), after={})
+
+    entry = only_entry()
+    assert (entry["actor_id"], entry["actor_email"]) == (user.pk, user.email)
 
 
 def test_a_persons_role_in_the_targets_team_is_kept(user):

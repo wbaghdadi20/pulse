@@ -100,7 +100,8 @@ def test_the_person_leaves_every_organization(carol, owners, acme, globex):
         f"Deactivated {EMAIL}; sessions ended: 0\n"
         f"Left: acme ({acme.public_id}), globex ({globex.public_id})\n"
     )
-    assert not Membership.objects.filter(user=carol, removed_at=None).exists()
+    assert not Membership.objects.filter(user=carol).exists()
+    assert Membership.objects.filter(former_user=carol).count() == 2
     assert not Membership.objects.filter(removed_by__isnull=False).exists()
     for org in (acme, globex):
         with org:

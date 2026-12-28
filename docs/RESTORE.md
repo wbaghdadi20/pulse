@@ -419,8 +419,8 @@ dump.
    role, and says which accounts come back with the dump's password, and with their
    second factor when they had one: someone who left or was removed after the dump
    gets access again; one that had already ended when the dump was made is marked
-   `ended` and gives none. A line `second factors` then names the key that sealed them,
-   by its key id (`sealed with key 3f9a0c1e`; two ids when the dump was made during a
+   `ended`, and gives neither access nor the account. A line `second factors` then
+   names the key that sealed them, by its key id (`sealed with key 3f9a0c1e`; two ids when the dump was made during a
    key change), and says that each opens only while `PULSE_SECRETS_KEY` or
    `PULSE_SECRETS_KEY_PREVIOUS` is that key; B8 checks it. A
    factor still waiting for its first code does not come back. A conflict refuses the
