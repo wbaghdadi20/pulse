@@ -229,8 +229,8 @@ class RecoveryProof(models.Model):
 
 
 class PasswordReset(models.Model):
-    """The live password-reset link of an account, by its token's hash: one per
-    account, gone once used."""
+    """The newest password-reset link of an account, by its token's hash: one per
+    account, gone once used, expired at once when its mail failed for good."""
 
     user = models.ForeignKey(
         User,

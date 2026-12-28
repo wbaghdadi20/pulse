@@ -46,8 +46,9 @@ def ask(email: str, address: str) -> None:
     """Queue a reset mail for the email's account. An email with no account queues
     one that does nothing: both make one indexed read and one message, so the
     answer and its time say nothing about accounts. The message carries the
-    account's id, never the email, which a worker would log on receiving it. Over
-    the address's count or the email's, nothing is queued."""
+    account's id, never the email, which a worker would log on receiving it, and
+    the time, by which its copies are told from a newer request. Over the address's
+    count or the email's, nothing is queued."""
     require_on()
     email = User.objects.normalize_email(email)
     now = counts_clock()
@@ -74,7 +75,7 @@ def ask(email: str, address: str) -> None:
     # Not at the top: accounts.tasks imports this module.
     from .tasks import send_password_reset
 
-    send_password_reset.delay(user_id)
+    send_password_reset.delay(user_id, database_clock())
 
 
 def _email_key(email: str) -> str:
@@ -88,23 +89,33 @@ def _email_key(email: str) -> str:
 class Minted:
     email: str
     token: str = field(repr=False)
+    at: datetime
 
 
-def send_link(user_id: int | None, attempt: int = 0) -> float | None:
+@dataclass(frozen=True)
+class Retry:
+    """The next attempt: how long to wait, and its `since`."""
+
+    wait_s: float
+    since: datetime
+
+
+def send_link(
+    user_id: int | None, since: datetime | None, attempt: int = 0
+) -> Retry | None:
     """One attempt at the reset mail: a new token replaces the account's live one,
-    then the mail goes. Seconds until the next attempt, or None when there is none
-    to make."""
+    then the mail goes. `since`, on the database's clock, is when the link was asked
+    for or, for a retry, when the failed attempt made its own: nothing is done when a
+    link was made or a password reset after it, as for a copy of a message already
+    run. A `since` of None, from a release whose message lacks it, checks nothing.
+    None when there is no next attempt to make."""
     if user_id is None:
         log.info("password reset asked for no account")
         return None
     if not mail_on():
         return None
-    minted = _mint(user_id)
+    minted = _mint(user_id, since)
     if minted is None:
-        log.info(
-            "password reset not sent: the account is gone or cannot log in",
-            extra={"user_id": user_id},
-        )
         return None
     body = (
         "Someone asked to reset the password of your Pulse account.\n\n"
@@ -130,19 +141,32 @@ def send_link(user_id: int | None, attempt: int = 0) -> float | None:
     if wait is None:
         PasswordReset.objects.filter(
             user_id=user_id, token_hash=token_hash(minted.token)
-        ).delete()
+        ).update(expires_at=database_clock())
         log.warning("password reset not mailed", extra={"user_id": user_id})
-    return wait
+        return None
+    return Retry(wait, minted.at)
 
 
-def _mint(user_id: int) -> Minted | None:
+def _mint(user_id: int, since: datetime | None) -> Minted | None:
     """Under the person's lock, as a login: two requests' tokens replace each other
-    in turn. An account gone, or one nobody can log in to, gets none."""
-    now = database_clock()
+    in turn, and two copies of one message find each other's. An account gone, or one
+    nobody can log in to, gets none."""
+    lines = {"user_id": user_id}
     token = secrets.token_urlsafe(32)
     with transaction.atomic():
         user = User.objects.select_for_update(no_key=True).filter(pk=user_id).first()
         if user is None or not user.is_active or not user.has_usable_password():
+            log.info(
+                "password reset not sent: the account is gone or cannot log in",
+                extra=lines,
+            )
+            return None
+        now = database_clock()
+        if since is not None and since < now - EXPIRED_RESET_KEPT:
+            log.info("password reset not sent: asked over a day ago", extra=lines)
+            return None
+        if since is not None and _overtaken(user, since):
+            log.info("password reset not sent: a newer link or reset", extra=lines)
             return None
         PasswordReset.objects.update_or_create(
             user=user,
@@ -153,7 +177,19 @@ def _mint(user_id: int) -> Minted | None:
                 + timedelta(minutes=settings.PULSE_PASSWORD_RESET_LINK_MINUTES),
             },
         )
-    return Minted(user.email, token)
+    return Minted(user.email, token, now)
+
+
+def _overtaken(user: User, since: datetime) -> bool:
+    """A link made since then, or one used: a used link leaves no row, its account
+    event stays. A link never used, or whose mail failed, keeps its row a day after
+    its end (`delete_expired`)."""
+    return (
+        PasswordReset.objects.filter(user=user, created_at__gt=since).exists()
+        or AccountEvent.objects.filter(
+            user=user, action=AccountEvent.Action.PASSWORD_RESET, at__gt=since
+        ).exists()
+    )
 
 
 def confirm(token: str, password: str, address: str | None = None) -> None:
@@ -263,7 +299,8 @@ def token_hash(token: str) -> str:
 
 
 def delete_expired(now: datetime | None = None) -> int:
-    """Links that expired over a day ago, unused: a use deletes its own."""
+    """Links that ended over a day ago, unused: a use deletes its own. Until then the
+    row tells a copy of its message that it ran; after that the copy is too old."""
     now = now or database_clock()
     deleted = delete_at_once(
         PasswordReset.objects.filter(expires_at__lt=now - EXPIRED_RESET_KEPT)

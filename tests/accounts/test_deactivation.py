@@ -16,6 +16,7 @@ from accounts.errors import (
 )
 from accounts.models import PasswordReset, Session, User
 from audit.models import AuditEvent
+from core.db import database_clock
 from monitors import services as monitors
 from monitors.models import Monitor
 from orgs import departures, invites
@@ -167,19 +168,19 @@ def test_the_previous_release_opens_it_to_nobody_either(carol, owners, mail_on):
     User.objects.filter(pk=carol.pk).update(is_active=True)
 
     assert log_in(PASSWORD).status_code == 401
-    assert password_reset._mint(carol.pk) is None
+    assert password_reset._mint(carol.pk, database_clock()) is None
     with pytest.raises(NoAccountToRecover):
         recovery.lock_account(EMAIL)
 
 
 def test_neither_a_reset_link_nor_a_recovery_proof_opens_it(carol, owners, mail_on):
-    before = password_reset._mint(carol.pk)
+    before = password_reset._mint(carol.pk, database_clock())
     assert before is not None
 
     deactivate()
 
     assert not PasswordReset.objects.exists()
-    assert password_reset._mint(carol.pk) is None
+    assert password_reset._mint(carol.pk, database_clock()) is None
     with pytest.raises(NoAccountToRecover):
         recovery.issue(EMAIL, "Ops Dan", "dan")
 
