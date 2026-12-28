@@ -243,6 +243,11 @@ one release before the writer.
   calls an hour whose checks are all in maintenance a maintenance hour). Coverage
   moves, uptime does not.
 - From one location Pulse cannot always tell where a connection failure lies.
+- A second worker in another region, on the same queue, is not a way to check from more
+  places: with one of two or three places broken, the incident rule opens incidents for a
+  service that works (9 failures in 30 checks are enough, ADR 0004), and its uptime is wrong.
+  The answers of several places have to be combined into one result per interval before it is
+  stored.
 
 ## When to revisit
 
