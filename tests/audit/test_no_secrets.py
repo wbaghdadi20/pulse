@@ -169,7 +169,7 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
         )
     )
     with Organization.objects.get(slug=SLUG):
-        for mail_round in (1, 2):
+        for mail_round in (1, 3):  # each attempt and each resend moves it on
             invite_mail.attempt(ivans["id"], mail_round)
             run.seen.add(django_mail.outbox[-1].body.split("#token=")[1].split()[0])
             if mail_round == 1:

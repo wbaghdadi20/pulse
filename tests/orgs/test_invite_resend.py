@@ -71,7 +71,7 @@ def test_who_may_resend_which_invite(mail_on, who, role, status, alice, request)
     response = resend(logged_in(caller), invite.pk)
 
     assert response.status_code == status
-    assert state(invite)[:2] == (("queued", 2) if status == 200 else ("sent", 1))
+    assert state(invite)[:2] == (("queued", 3) if status == 200 else ("sent", 2))
 
 
 def test_an_admin_invite_needs_a_recent_password_and_a_member_invite_does_not(
@@ -139,10 +139,10 @@ def test_the_old_token_dies_and_the_new_mailed_one_joins(mail_on, alice):
     response = resend(logged_in(alice), invite.pk)
 
     assert response.status_code == 200
-    assert state(invite) == ("queued", 2, None)
+    assert state(invite) == ("queued", 3, None)
     assert sign_up(old_token).status_code == 400
-    new_token = mailed(invite, mail_round=2)
-    assert state(invite) == ("sent", 2, invites.token_hash(new_token))
+    new_token = mailed(invite, mail_round=3)
+    assert state(invite) == ("sent", 4, invites.token_hash(new_token))
     assert sign_up(new_token).status_code == 201
 
 
@@ -180,7 +180,7 @@ def test_one_task_is_queued_for_the_new_round_in_the_organization(
 
     (message,) = published
     assert message.task == "orgs.tasks.send_invite_mail"
-    assert (message.args, message.schema) == ((invite.pk, 2), acme.schema_name)
+    assert (message.args, message.schema) == ((invite.pk, 3), acme.schema_name)
 
 
 def test_a_resend_is_one_audit_entry_by_the_caller(mail_on, alice, bob):
@@ -244,7 +244,7 @@ def test_the_fourth_resend_in_a_clock_hour_is_a_429(mail_on, alice):
             "limit": "invite_resends_per_hour",
         },
     )
-    assert state(invite)[1] == 4
+    assert state(invite)[1] == 5
 
 
 def test_a_refused_caller_spends_no_resend(mail_on, alice, bob):
@@ -278,4 +278,4 @@ def test_with_redis_down_a_resend_answers_503_and_changes_nothing(
 
     assert (response.status_code, response.json()) == (503, UNAVAILABLE)
     assert response["Retry-After"] == "5"
-    assert state(invite)[:2] == ("sent", 1)
+    assert state(invite)[:2] == ("sent", 2)

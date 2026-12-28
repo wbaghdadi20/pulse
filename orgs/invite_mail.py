@@ -1,6 +1,7 @@
 """An invite's mail (docs/adr/0050): one attempt for one round of an invite. The
-token is made here, under the organization's lock, and only its hash is stored;
-a resend starts a new round, and an attempt for an older one does nothing."""
+token is made here, under the organization's lock, and only its hash is stored.
+An attempt moves the invite to the next round as it starts, and so does a resend: a
+message for an older round, a copy of one already run included, does nothing."""
 
 import logging
 from collections.abc import Sequence
@@ -47,11 +48,12 @@ class Minted:
 
 
 def attempt(invite_id: int, mail_round: int, tries: int = 0) -> float | None:
-    """One attempt at the invite's mail for round `mail_round`. Seconds until the next attempt,
-    or None when there is none to make."""
+    """One attempt at the invite's mail for round `mail_round`. Seconds until the next
+    attempt, which is for round `mail_round + 1`, or None when there is none to make."""
     minted = _mint(invite_id, mail_round)
     if minted is None:
         return None
+    mail_round += 1
     lines = {"invite_id": invite_id, "mail_round": mail_round}
     try:
         send(
@@ -88,7 +90,8 @@ def attempt(invite_id: int, mail_round: int, tries: int = 0) -> float | None:
 
 def _mint(invite_id: int, mail_round: int) -> Minted | None:
     """A new token for a pending invite of this schema's organization whose round is
-    still `mail_round`, its hash stored; None, and nothing written, otherwise. Mail off
+    still `mail_round`, its hash stored and the round moved on in one commit, so one
+    message of a round mints once; None, and nothing written, otherwise. Mail off
     now: the invite is marked not_sent, and an earlier attempt's token stops working."""
     now = timezone.now()
     with transaction.atomic():
@@ -119,7 +122,9 @@ def _mint(invite_id: int, mail_round: int) -> Minted | None:
             )
             return None
         token = new_token()
-        Invite.objects.filter(pk=invite.pk).update(token_hash=token_hash(token))
+        Invite.objects.filter(pk=invite.pk).update(
+            token_hash=token_hash(token), mail_round=mail_round + 1
+        )
     inviter = invite.created_by.email if invite.created_by else None
     return Minted(org, invite.email, invite.role, inviter, invite.expires_at, token)
 

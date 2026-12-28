@@ -121,7 +121,7 @@ def test_the_mail_goes_to_the_invited_address_and_its_link_signs_up(
     )
     assert "POST https://pulse.example.com/signup" in message.body
     assert "POST https://pulse.example.com/invites/accept" in message.body
-    assert state(invite) == ("sent", 1, invites.token_hash(token))
+    assert state(invite) == ("sent", 2, invites.token_hash(token))
     assert sign_up(token).status_code == 201
     dan = User.objects.get(email="dan@example.com")
     assert Membership.objects.filter(user=dan, organization=acme).exists()
@@ -207,7 +207,7 @@ def test_a_relay_refusing_the_address_for_good_leaves_no_working_token(
 
     assert invite_mail.attempt(invite.pk, 1) is None
 
-    assert state(invite) == ("refused", 1, None)
+    assert state(invite) == ("refused", 2, None)
     assert [r.levelname for r in caplog.records if r.name == "orgs.invite_mail"] == [
         "WARNING"
     ]
@@ -219,7 +219,7 @@ def test_a_relay_unavailable_through_the_schedule_ends_not_sent(
     invite = made(alice)
     failing(monkeypatch, MailUnavailable("no answer"))
 
-    waits = [invite_mail.attempt(invite.pk, 1, attempt) for attempt in range(7)]
+    waits = [invite_mail.attempt(invite.pk, 1 + n, n) for n in range(7)]
 
     delays = (30, 60, 120, 240, 480, 900)
     assert [
@@ -227,7 +227,7 @@ def test_a_relay_unavailable_through_the_schedule_ends_not_sent(
         for w, s in zip(waits[:6], delays, strict=True)
     ] == [True] * 6
     assert waits[6] is None
-    assert state(invite) == ("not_sent", 1, None)
+    assert state(invite) == ("not_sent", 8, None)
     assert [
         r.getMessage()
         for r in caplog.records
@@ -241,7 +241,7 @@ def test_while_it_is_retried_the_invite_stays_queued(alice, mail_on, monkeypatch
 
     assert invite_mail.attempt(invite.pk, 1) is not None
 
-    assert state(invite)[:2] == ("queued", 1)
+    assert state(invite)[:2] == ("queued", 2)
 
 
 def test_a_mail_limit_is_waited_out(alice, mail_on, monkeypatch):
@@ -371,7 +371,7 @@ def test_the_task_retries_through_celery_to_the_end_and_ends_not_sent(
 
     assert result.successful(), result.result
     assert tried == list(range(len(invite_mail.INVITE_MAIL_DELAYS_S) + 1))
-    assert state(invite) == ("not_sent", 1, None)
+    assert state(invite) == ("not_sent", 8, None)
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert [r.getMessage() for r in errors] == ["invite mail not sent"]
 
@@ -379,8 +379,8 @@ def test_the_task_retries_through_celery_to_the_end_and_ends_not_sent(
 def test_a_resend_while_the_first_mail_is_being_sent_keeps_the_new_round(
     alice, mail_on, monkeypatch
 ):
-    """Round 1's outcome is written only where the round is still 1: a resend that
-    lands while its mail is with the relay keeps round 2 queued, with no hash."""
+    """Round 1's outcome is written only where no resend came since: one that
+    lands while its mail is with the relay keeps its own round queued, with no hash."""
     invite = made(alice)
     deliver = mail.deliver
 
@@ -394,7 +394,7 @@ def test_a_resend_while_the_first_mail_is_being_sent_keeps_the_new_round(
 
     assert invite_mail.attempt(invite.pk, 1) is None
 
-    assert state(invite) == ("queued", 2, None)
+    assert state(invite) == ("queued", 3, None)
 
 
 def test_an_organization_name_with_line_breaks_is_one_line_in_the_mail(
@@ -426,6 +426,63 @@ def test_mail_turned_off_between_retries_leaves_no_working_token(
     assert state(invite)[2] is not None
     mail_on.PULSE_EMAIL_HOST = ""
 
-    assert invite_mail.attempt(invite.pk, 1, 1) is None
+    assert invite_mail.attempt(invite.pk, 2, 1) is None
 
-    assert state(invite) == ("not_sent", 1, None)
+    assert state(invite) == ("not_sent", 2, None)
+
+
+# --- copies of a message -------------------------------------------------------------
+# The broker hands a message out again once a worker has held it for an hour.
+
+
+def test_a_copy_of_a_sent_mails_message_sends_nothing_and_its_link_works(
+    alice, mail_on
+):
+    invite = made(alice)
+    token = mailed(invite)
+
+    assert invite_mail.attempt(invite.pk, 1) is None
+
+    assert len(django_mail.outbox) == 1
+    assert state(invite)[::2] == ("sent", invites.token_hash(token))
+    assert sign_up(token).status_code == 201
+
+
+def test_a_copy_after_a_crash_between_sending_and_recording_keeps_the_link(
+    alice, mail_on, monkeypatch
+):
+    invite = made(alice)
+
+    def killed(*args: Any) -> None:
+        raise SystemExit
+
+    with monkeypatch.context() as crash:
+        crash.setattr(mail, "record", killed)
+        with pytest.raises(SystemExit):
+            invite_mail.attempt(invite.pk, 1)
+    assert invite_mail.attempt(invite.pk, 1) is None
+
+    (message,) = django_mail.outbox
+    found = LINK.search(str(message.body))
+    assert found and sign_up(found.group(1)).status_code == 201
+
+
+def test_a_copy_while_the_mail_waits_for_its_retry_leaves_it_to_the_retry(
+    alice, mail_on, monkeypatch, published
+):
+    invite = made(alice)
+    with monkeypatch.context() as down:
+        failing(down, MailUnavailable("no answer"))
+        as_the_worker(
+            tasks.send_invite_mail, invite.organization.schema_name, invite.pk, 1
+        )
+    (retry,) = published
+
+    assert invite_mail.attempt(invite.pk, 1) is None
+    assert django_mail.outbox == []
+
+    invite_id, mail_round = retry.args
+    token = mailed(invite, mail_round)
+    assert invite_mail.attempt(invite_id, mail_round, 1) is None
+    assert len(django_mail.outbox) == 1
+    assert sign_up(token).status_code == 201
