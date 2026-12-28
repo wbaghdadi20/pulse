@@ -1,7 +1,6 @@
 # 15. Checks resolve the host themselves and connect only to an address they judged
 
-- Status: accepted, amended 2026-12-14, 2026-12-25 and 2026-12-26 (twice, below). What an allow list can open is
-  narrowed by [ADR 0071](0071-addresses-no-allow-list-opens.md)
+- Status: accepted, amended 2026-12-14, 2026-12-25 and 2026-12-26 (twice, below)
 - Date: 2026-11-12 (D8)
 
 ## Context
@@ -56,6 +55,9 @@ trick reaches the metadata address that hands out the server's credentials.
   that will send the request), resolves the host with `socket.getaddrinfo`, and
   raises `BlockedAddress` if any of its addresses is forbidden and the host is not
   allow-listed. It returns the first address.
+
+  > Replaced on 2026-12-26 by [ADR 0071](0071-addresses-no-allow-list-opens.md): an allow-listed host is refused too, unless
+  > each forbidden address is one a list can open and none is Pulse's own Postgres or Redis.
 - `MonitorSerializer.validate_url` calls it on create and edit: 400. A host that
   does not resolve is accepted, as before.
 - `checks.probe` calls it on every check. Blocked is a result, `blocked`, recorded
@@ -80,10 +82,11 @@ trick reaches the metadata address that hands out the server's credentials.
   unless `expected_status` says otherwise. The owner points it at the final URL.
   Option 1 above is what adding them would take; `safe_address` would be reused
   unchanged, once per hop.
-- An allow-listed name was trusted whatever it resolved to. Since 2026-12-26 it opens
-  private addresses only, never Pulse's own Postgres or Redis
-  ([ADR 0071](0071-addresses-no-allow-list-opens.md)): whoever controls DNS for `flaky`
-  still chooses among the other private addresses.
+- An allow-listed name is trusted whatever it resolves to. Whoever controls DNS
+  for `flaky` inside the network controls where those checks go.
+
+  > Replaced on 2026-12-26 by [ADR 0071](0071-addresses-no-allow-list-opens.md): it opens private addresses only, never
+  > Pulse's own Postgres or Redis. Whoever controls that DNS still chooses among the other private addresses.
 - Since D9 `api`, Pulse itself, is on the list, so that a monitor can watch
   `http://api:8000/ready` (ADR 0018). The list is by host, not by path: any user
   can point a monitor at any path of Pulse's API from inside the network. Such a

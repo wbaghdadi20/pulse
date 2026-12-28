@@ -323,15 +323,15 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 
 ### Rolling back to v0.2.0 takes protections away
 
-v0.2.0 knows nothing of what was added since, and `.env` cannot turn it on there. The first five rows were tried on v0.2.0's
-image after a real upgrade and rollback (the third with Azure's address); of the last, only the token was seen, the rest is
-read in its code.
+v0.2.0 knows nothing of what was added since, and `.env` cannot turn it on there, but for the allowed hosts of step 1. The
+first five rows were tried on v0.2.0's image after a real upgrade and rollback (the third with Azure's address, and with
+listed hosts on loopback and on Pulse's Postgres); of the last, only the token was seen, the rest is read in its code.
 
 | Back on v0.2.0 | What it means |
 | --- | --- |
 | **Sign-up is open** | `PULSE_SIGNUP=closed` is not read: whoever reaches `POST /signup` gets an account and an organization, whose monitors make Pulse send requests |
 | **No second factor** | a password alone logs in an owner or admin who set one up, and changes everything: it invited an admin and made an API key. So does a session they opened before setting it up |
-| **More addresses are checked** | `fec0::/10` and the cloud services listed above under "More addresses are refused": existing monitors on them are checked again, and new ones accepted. It matters where Pulse runs inside one of those clouds |
+| **More addresses are checked** | existing monitors there are checked again, and new ones accepted, on any Pulse host: the hosts listed above under "An allowed private host opens private addresses only", and `fec0::/10` and the cloud services under "More addresses are refused", which matter where Pulse runs inside one of those clouds |
 | **A deleted organization is back** | its members, its API keys and its public status page work again, and so do its checks. A deleted public monitor is on the status page again, but not checked |
 | **"Check now" can stop the API** | two at once on slow targets held every other request for 24 s |
 | No audit log | nothing done meanwhile is in it, then or later |
@@ -345,12 +345,14 @@ fault there. Type the steps on the Pulse host, in the checkout, **before** DEPLO
 are for the shipped proxy; in a proxy of your own, refuse the same paths. Keep the order: step 1 needs the logins that step 3
 refuses and the deleted organizations that step 4 refuses.
 
-1. Only where Pulse runs on Azure, IBM Cloud or Google Cloud: list the monitors on an address the new version refuses, those of
-   deleted organizations included, as `refused` or `not judged`, the organization, `active` or `deleted`, its public id, the
-   monitor's id and its name (nothing printed: there are none). It looks each monitor's host up once and changes nothing:
+1. List what v0.2.0 would check and the new version refuses: first the hosts of `PULSE_ALLOWED_PRIVATE_HOSTS`, whether or not
+   a monitor uses them, then the monitors, those of deleted organizations included. A line is `listed`, `refused` or
+   `not judged`, the host and, for a monitor, the organization, `active` or `deleted`, its public id, the monitor's id and its
+   name (nothing printed: there are none). It looks the hosts up and changes nothing:
 
    ```bash
    deploy/release compose exec -T api python manage.py shell -v 0 <<'EOF'
+   import ipaddress
    import httpx
    from django.conf import settings
    from core import ssrf
@@ -358,31 +360,66 @@ refuses and the deleted organizations that step 4 refuses.
    from orgs.models import Organization
 
    allowed = frozenset(settings.PULSE_ALLOWED_PRIVATE_HOSTS)
+   opened = {name.lower() for name in allowed}
+
+   def refused_by_v020(address):
+       ip = ipaddress.ip_address(address)
+       return ip.is_private or ip.is_reserved or ip.is_multicast or not ip.is_global
+
+   def verdict(url):
+       try:
+           ssrf.safe_address(url, allowed_private_hosts=allowed)
+           return None
+       except httpx.InvalidURL:
+           return None  # v0.2.0 cannot call it either
+       except OSError:
+           return "not judged"
+       except ssrf.BlockedAddress:
+           target = httpx.URL(url)
+       try:
+           addresses = ssrf.resolve(target.host, target.port or ssrf.DEFAULT_PORTS[target.scheme])
+       except OSError:
+           return "not judged"
+       if not any(refused_by_v020(address) for address in addresses):
+           return "refused"
+       return "listed" if target.host.lower().rstrip(".") in opened else None
+
+   for name in sorted(allowed):
+       found = verdict(f"http://[{name}]/" if ":" in name else f"http://{name}/")
+       if found in ("listed", "not judged"):
+           print(found, ascii(name), "in PULSE_ALLOWED_PRIVATE_HOSTS")
    for organization in Organization.objects.any_state().filter(purged_at=None).order_by("id"):
        state = "deleted" if organization.deleted_at else "active"
        with organization:
            for monitor in Monitor.objects.order_by("id"):
-               try:
-                   ssrf.safe_address(monitor.url, allowed_private_hosts=allowed)
-                   continue
-               except ssrf.BlockedAddress:
-                   verdict = "refused"
-               except (OSError, httpx.InvalidURL):
-                   verdict = "not judged"
-               print(verdict, organization.slug, state, organization.public_id, monitor.pk, ascii(monitor.name))
+               if found := verdict(monitor.url):
+                   print(found, ascii(httpx.URL(monitor.url).host), organization.slug, state, organization.public_id, monitor.pk, ascii(monitor.name))
 
    EOF
    ```
 
-   `not judged`: its host does not resolve now, and v0.2.0 calls whatever address it gets once it does. Type the list again;
-   one that stays so is deleted like a refused one, or you accept that. If every monitor is, the lookups of `api` fail:
-   repair them first.
+   `not judged`: the host does not resolve now, and v0.2.0 calls whatever address it gets once it does. Type the list again. If
+   it stays so, take a host of the setting out like a `listed` one and have the monitor deleted like a `refused` one, or accept
+   that. If every line is, the lookups of `api` fail: repair them first.
 
-   Have the organization delete those on the addresses above while the new version still runs: v0.2.0 does not check a
-   monitor deleted before the rollback. Do not delete it again there, which erases it, nor change its interval, which checks
-   it again. Undo: restore it after step 5, within `PULSE_GRACE_DAYS`.
+   `listed`: only `PULSE_ALLOWED_PRIVATE_HOSTS` opens the host on v0.2.0, to new monitors too. Take it out of the setting, which
+   nobody notices, since the new version refuses it already. The first command prints the line, to keep; in the second, type the hosts that stay,
+   separated by commas (none: nothing after the `=`):
 
-   In a deleted organization nobody can delete a monitor, and v0.2.0 checks it again. Its owner restores the organization
+   ```bash
+   grep '^PULSE_ALLOWED_PRIVATE_HOSTS=' .env
+   sed -i 's/^PULSE_ALLOWED_PRIVATE_HOSTS=.*/PULSE_ALLOWED_PRIVATE_HOSTS=erp.internal.acme.test/' .env
+   ```
+
+   v0.2.0 reads it when _Rolling back_, step 3, starts it, and then refuses the monitors there (`blocked`) and new ones (400).
+   Check it after that step: `deploy/release compose exec api printenv PULSE_ALLOWED_PRIVATE_HOSTS` prints the hosts that
+   stay. Undo: the same `sed` with the hosts of the kept line, then `make up`.
+
+   `refused`: v0.2.0 checks it whatever `.env` says. Have the organization delete it while the new version still runs:
+   v0.2.0 does not check a monitor deleted before the rollback. Do not delete it again there, which erases it, nor change its
+   interval, which checks it again. Undo: restore it after step 5, within `PULSE_GRACE_DAYS`.
+
+   In a deleted organization nobody can delete a `refused` monitor, and v0.2.0 checks it again. Its owner restores the organization
    (`POST /me/organizations/<slug>/restore`), deletes the monitor and deletes the organization again, which starts its
    `PULSE_GRACE_DAYS` anew; its checks and alerts run in between. If the owner cannot be reached, either accept that the address
    is checked, or stay on the new version. One past its `purge_after` cannot be restored: `make purge` erases it, for good.

@@ -2786,7 +2786,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0012](docs/adr/0012-latest-check-without-n-plus-one.md) | A monitor's latest check comes from the same query as the monitor | Accepted |
 | [0013](docs/adr/0013-authentication.md) | Email accounts, a signed token per request, and no Django admin | Accepted; replaced in part by 0030 |
 | [0014](docs/adr/0014-ownership.md) | A monitor is looked up together with its owner | Accepted; replaced in part by 0026, 0036 |
-| [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged | Accepted; replaced in part by 0054 |
+| [0015](docs/adr/0015-ssrf-guard.md) | Checks resolve the host themselves and connect only to an address they judged | Accepted; replaced in part by 0054, 0071 |
 | [0016](docs/adr/0016-rate-limiting.md) | A fixed-window rate limit, counted in Redis, applied by DRF throttles | Accepted |
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker | Accepted; replaced in part by 0033 |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them | Accepted |
