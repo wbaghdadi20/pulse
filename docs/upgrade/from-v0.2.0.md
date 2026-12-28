@@ -2,9 +2,10 @@
 
 ## Before upgrading: breaking changes and required actions
 
-**One new required variable, `PULSE_SECRETS_KEY`, and two to remove; alerts no longer go to `PULSE_WEBHOOK_URL`;
-the API is not backward-compatible with v0.2.0 for an installation that sends mail. No planned stop: migrate
-first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one)).**
+**One new required variable, `PULSE_SECRETS_KEY`, and two to remove; alerts no longer go to `PULSE_WEBHOOK_URL`, and
+each webhook receiver needs a change before the upgrade ([Webhook receivers](#webhook-receivers)); the API is not
+backward-compatible with v0.2.0 for an installation that sends mail. No planned stop: migrate first, then the new code
+([DEPLOY.md → Running one](../DEPLOY.md#running-one)).**
 
 ### Configuration
 
@@ -73,7 +74,8 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   ([ADR 0054](../adr/0054-delivery-per-destination.md)). After the upgrade, the owner or an admin of each
   organization creates its destinations ([README → Alert destinations](../../README.md#alert-destinations)):
   until it has one, its alerts go nowhere, and an incident that opened meanwhile is not announced later.
-  [After upgrading](#after-upgrading-who-is-not-alerted-yet) lists the organizations without one. An
+  [After upgrading](#after-upgrading-who-is-not-alerted-yet) lists the organizations without one. What a webhook
+  receiver must change, before the upgrade too, is in [Webhook receivers](#webhook-receivers). An
   alert v0.2.0 made and had not sent yet goes to the destinations the organization has when the new version picks it up.
   An incident open across the upgrade gets no ending: its opening went to the old receiver, and no destination was told.
   An organization's deliveries make at most 600
@@ -221,6 +223,168 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 
   EOF
   ```
+
+### Webhook receivers
+
+**A receiver written for v0.2.0 refuses everything v0.3.0 sends: the signature is new, and so is the secret**
+([ADR 0074](../adr/0074-standard-webhooks.md)). The old signature goes without notice: a v0.2.0 receiver needs
+the new secret at this upgrade in any case. Read these notes before each later upgrade too: until 1.0.0 they are where a
+change that breaks a receiver is announced; from 1.0.0 on it is announced at least 90 days and one release before
+([README → Receiving alerts](../../README.md#receiving-alerts), _What may change_). Whoever runs a receiver makes these
+changes; the first two steps come before the upgrade. An installation built from untagged `main` follows
+[its own steps](#an-installation-built-from-untagged-main) instead.
+
+1. **Before: teach it the new requests, and keep the old check.** A request with a `webhook-signature` header is
+   v0.3.0's: check it with the new secret only. One without is v0.2.0's: check it with `PULSE_WEBHOOK_SECRET` only.
+   [The signature](#the-signature) has both in one function, and the id by which to drop repeats of each. The other
+   changes to accept are listed below. A firewall in front of it that matches v0.2.0's `User-Agent` needs the new one
+   too.
+2. **Before, if it is on a private address:** the operator adds its host to `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS`
+   in `.env`. v0.2.0 called any address; without the entry v0.3.0 refuses to make the destination (400). The list is one
+   for the whole installation: an owner or admin of any organization can then send to that host. Never put `api`,
+   `postgres` or `redis` on it ([CONFIGURATION.md](../CONFIGURATION.md)).
+3. **Right after: an owner or admin makes the destination.** An incident that opens before that is announced to nobody,
+   then or later. Their second factor must be set up first ([README → Quick start](../../README.md#quick-start), step
+   8). From any machine with `curl` and `python3`, log in with the password and a code:
+
+   ```bash
+   PULSE=https://pulse.example.com
+   CHALLENGE=$(curl -s -X POST $PULSE/login -H 'Content-Type: application/json' \
+     -d '{"email": "you@example.com", "password": "<your password>"}' \
+     | python3 -c 'import sys, json; print(json.load(sys.stdin)["challenge"])')
+   CODE=<the 6 digits the app shows>
+   TOKEN=$(curl -s -X POST $PULSE/login/mfa -H 'Content-Type: application/json' \
+     -d "{\"challenge\": \"$CHALLENGE\", \"code\": \"$CODE\"}" \
+     | python3 -c 'import sys, json; print(json.load(sys.stdin)["access_token"])')
+   ```
+
+   Within 5 minutes of that login (later the answer is 403 `reauth_required`: log in again), with your organization's
+   slug for `acme` and the receiver's URL:
+
+   ```bash
+   curl -s -X POST $PULSE/t/acme/destinations/ -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"name": "Alert receiver", "type": "webhook", "url": "https://hooks.example.com/pulse/acme"}' \
+     | python3 -m json.tool
+   ```
+
+   The answer holds the destination's `id` and its `secret`, this once: store the secret in the receiver at once. An
+   alert sent before the receiver has it is refused with 401 and sent again for 30 minutes
+   (`PULSE_DELIVERY_RETRY_MINUTES`). A receiver that several organizations share gets one secret from each: give each
+   destination a URL of its own, so the receiver knows which secret to check with. Beside the secret, store the
+   organization's id, `organization_id` in the answer of
+   `curl -s $PULSE/t/acme/ -H "Authorization: Bearer $TOKEN"`: a request signed with one organization's secret may only
+   speak of that organization. Undo: the same `curl` with
+   `-X DELETE` on `$PULSE/t/acme/destinations/<id>/` and no `-d`.
+4. **After: test it**, with the `id` of step 3 for `<id>`:
+
+   ```bash
+   curl -i -X POST $PULSE/t/acme/destinations/<id>/ping/ -H "Authorization: Bearer $TOKEN"
+   ```
+
+   It answers `202`, and the receiver gets a `ping`. Making the destination already sent one, which the receiver refused
+   if it did not have the secret yet: `health` in `GET /t/acme/destinations/<id>/` then says `failing` until this one is
+   taken. Nothing to undo.
+5. **Once you will not roll back:** remove the old check and the old secret. Until then a captured v0.2.0 request still
+   passes the check, and only the ids the receiver remembers stop it. After a rollback v0.2.0 signs with
+   `PULSE_WEBHOOK_SECRET` again.
+
+What changed in a request:
+
+| | v0.2.0 | v0.3.0 |
+| --- | --- | --- |
+| Sent to | `PULSE_WEBHOOK_URL`, for every organization | each webhook destination of the organization |
+| Signed with | `PULSE_WEBHOOK_SECRET` | the destination's own secret |
+| Signature | `X-Pulse-Signature`, over the body | `webhook-signature`, over the id, the time and the body ([The signature](#the-signature)) |
+| `webhook-id` header | none: drop a repeat by `organization_id` and `alert_id` | the delivery's id, the same on every attempt: drop a repeat by it |
+| `webhook-timestamp` header | none | when this attempt was sent, unix seconds |
+| `User-Agent` header | `python-httpx/<version>` | `Pulse-Webhook`: to filter by, no proof of anything |
+| `event` | `incident.opened`, `incident.resolved` | also `incident.closed` (the monitor was deleted: end the alert as for `incident.resolved`; `downtime_seconds` is null) and `ping` (a test: answer 2xx and do nothing) |
+| Fields of every event | | `version`, `event_id`, `occurred_at`, `delivery_id` and `attempt` are new |
+| Fields of an incident's event | | three more, `closed_reason`, `incident_state` and `fallback`; none is gone or renamed |
+| An `incident.opened` sent again after the incident ended | `resolved_at` and `downtime_seconds` were filled in | both stay null; `incident_state` says `resolved` or `closed` |
+| Fields of a `ping` | | those of every event, `organization_id`, `organization`, `destination_id` and `sent_at`: no monitor and no incident |
+| Answers 400, 405, 410, 413, 415, 422 and redirects | sent again, 5 attempts in all | final: never sent again by itself. Answer 503 for "not now" |
+| Other answers than 2xx, or none in time | 5 attempts in all | sent again for 30 minutes (`PULSE_DELIVERY_RETRY_MINUTES`) |
+
+Accept fields and `event` values you do not know: more may be added. Every field:
+[README → Alerts](../../README.md#alerts).
+
+#### The signature
+
+v0.3.0 signs as [Standard Webhooks](https://www.standardwebhooks.com/) says, so a library of that name checks it, with
+the destination's `secret` as answered. In Python (`pip install standardwebhooks`), a receiver that takes both
+releases during the upgrade:
+
+```python
+import hashlib
+import hmac
+import json
+
+from standardwebhooks import Webhook
+
+
+def received(headers, raw_body, old_secret, new_secret, organization_id):
+    """The alert and the id to drop its repeats by; an exception for a request to refuse
+    with 401. No new secret yet: None. `organization_id`: whose secret the new one is."""
+    if "webhook-signature" in headers:
+        if not new_secret:
+            raise ValueError("no secret yet")
+        alert = Webhook(new_secret).verify(raw_body, dict(headers))
+        if alert["organization_id"] != organization_id:
+            raise ValueError("another organization's alert")
+        return alert, headers["webhook-id"]
+    if not old_secret:
+        raise ValueError("no old secret")
+    expected = hmac.new(old_secret.encode(), raw_body, hashlib.sha256).hexdigest()
+    given = headers.get("X-Pulse-Signature", "")
+    if not hmac.compare_digest(expected.encode(), given.encode()):
+        raise ValueError("bad signature")
+    alert = json.loads(raw_body)
+    # Only the body is signed here: never take the id from a header.
+    if "alert_id" not in alert:  # a test, which v0.2.0 never sends
+        return alert, alert["delivery_id"]
+    return alert, f"{alert['organization_id']}/{alert['alert_id']}"
+```
+
+`headers` ignores the case of names, as every web framework's do; `raw_body` is the bytes received, before any parsing.
+The organization is compared for the new requests only: v0.2.0 signs every organization's alerts with one secret, so
+its signature cannot say whose alert it is.
+An alert the old release sent and the new one sends again, because no 2xx came back before the upgrade, has another id
+the second time: the receiver takes both. For another language, or without the
+library: [README → Receiving alerts](../../README.md#receiving-alerts).
+
+#### An installation built from untagged `main`
+
+It already has destinations. They stay, with their secrets, but the old check there uses the destination's secret, and
+the libraries misread how that secret is written. The receiver needs **two** spellings of it:
+
+1. **Before:** keep the secret as it was given, for the old check: that check uses its text as it is, `whsec_` included.
+   The new check needs the same secret in standard base64: after `whsec_`, every `-` becomes `+` and every `_` becomes
+   `/`, and `=` goes at the end. Store the organization's id beside it, as step 3 above says. With `received` from
+   above, this takes both releases:
+
+   ```python
+   def in_standard_base64(secret):
+       text = secret.removeprefix("whsec_").rstrip("=")
+       return "whsec_" + text.replace("-", "+").replace("_", "/") + "="
+
+
+   def received_from_main(headers, raw_body, secret, organization_id):
+       alert, repeat_id = received(
+           headers, raw_body, secret, in_standard_base64(secret), organization_id
+       )
+       if alert["organization_id"] != organization_id:
+           raise ValueError("another organization's alert")
+       return alert, repeat_id
+   ```
+
+   It compares the organization for the old requests too: on `main` each destination has its own secret, so whoever
+   holds one organization's could otherwise sign an alert that names another. The old requests of `main` have a
+   `webhook-id` too, but their signature does not cover it: `received` takes the id from the body. A destination made
+   after the upgrade needs nothing else: its secret comes out of the rewriting as it was.
+2. **After:** test it, `POST /t/<slug>/destinations/<id>/ping/`.
+3. **Once you will not roll back:** remove the old check, and store the secret in standard base64 only.
 
 ### Deployment
 

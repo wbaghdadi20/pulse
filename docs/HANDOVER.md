@@ -176,7 +176,6 @@ section that names a ticket says what is missing until it is built.
 
 | Plan | Title |
 | --- | --- |
-| 35 | Signed time and payload version |
 | 37 | Secret rotation, planned and immediate |
 | 39 | Metrics |
 | 41 | Fair checking between organizations |

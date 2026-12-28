@@ -3,9 +3,10 @@
     PUT  /inboxes/<name>         register an inbox: {"secrets": ["whsec_..."]}, one
                                  or two (a secret being replaced, and its successor)
     POST /hooks/<name>           a webhook destination's delivery: 404 for an unknown
-                                 inbox, 401 unless signed with one of its secrets; a
-                                 webhook-id already stored is answered 200
-                                 {"duplicate": true} and not stored again
+                                 inbox, 401 unless signed with one of its secrets
+                                 and within the replay window; a delivery already
+                                 stored is answered 200 {"duplicate": true} and not
+                                 stored again
     POST /inboxes/<name>/answer  {"status": 200|500|503}: what the inbox answers
                                  after verifying, to make a receiver fail on purpose
     POST /slack/services/<team>/<channel>/<token>
@@ -15,19 +16,28 @@
     GET  /                       everything received, newest first; ?inbox=<name>
                                  for one inbox
 
-Inboxes and the webhook-ids each has seen are kept in a JSON file
+Inboxes and the delivery ids each has seen are kept in a JSON file
 (CATCHER_DATA, on the catcher-data volume), so a restart keeps them.
 
-Pulse signs the exact bytes it sends with HMAC-SHA256 over the destination's secret
-and puts the hex digest in X-Pulse-Signature. The catcher recomputes it over the
-raw body it received with each secret of the inbox, so any change in transit, or a
-sender without the secret, is rejected before anything is stored.
+Pulse signs as Standard Webhooks says: `<webhook-id>.<webhook-timestamp>.<body>`, the
+exact bytes it sends, with HMAC-SHA256 and the bytes the destination's secret stands
+for, and puts `v1,<base64>` in webhook-signature. The catcher recomputes it over what it
+received with each secret of the inbox, then refuses a timestamp more than
+CATCHER_REPLAY_WINDOW_S (300) from its clock, so a change in transit, a sender without
+the secret or a request replayed later is rejected before anything is stored.
+
+CATCHER_BODY_SIGNATURES=1 also takes the signature of releases before this format, the
+bare hex digest of the body in X-Pulse-Signature: the release drill runs the previous
+release against this catcher (.github/compat_drill.sh).
 """
 
+import base64
 import hashlib
 import hmac
 import json
 import os
+import re
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,13 +46,17 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
-SIGNATURE_HEADER = "X-Pulse-Signature"
 ID_HEADER = "webhook-id"
+TIMESTAMP_HEADER = "webhook-timestamp"
+SIGNATURE_HEADER = "webhook-signature"
+BODY_SIGNATURE_HEADER = "X-Pulse-Signature"
+REPLAY_WINDOW_S = int(os.environ.get("CATCHER_REPLAY_WINDOW_S", "300"))
+BODY_SIGNATURES = os.environ.get("CATCHER_BODY_SIGNATURES") == "1"
 DATA = Path(os.environ.get("CATCHER_DATA", "/data/catcher.json"))
 
 app = FastAPI(title="catcher")
 received: list[dict[str, Any]] = []
-# name -> {"secrets": [...], "status": 200, "seen": [webhook-id, ...]}
+# name -> {"secrets": [...], "status": 200, "seen": [delivery id, ...]}
 inboxes: dict[str, dict[str, Any]] = {}
 
 
@@ -110,31 +124,76 @@ def answer_with(name: str, given: AnswerIn) -> dict[str, int]:
     return {"status": given.status}
 
 
+def key_of(secret: str) -> bytes | None:
+    """The bytes a `whsec_` secret stands for, in base64 or, as Pulse first wrote them, in
+    URL-safe base64 without padding. None for text that is neither."""
+    text = secret.removeprefix("whsec_").replace("-", "+").replace("_", "/")
+    try:
+        return base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
+    except ValueError:
+        return None
+
+
+def signature(secret: str, signed: bytes) -> str | None:
+    key = key_of(secret)
+    if not key:
+        return None
+    digest = hmac.new(key, signed, hashlib.sha256).digest()
+    return "v1," + base64.b64encode(digest).decode()
+
+
+def matches(expected: str | None, given: str) -> bool:
+    return expected is not None and hmac.compare_digest(
+        expected.encode(), given.encode()
+    )
+
+
+def verify(secrets: list[str], request: Request, body: bytes) -> None:
+    body_signature = request.headers.get(BODY_SIGNATURE_HEADER)
+    if BODY_SIGNATURES and body_signature is not None:
+        verify_body_alone(secrets, body_signature, body)
+        return
+    timestamp = request.headers.get(TIMESTAMP_HEADER, "")
+    message_id = request.headers.get(ID_HEADER, "")
+    signed = f"{message_id}.{timestamp}.".encode() + body
+    given = request.headers.get(SIGNATURE_HEADER, "").split(" ")
+    if not message_id or not any(
+        matches(signature(secret, signed), one) for secret in secrets for one in given
+    ):
+        raise HTTPException(status_code=401, detail="bad signature")
+    if (
+        not re.fullmatch(r"[0-9]{1,12}", timestamp)
+        or abs(time.time() - int(timestamp)) > REPLAY_WINDOW_S
+    ):
+        raise HTTPException(status_code=401, detail="stale timestamp")
+
+
+def verify_body_alone(secrets: list[str], given: str, body: bytes) -> None:
+    if not any(
+        matches(hmac.new(secret.encode(), body, hashlib.sha256).hexdigest(), given)
+        for secret in secrets
+    ):
+        raise HTTPException(status_code=401, detail="bad signature")
+
+
 @app.post("/hooks/{name}")
 async def hook(name: str, request: Request, response: Response) -> dict[str, Any]:
     inbox = inbox_named(name)
     body = await request.body()
-    given = request.headers.get(SIGNATURE_HEADER, "")
-    if not any(
-        hmac.compare_digest(
-            hmac.new(secret.encode(), body, hashlib.sha256).hexdigest(), given
-        )
-        for secret in inbox["secrets"]
-    ):
-        raise HTTPException(status_code=401, detail="bad signature")
+    verify(inbox["secrets"], request, body)
     if inbox["status"] != 200:
         response.status_code = inbox["status"]
         return {"stored": False}
+    try:
+        payload: Any = json.loads(body)
+    except ValueError:
+        payload = body.decode(errors="replace")
     delivery_id = request.headers.get(ID_HEADER)
     if delivery_id is not None:
         if delivery_id in inbox["seen"]:
             return {"stored": False, "duplicate": True}
         inbox["seen"].append(delivery_id)
         save()
-    try:
-        payload: Any = json.loads(body)
-    except ValueError:
-        payload = body.decode(errors="replace")
     received.insert(
         0,
         {
