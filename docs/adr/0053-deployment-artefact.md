@@ -585,7 +585,8 @@ there.
 These are the statistics alone. A backup's `pg_dump` needs 30 MB more while it runs, so with 64 MB the backups fail first,
 from about 750 organizations (computed: 30 MB of statistics and 30 MB), as many as beat's tick bears (ADR 0026).
 Measured 2026-12-27 with 1,000 organizations: 46 MB of statistics; the dump failed 3 of 3 times with 64 MB and passed
-3 of 3 with 256 MB. With 256 MB and the dump, about 4,900 organizations fit (computed).
+3 of 3 with 256 MB. With 256 MB and the dump, about 4,900 organizations fit (computed, if
+the dump's 30 MB does not grow with them: it was measured at 1,000 only).
 
 - When the segment does not fit, a statement fails with `could not resize shared memory segment`, and one of the next
   ones crashes the server. Recovery empties the statistics, and they grow again.
