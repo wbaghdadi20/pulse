@@ -87,11 +87,14 @@ organization level; a lead renames their team. A team's lead puts members in it
 by email and takes them out; the owner and admins do that for anyone and alone
 make or unmake leads; anyone leaves a team. A team may have no lead. The lead of a
 monitor's team, admins and the owner set its contact; the contact steps down. The
-owner hands the organization to an admin, and becomes one.
+owner hands the organization to an admin, and becomes one. The owner and admins remove
+people, only the owner an admin; anyone leaves, the owner only as the last one there,
+which deletes the organization ([ADR 0014](docs/adr/0014-ownership.md), amended
+2026-12-26).
 
 ```mermaid
 flowchart TB
-    admins["<b>Owner and admins</b><br/>[Person]<br/>Every monitor of the organization;<br/>create and delete teams, move monitors,<br/>make leads, put anyone in a team;<br/>invite people, only the owner makes admins<br/>and hands the organization to one;<br/>the API keys and the alert destinations"]
+    admins["<b>Owner and admins</b><br/>[Person]<br/>Every monitor of the organization;<br/>create and delete teams, move monitors,<br/>make leads, put anyone in a team;<br/>invite and remove people, only the owner<br/>makes or removes admins<br/>and hands the organization to one;<br/>the API keys and the alert destinations"]
     lead["<b>Team lead</b><br/>[Person]<br/>Publishes and deletes the team's monitors,<br/>maintenance beyond 24 hours, renames<br/>the team and sets its slow-response<br/>default, puts members in it and takes<br/>them out, sets the monitors' contact"]
     member["<b>Team member</b><br/>[Person]<br/>Creates and changes the team's monitors,<br/>checks now, maintenance up to<br/>24 hours from the window's start;<br/>leaves the team"]
     reader["<b>Member in no team</b><br/>[Person]<br/>Reads every monitor<br/>of the organization, changes none;<br/>steps down as a monitor's contact"]

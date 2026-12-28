@@ -2107,9 +2107,10 @@ Monitor, team, invite, member, ownership, API key, destination and delivery path
 Each `yes` under `/t/<slug>/` is held by `test_a_repeated_request_leaves_the_rows_as_the_first_did`
 (`tests/orgs/test_every_route.py`): it sends the request twice, one after the other, as the
 organization's owner, with one body per route (for a destination also with
-`?confirm=true`), and every row of `public` and of the
-organization's schema is the same after both. The restore of an organization has its own
-(`tests/orgs/test_organization_restore.py`). Neither covers a change somebody else makes in
+`?confirm=true`), and every row of `public` and of the organization's schema is the same
+after both. Leaving is sent by a member, and by an owner who is the last one there. The
+restore of an organization has its own (`tests/orgs/test_organization_restore.py`). Neither
+covers a change somebody else makes in
 between, two requests at the same moment, or what is not a row: a log line, a cached page.
 An API key's requests, a `GET` too, move its `last_used_at`.
 
