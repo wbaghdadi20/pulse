@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 
 from accounts.models import User
 from core.deprecation import ATTRIBUTE, Deprecation, deprecated, deprecated_parameters
+from core.openapi import PulseSchemaGenerator
 from monitors.views import MonitorDetailView
 from orgs.views import MyOrganizationsView
 from tests.conftest import client_with_key, create_api_key, membership_of, token_for
@@ -173,6 +174,60 @@ def test_the_schema_marks_it_deprecated_with_its_sunset():
     assert operations["patch"]["deprecated"] is True
     assert "x-sunset" not in operations["patch"]
     assert getattr(Old.get, ATTRIBUTE) == getattr(Old.delete, ATTRIBUTE) == NOTICE
+
+
+class Unannounced(APIView):
+    @extend_schema(request=None, responses={204: None}, deprecated=True)
+    def get(self, request: Request) -> Response:
+        return Response(status=204)
+
+    @extend_schema(
+        request=None, responses={204: None}, extensions={"x-sunset": "2027-01-05"}
+    )
+    def delete(self, request: Request) -> Response:
+        return Response(status=204)
+
+    @extend_schema(
+        request=None, responses={204: None}, extensions={"x-sunset": "2027-01-05"}
+    )
+    @deprecated(since=date(2027, 1, 4), sunset=date(2027, 6, 1), link=LINK)
+    def put(self, request: Request) -> Response:
+        return Response(status=204)
+
+
+def not_through_the_helper(generator: SchemaGenerator) -> list[str]:
+    """The operations whose schema says deprecated, or a sunset, that
+    core.deprecation did not give them: their answers would carry no such header, and
+    nothing would hold the 90 days."""
+    schema = generator.get_schema(request=None, public=True)
+    found = []
+    for route, _, method, view in generator._get_paths_and_endpoints():
+        # Not there: a route left out of the schema (/schema, /docs).
+        operation = schema["paths"].get(route, {}).get(method.lower(), {})
+        notice = getattr(getattr(view, method.lower()), ATTRIBUTE, None)
+        sunset = notice.sunset.isoformat() if notice and notice.sunset else None
+        if (operation.get("deprecated", False), operation.get("x-sunset")) != (
+            notice is not None,
+            sunset,
+        ):
+            found.append(f"{method} {route}")
+    return found
+
+
+def test_a_deprecation_written_without_the_helper_is_found():
+    generator = SchemaGenerator(
+        patterns=[path("old", Old.as_view()), path("bare", Unannounced.as_view())]
+    )
+
+    assert sorted(not_through_the_helper(generator)) == [
+        "DELETE /bare",
+        "GET /bare",
+        "PUT /bare",
+    ]
+
+
+def test_every_deprecated_operation_goes_through_the_helper():
+    assert not_through_the_helper(PulseSchemaGenerator()) == []
 
 
 def test_before_its_removal_is_decided_there_is_no_sunset(api, monitor, monkeypatch):
