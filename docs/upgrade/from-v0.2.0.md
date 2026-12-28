@@ -152,6 +152,9 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
 - **A request's body is read as UTF-8 only** (the same ADR). One whose `Content-Type` names another charset, such as
   `application/json; charset=iso-8859-1`, is now a `400`: send UTF-8, and `charset=utf-8` or no charset. One nested
   more than 100 levels deep is a `400` too; Pulse's deepest has 3.
+- **The schema's `400` of an operation that takes a body is `BadRequest`** (the same ADR): messages per field, or
+  `{"detail": "<message>"}` when the body could not be read. Pulse always answered both; the schema had only the first.
+  Generate your client again, and read both.
 - **`assertions` take at most 2,048 bytes** ([ADR 0023](../adr/0023-json-assertions.md)), all keys and values together, as
   the API answers them (compact JSON in UTF-8); v0.2.0 had no limit but 20 keys. Creating a monitor with more, or sending
   more in a `PATCH`, is now a 400. A monitor stored with more keeps them, is checked as before, and any other field can be

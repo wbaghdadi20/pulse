@@ -61,12 +61,12 @@ still to come, and each needs documenting when it is built.
 
 - drf-spectacular builds the schema. `core/openapi.py` holds what every operation
   shares: the error answers in Pulse's real shapes (`{"<field>": ["<message>"]}` for
-  a 400, `{"detail": "<message>"}` otherwise), the token's errors and headers, and
+  a 400, `{"detail": "<message>"}` otherwise and for a body that could not be read), the token's errors and headers, and
   the generator. `orgs/openapi.py` adds the `slug` parameter and the 404 of every
   `/t/<slug>/` operation. Each app's `openapi.py` documents its views; each view
   method carries its decorator. The answers views build as dicts are described by
   serializers that shape nothing.
-- Each operation lists the errors it can answer. 405, 415 and 500 can come from
+- Each operation lists the errors it can answer. 405, 413, 415 and 500 can come from
   any of them and are described once, in the API's description
   (`config/api_description.py`).
 - `config/urls_schema.py` is the URLconf the schema is built from: the public routes,
@@ -82,7 +82,8 @@ still to come, and each needs documenting when it is built.
   status; a `oneOf` without a discriminator becomes `anyOf` (the two kinds of
   monitor page overlap, and `oneOf` would call a limit/offset page invalid); every
   field of a model that answers refer to is required, since Pulse always sends it;
-  models nothing refers to are dropped.
+  models nothing refers to are dropped; the 400 of an operation that takes a body is
+  `BadRequest`, either of the two shapes.
 - `/schema`, `/docs` and `/redoc` need no token and read none. They count against
   the per-address rate limit. Errors and `OPTIONS` answer JSON, as elsewhere.
 - WhiteNoise serves `/static/` right after `SecurityMiddleware`, without
@@ -181,6 +182,16 @@ leaves room: Pulse's deepest body has 3 levels (`expected_status`).
 with any charset the request named, and the time some take grows with the square of the size: 0.37 s for 64 KiB. Another
 charset is now a 400, as DRF's own is for one it refuses, and not a 415, its answer to a body that is not JSON.
 `utf-8` and `utf8` are read, in any case.
+
+**The answer's shape.** A body that cannot be read has no field to name, so its 400 is `{"detail": "<message>"}`, as
+malformed JSON's always was; but the schema gave every 400 as messages per field, and a Python client generated from it
+(openapi-python-client) raised a `TypeError` in place of the message.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Answer `{"detail": ["<message>"]}` | the schema stays | changes malformed JSON's answer, which clients read as text; `detail` looks like a field |
+| An optional `detail` text inside `FieldErrors` | one model | in TypeScript it contradicts the type of every other key: the field cannot be read as text |
+| **Either shape, `BadRequest`** (chosen) | the Python and TypeScript clients generated from it read both | a client tells the two apart |
 
 Django also used that charset for the query string, before any error handler is there: one that is no text encoding,
 with any query, was a bare 500 from gunicorn. A URL has no charset but UTF-8, so `config/wsgi.py` gives Django a request

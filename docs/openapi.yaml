@@ -122,7 +122,6 @@ info:
       A JSON body that does not parse, is not in UTF-8 or nests more than 100 levels
       deep is the one 400 in the other shape:
       `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
-    - `413`: the body is over 64 KiB, which no valid request reaches.
     - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
       password with `POST /reauth`), `invalid_password`, `role_not_allowed` (your
       roles do not allow this change), `mfa_required` or `mfa_enrollment_required`
@@ -133,11 +132,13 @@ info:
       "limit": "max_api_keys", "value": 50}`.
     - Every other error: `{"detail": "<message>"}`.
 
-    Each operation lists the errors it can answer. Three can come from any of them and
+    Each operation lists the errors it can answer. Four can come from any of them and
     are written only here:
 
     - `405` `{"detail": "Method \"PUT\" not allowed."}`, with the methods allowed in
       `Allow`.
+    - `413` `{"detail": "The request body is over 64 KiB."}`: on an endpoint that takes a
+      body; no valid request comes near.
     - `415`
       `{"detail": "Unsupported media type \"application/x-www-form-urlencoded\" in request."}`:
       on an endpoint that takes a body, one that is not JSON, such as a form (what
@@ -384,7 +385,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 ReservedSlug:
                   value:
@@ -406,6 +407,10 @@ paths:
                     slug:
                     - Not allowed with invite_token.
                   summary: organization with invite
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: A field is missing or refused, the password too weak among
             them; the invite does not work; or `organization_name` or `slug` was sent
             with `invite_token`.
@@ -528,13 +533,17 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 NotAnEmail:
                   value:
                     email:
                     - Enter a valid email address.
                   summary: not an email
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: A field is missing or not an email, or `recovery_proof` is
             blank or too long.
         '401':
@@ -645,13 +654,17 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 NotACode:
                   value:
                     code:
                     - Enter the 6 digits your app shows, or a recovery code.
                   summary: not a code
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: A field is missing, or `code` is neither 6 digits nor a recovery
             code.
         '401':
@@ -763,13 +776,17 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Missing:
                   value:
                     refresh_token:
                     - This field is required.
                   summary: missing
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: The refresh token is missing, blank, or too long to be one.
         '401':
           content:
@@ -851,7 +868,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Missing:
                   value:
@@ -863,6 +880,10 @@ paths:
                     code:
                     - Required for an account with a second factor.
                   summary: code missing
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: The password is missing, blank, or too long to be one; or the
             account has a second factor and `code` is missing or is no code.
         '401':
@@ -983,13 +1004,17 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 NotAnEmail:
                   value:
                     email:
                     - Enter a valid email address.
                   summary: not an email
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: The email is missing, not an email, or too long.
         '404':
           content:
@@ -1050,7 +1075,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 LinkNotValid:
                   value:
@@ -1062,6 +1087,10 @@ paths:
                     password:
                     - This password is too common.
                   summary: weak password
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: A field is missing or too long, the link does not work, or
             the password is too weak.
         '404':
@@ -1729,7 +1758,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 WrongCode:
                   value:
@@ -1741,6 +1770,10 @@ paths:
                     code:
                     - Enter the 6 digits your app shows.
                   summary: not a code
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: The code is missing, not 6 digits, or not the one the app shows
             now.
         '401':
@@ -2166,13 +2199,17 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 NotValid:
                   value:
                     token:
                     - This invite is not valid.
                   summary: not valid
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: The token does not work, whatever the reason; or it is missing.
         '401':
           headers:
@@ -2733,7 +2770,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 BadEmail:
                   value:
@@ -2745,6 +2782,10 @@ paths:
                     role:
                     - '"owner" is not a valid choice.'
                   summary: owner
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: 'The email or the role is missing or refused; `owner` among
             them: ownership moves only by a transfer.'
         '401':
@@ -3453,7 +3494,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Owner:
                   value:
@@ -3465,6 +3506,10 @@ paths:
                     role:
                     - Only a transfer of ownership makes or unmakes an owner.
                   summary: the owner
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: The role is missing or refused, or this is the owner.
         '401':
           headers:
@@ -3957,7 +4002,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Missing:
                   value:
@@ -3969,6 +4014,10 @@ paths:
                     membership_id:
                     - Ownership goes only to another active admin of this organization.
                   summary: not an admin
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: '`membership_id` is missing or not a number, or it is not another
             active admin of this organization: a member, yourself, someone whose account
             is gone, or no member here answer the same.'
@@ -4675,7 +4724,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 NoTeamId:
                   value:
@@ -4750,6 +4799,10 @@ paths:
                       non_field_errors:
                       - Expect at least one class or code.
                   summary: expected status empty
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: A field is refused. Every field refused on its own is named
             at once; `timeout_s` is compared with `interval_s`, `degraded_latency_ms`
             with `timeout_s`, and `team_id` with the organization's teams, only once
@@ -5342,7 +5395,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 IntervalAboveADay:
                   value:
@@ -5402,6 +5455,10 @@ paths:
                       non_field_errors:
                       - Expect at least one class or code.
                   summary: expected status empty
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: 'A field is refused. Every field refused on its own is named
             at once; `timeout_s` is compared with `interval_s`, and `degraded_latency_ms`
             with `timeout_s`, only once the fields are valid: the refusal is on `degraded_latency_ms`,
@@ -5985,7 +6042,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 NoTeamId:
                   value:
@@ -6002,6 +6059,10 @@ paths:
                     team_id:
                     - No team of this organization has this id.
                   summary: unknown team
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: '`team_id` is missing, not a number, or no team of this organization
             has it.'
         '401':
@@ -6207,7 +6268,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Both:
                   value:
@@ -6229,6 +6290,10 @@ paths:
                     email:
                     - No active member of this organization has this email.
                   summary: no member with email
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: 'Both or neither of `contact_id` and `email` were sent, one
             is malformed, or it names no active member of this organization: another
             organization''s, one whose account is gone and nobody answer the same.'
@@ -7317,7 +7382,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 CauseTooLong:
                   value:
@@ -7329,6 +7394,10 @@ paths:
                     kind:
                     - '"saturation" is not a valid choice.'
                   summary: unknown kind
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: '`cause` is longer than 255 characters, or `kind` is neither
             `availability` nor `latency`.'
         '401':
@@ -8706,7 +8775,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Missing:
                   value:
@@ -8723,6 +8792,10 @@ paths:
                     name:
                     - Ensure this field has no more than 100 characters.
                   summary: too long
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: '`name` is missing, blank, or longer than 100 characters.'
         '401':
           headers:
@@ -9057,7 +9130,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Blank:
                   value:
@@ -9079,6 +9152,10 @@ paths:
                     availability_target:
                     - Ensure this value is greater than or equal to 90.
                   summary: target out of range
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: '`name` is blank or too long, `degraded_latency_ms` is not
             a number from 1 to 29999, or `availability_target` is not a number from
             90 to 99.999 with at most 3 decimals.'
@@ -9413,7 +9490,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 NotAMember:
                   value:
@@ -9435,6 +9512,10 @@ paths:
                     role:
                     - '"admin" is not a valid choice.'
                   summary: not a team role
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: '`email` or `role` is missing or invalid, or no active member
             of this organization has this email: the same answer for an email with
             no account and for another organization''s member''s.'
@@ -9627,7 +9708,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Missing:
                   value:
@@ -9639,6 +9720,10 @@ paths:
                     role:
                     - '"admin" is not a valid choice.'
                   summary: not a team role
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: '`role` is missing or invalid.'
         '401':
           headers:
@@ -10162,7 +10247,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 RoleOfAnotherScope:
                   value:
@@ -10179,6 +10264,10 @@ paths:
                     expires_in_days:
                     - Ensure this value is less than or equal to 365.
                   summary: too long
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: A field is missing or refused; the role is not one of its scope;
             or `team_id` is no team of this organization.
         '401':
@@ -10801,7 +10890,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Blocked:
                   value:
@@ -10838,6 +10927,10 @@ paths:
                     type:
                     - Email is not set up on this Pulse.
                   summary: mail off
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: A field is missing, refused, or does not apply to the type;
             the URL or address is refused; or email is not set up.
         '401':
@@ -11454,7 +11547,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FieldErrors'
+                $ref: '#/components/schemas/BadRequest'
               examples:
                 Blocked:
                   value:
@@ -11491,6 +11584,10 @@ paths:
                     type:
                     - The type of a destination cannot change. Create another one.
                   summary: type cannot change
+                BodyNotRead:
+                  value:
+                    detail: The request body must be in UTF-8.
+                  summary: body not read
           description: A field is refused or does not apply to the type, the URL or
             address is refused, `type` was sent, or `confirm` is not a boolean.
         '401':
@@ -14711,7 +14808,7 @@ components:
       - secret
     Error:
       type: object
-      description: Every error but a 400.
+      description: 'An error with one message: every one but a 400 about fields.'
       properties:
         detail:
           type: string
@@ -17762,6 +17859,12 @@ components:
       - id
       - name
       - role
+    BadRequest:
+      description: Messages per field that was refused, or one `detail` when the body
+        could not be read.
+      anyOf:
+      - $ref: '#/components/schemas/FieldErrors'
+      - $ref: '#/components/schemas/Error'
   securitySchemes:
     apiKeyAuth:
       type: http

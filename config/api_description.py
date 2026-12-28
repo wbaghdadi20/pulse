@@ -120,7 +120,6 @@ Every error answer is JSON:
   A JSON body that does not parse, is not in UTF-8 or nests more than 100 levels
   deep is the one 400 in the other shape:
   `{"detail": "JSON parse error - Expecting value: line 1 column 1 (char 0)"}`.
-- `413`: the body is over 64 KiB, which no valid request reaches.
 - A `403` a client can act on also has a `code`: `reauth_required` (confirm your
   password with `POST /reauth`), `invalid_password`, `role_not_allowed` (your
   roles do not allow this change), `mfa_required` or `mfa_enrollment_required`
@@ -131,11 +130,13 @@ Every error answer is JSON:
   "limit": "max_api_keys", "value": 50}`.
 - Every other error: `{"detail": "<message>"}`.
 
-Each operation lists the errors it can answer. Three can come from any of them and
+Each operation lists the errors it can answer. Four can come from any of them and
 are written only here:
 
 - `405` `{"detail": "Method \\"PUT\\" not allowed."}`, with the methods allowed in
   `Allow`.
+- `413` `{"detail": "The request body is over 64 KiB."}`: on an endpoint that takes a
+  body; no valid request comes near.
 - `415`
   `{"detail": "Unsupported media type \\"application/x-www-form-urlencoded\\" in request."}`:
   on an endpoint that takes a body, one that is not JSON, such as a form (what
