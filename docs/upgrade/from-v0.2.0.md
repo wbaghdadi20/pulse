@@ -221,7 +221,9 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   ([OPERATIONS.md → Postgres's own log](../OPERATIONS.md#postgress-own-log)).
 - **No planned stop**: every migration since v0.2.0 works with v0.2.0 running, which CI's `compat` job proves. While
   `make up` replaces the containers, and again on a rollback:
-  - requests to the API fail for about 5 s;
+  - requests to the API and the status pages fail for about 5 s, and for up to 30 s more while a slow request finishes:
+    the old `api` answers what it is working on and takes nothing new. In the same small trial as below: 4 to 6 s with no
+    slow request, 27 to 28 s with one "check now" of 25 s under way;
   - **checks pause**: the old `worker` finishes the checks it is running and starts no other, so the pause lasts as long
     as the slowest of them, up to 80 s, and the new container's start. A check still waiting when its monitor's interval
     is over is not made, so monitors with a short interval miss some. In a small trial, monitors checked every 10 s waited
@@ -234,15 +236,18 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   ends the dump: `backup` logs `dump failed:` and tries again 15 minutes later. At `make up` the dump holds every table:
   `migrate_all` gives up after 5 s, during which requests wait too, with `a lock was not granted within 5000 ms`, and
   `make up` stops before it replaces anything. Dumps start at 02:00 UTC and then every `PULSE_BACKUP_INTERVAL_HOURS` (24
-  if not set), and 15 minutes after one that failed. See them on the host, in Pulse's checkout:
+  if not set), 15 minutes after one that failed, and at once when the `backup` container starts and its last dump failed
+  or is older than that interval. So take one yourself first, on the host, in Pulse's checkout, before
+  `git checkout v0.3.0`, and not in the last minutes before a start time:
 
   ```bash
-  make logs SERVICE=backup
+  make backup
   ```
 
-  Each dump that is over has a line, `dump <file> written` or `dump failed:`, with the time in UTC. A start time that has
-  passed without one means the dump still runs: 25 s for those 4.4 GB. The command follows the log and changes nothing;
-  Ctrl+C leaves it. If `make up` stopped, type it again once the dump is written.
+  It waits for a dump that is running, writes a new one (25 s for those 4.4 GB) and prints `dump <file> written`: then
+  none runs, and there is a dump from just before the upgrade to go back to. Undo: none needed, the dump is deleted with
+  the others after `PULSE_BACKUP_KEEP_DAYS`. `make logs SERVICE=backup` shows the scheduled dumps only, each with a line
+  when it is over (Ctrl+C leaves the log). If `make up` stopped, type it again once the dump is written.
 - **Set `PULSE_LOW_COVERAGE_PERCENT` before the upgrade** if 90 is not what you want, and do not change it until the
   past days are stored: 31 a run, so up to 13 hourly runs for 400 days. Each run uses the value it finds, and a stored
   day keeps it for good ([ADR 0065](../adr/0065-reports-by-time.md), part 4). All are stored once the worker's
@@ -286,13 +291,135 @@ first, then the new code ([DEPLOY.md → Running one](../DEPLOY.md#running-one))
   hours v0.2.0 did (6 s for two days of 500 monitors): measured, their figures can then move a little.
 - **Rolling back to v0.2.0 keeps the new tables and columns**, and v0.2.0 ignores them. What v0.2.0 then does
   with soft-deleted monitors, deleted organizations, emptied destinations and slug holds, and why none of those
-  migrations is unapplied, is in [README → Rolling back](../../README.md#rolling-back).
+  migrations is unapplied, is in [README → Rolling back](../../README.md#rolling-back). It also takes protections away:
+  read the next section before you decide to.
 - **Whoever was removed, left or was deactivated stays out under v0.2.0**, after a rollback and for the moments both
   releases run during an upgrade: their membership no longer names their account
   ([ADR 0014](../adr/0014-ownership.md)). v0.2.0 cannot remove anyone else. To take someone out while it runs, the
   owner makes an admin a member, who still reads, until v0.3.0 runs again.
 - **`make restore-tenant` refuses a dump made before the upgrade**: its shared tables
   differ. `make restore` takes it whole.
+
+### Rolling back to v0.2.0 takes protections away
+
+v0.2.0 knows nothing of what was added since, and `.env` cannot turn it on there. The first five rows were tried on v0.2.0's
+image after a real upgrade and rollback (the third with Azure's address); of the last, only the token was seen, the rest is
+read in its code.
+
+| Back on v0.2.0 | What it means |
+| --- | --- |
+| **Sign-up is open** | `PULSE_SIGNUP=closed` is not read: whoever reaches `POST /signup` gets an account and an organization, whose monitors make Pulse send requests |
+| **No second factor** | a password alone logs in an owner or admin who set one up, and changes everything: it invited an admin and made an API key. So does a session they opened before setting it up |
+| **More addresses are checked** | `fec0::/10` and the cloud services listed above under "More addresses are refused": existing monitors on them are checked again, and new ones accepted. It matters where Pulse runs inside one of those clouds |
+| **A deleted organization is back** | its members, its API keys and its public status page work again, and so do its checks. A deleted public monitor is on the status page again, but not checked |
+| **"Check now" can stop the API** | two at once on slow targets held every other request for 24 s |
+| No audit log | nothing done meanwhile is in it, then or later |
+| Less is bounded or removed | a check reads an answer of any size, a slow DNS lookup holds the API, an invitation's token is shown to whoever makes it even with mail on, and nothing deleted is purged |
+
+What was ended stays ended: a session logged out, an API key revoked and a person removed or deactivated by the new version were
+refused by v0.2.0 too.
+
+If you cannot accept the first two, do not roll back before steps 2 and 3 below, or stay on the new version and correct the
+fault there. Type the steps on the Pulse host, in the checkout, **before** DEPLOY.md's _Rolling back_, step 1. The commands
+are for the shipped proxy; in a proxy of your own, refuse the same paths. Keep the order: step 1 needs the logins that step 3
+refuses and the deleted organizations that step 4 refuses.
+
+1. Only where Pulse runs on Azure, IBM Cloud or Google Cloud: list the monitors on an address the new version refuses, those of
+   deleted organizations included, as `refused` or `not judged`, the organization, `active` or `deleted`, its public id, the
+   monitor's id and its name (nothing printed: there are none). It looks each monitor's host up once and changes nothing:
+
+   ```bash
+   deploy/release compose exec -T api python manage.py shell -v 0 <<'EOF'
+   import httpx
+   from django.conf import settings
+   from core import ssrf
+   from monitors.models import Monitor
+   from orgs.models import Organization
+
+   allowed = frozenset(settings.PULSE_ALLOWED_PRIVATE_HOSTS)
+   for organization in Organization.objects.any_state().filter(purged_at=None).order_by("id"):
+       state = "deleted" if organization.deleted_at else "active"
+       with organization:
+           for monitor in Monitor.objects.order_by("id"):
+               try:
+                   ssrf.safe_address(monitor.url, allowed_private_hosts=allowed)
+                   continue
+               except ssrf.BlockedAddress:
+                   verdict = "refused"
+               except (OSError, httpx.InvalidURL):
+                   verdict = "not judged"
+               print(verdict, organization.slug, state, organization.public_id, monitor.pk, ascii(monitor.name))
+
+   EOF
+   ```
+
+   `not judged`: its host does not resolve now, and v0.2.0 calls whatever address it gets once it does. Type the list again;
+   one that stays so is deleted like a refused one, or you accept that. If every monitor is, the lookups of `api` fail:
+   repair them first.
+
+   Have the organization delete those on the addresses above while the new version still runs: v0.2.0 does not check a
+   monitor deleted before the rollback. Do not delete it again there, which erases it, nor change its interval, which checks
+   it again. Undo: restore it after step 5, within `PULSE_GRACE_DAYS`.
+
+   In a deleted organization nobody can delete a monitor, and v0.2.0 checks it again. Its owner restores the organization
+   (`POST /me/organizations/<slug>/restore`), deletes the monitor and deletes the organization again, which starts its
+   `PULSE_GRACE_DAYS` anew; its checks and alerts run in between. If the owner cannot be reached, either accept that the address
+   is checked, or stay on the new version. One past its `purge_after` cannot be restored: `make purge` erases it, for good.
+2. Refuse sign-up at the proxy, for a second or two without the proxy:
+
+   ```bash
+   sed -i 's|^\treverse_proxy |\trespond /signup 403\n&|' deploy/Caddyfile
+   deploy/release compose up -d --wait --no-deps --force-recreate proxy
+   ```
+
+   Then, with your host name, from any machine:
+   `curl --silent --output /dev/null --write-out '%{http_code}\n' https://pulse.example.com/signup` prints `403` (`405`:
+   the rule is not in place). It refuses people who sign up with an invitation too; someone who already has an
+   account can still accept one. Undo: step 5.
+3. Refuse new logins too, if passwords alone are not enough for you:
+
+   ```bash
+   sed -i 's|^\treverse_proxy |\trespond /login 403\n&|' deploy/Caddyfile
+   deploy/release compose up -d --wait --no-deps --force-recreate proxy
+   ```
+
+   The same `curl` with `/login` prints `403`. Whoever is logged in stays so, for up to 30 days after their login, and API
+   keys work; nobody else can log in, you included. It does not stop a session opened before its owner set up the factor.
+   Undo: step 5.
+4. Refuse the deleted organizations too, if they must not be served again. This lists them, those whose data the purge has
+   already erased left out (nothing printed: there are none). It changes nothing:
+
+   ```bash
+   deploy/release compose exec -T api python manage.py shell -v 0 <<'EOF'
+   from orgs.models import Organization
+
+   for organization in Organization.objects.any_state().filter(deleted_at__isnull=False, purged_at=None).order_by("id"):
+       print(organization.slug, organization.public_id)
+
+   EOF
+   ```
+
+   For each, with its slug in place of `globex`:
+
+   ```bash
+   sed -i 's|^\treverse_proxy |\trespond /t/globex/* 404\n&|' deploy/Caddyfile
+   deploy/release compose up -d --wait --no-deps --force-recreate proxy
+   ```
+
+   Then `curl --silent --output /dev/null --write-out '%{http_code} %{size_download}\n' https://pulse.example.com/t/globex/status`
+   prints `404 0`. A larger number: the rule is not in place, and Pulse itself answered. Its API, API keys and status page are
+   then not found, as on the new version, but with an empty answer; its checks still run and its alerts still go out. Undo: step 5.
+5. When the new version runs again, take the rules of steps 2 to 4 away. Do it before the next `git checkout` of a release,
+   which would keep them:
+
+   ```bash
+   git checkout deploy/Caddyfile
+   deploy/release compose up -d --wait --no-deps --force-recreate proxy
+   ```
+
+   The `curl` of step 2 then prints `405`. The sessions v0.2.0 opened must give a code again. What was made there stays, so
+   have each organization look through its API keys, invitations and members, and look for new organizations in
+   `make releases`. A deleted organization is refused again by itself; what was made in it is there if its owner restores it.
 
 ## Deprecated
 

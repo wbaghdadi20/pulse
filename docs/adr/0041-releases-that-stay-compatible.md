@@ -359,3 +359,21 @@ When to revisit:
   requests (none today: the 288 commits from v0.2.0 to 2026-12-18 all follow Conventional Commits).
 - A release ships an unmarked break that a marked one let through: narrow the range to the pull request's own
   commits.
+
+## Note 2026-12-28: what a release and a rollback do cost
+
+Option A of _The order of a release_ says "Nothing answers 500, no check is lost". That holds for the migrations. It does
+not hold for the rest of the roll, measured from v0.2.0 and back ([DEPLOY.md, _Tried on_](../DEPLOY.md#tried-on)):
+
+- **Checks are lost while `worker` is replaced.** The old one finishes the checks it is running, up to 80 s, and starts no
+  other. Monitors checked every 10 s waited 17 to 20 s between two checks, and 34 to 36 s when two checks took 20 s.
+- **The API answers nothing while `api` is replaced**: about 5 s, and up to 30 s more while a slow request finishes.
+- **A release that changes the `postgres` or `redis` image restarts them**: for a few seconds some requests answer 500, and
+  a check or an alert may be lost.
+
+And "a rollback is the previous image" means its protections too: what was added since is gone until the next upgrade. The
+upgrade notes of a release say which, and what to do meanwhile
+([v0.2.0's](../upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away)).
+
+The decision stands: the other two options cost more. When to revisit: a customer whose monitors or status page cannot
+miss 35 s at a release; two `api` and two `worker` containers replaced in turn would then be the change to weigh.
