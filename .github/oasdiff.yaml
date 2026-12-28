@@ -1,0 +1,11 @@
+# What CI's compat job calls a break of the API: README, API, Compatibility
+# (docs/adr/0041; tests/test_compat_breaking.py). The levels file takes no comments: it
+# raises what oasdiff only informs of, and lets an answer's enum gain a value.
+deprecation-days-stable: 90
+# A field with a description of its own is an allOf of one $ref: compared as the $ref is.
+flatten-allof: true
+# Every operation is compared: by default one marked draft or alpha is left out.
+stability-level: draft
+# Both files are ours; no $ref is fetched from anywhere.
+allow-external-refs: false
+severity-levels: oasdiff-levels.txt

@@ -537,7 +537,7 @@ jobs:
           cache-dependency-path: requirements*.txt
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
 
       - name: The last release (baseline)
         id: baseline
@@ -545,11 +545,7 @@ jobs:
           COMPAT_BASELINE: ${{ inputs.baseline }}
         run: python .github/compat_baseline.py >> "$GITHUB_OUTPUT"
 
-      - name: API changes break no client (oasdiff)
-        if: steps.baseline.outputs.tag != ''
-        env:
-          TAG: ${{ steps.baseline.outputs.tag }}
-          BREAKING_ALLOWED: ${{ steps.baseline.outputs.breaking_allowed }}
+      - name: Get oasdiff
         run: |
           archive="oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz"
           curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
@@ -557,16 +553,29 @@ jobs:
           echo "$OASDIFF_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" oasdiff
+
+      - name: The rules catch what README calls breaking (oasdiff)
+        env:
+          OASDIFF: ${{ runner.temp }}/bin/oasdiff
+        run: pytest tests/test_compat_breaking.py
+
+      - name: API changes break no client (oasdiff)
+        if: steps.baseline.outputs.tag != ''
+        env:
+          TAG: ${{ steps.baseline.outputs.tag }}
+          BREAKING_ALLOWED: ${{ steps.baseline.outputs.breaking_allowed }}
+        run: |
           git show "$TAG:docs/openapi.yaml" > "$RUNNER_TEMP/base.yaml"
-          # Both files are ours; no $ref is fetched from anywhere.
-          oasdiff="$RUNNER_TEMP/bin/oasdiff breaking $RUNNER_TEMP/base.yaml docs/openapi.yaml --deprecation-days-stable 90 --allow-external-refs=false"
+          # Named, so that no configuration file elsewhere in the checkout is read.
+          oasdiff="$RUNNER_TEMP/bin/oasdiff breaking $RUNNER_TEMP/base.yaml docs/openapi.yaml --config .github/oasdiff.yaml"
           $oasdiff --format text
-          # A commit marked breaking or a new version line lets a break through;
+          # A warning is a change oasdiff cannot judge: it fails too. A commit marked
+          # breaking or a new version line lets a break through;
           # the notice below holds anyway.
           if [ "$BREAKING_ALLOWED" = true ]; then
             $oasdiff --format githubactions
           else
-            $oasdiff --format githubactions --fail-on ERR
+            $oasdiff --format githubactions --fail-on WARN
           fi
           python .github/compat_removals.py "$RUNNER_TEMP/base.yaml" docs/openapi.yaml
 
