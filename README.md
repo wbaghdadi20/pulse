@@ -2593,7 +2593,8 @@ Webhook body, for example:
 ```
 
 `incident_kind` is `availability` or `latency` (_Slow responses_), and `cause`
-is what Pulse wrote when it opened the incident. `downtime_seconds`, `null` in
+is why it opened: Pulse's words, or, for an incident opened by hand, that person's
+text, which can be empty. `downtime_seconds`, `null` in
 an `opened` alert, is how long the incident lasted, for either kind: for a
 latency incident, how long the monitor was slow; for an intermittent fault, how
 long until it was steady again, not how long it was down. Its name stays until the
