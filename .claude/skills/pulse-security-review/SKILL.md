@@ -32,7 +32,7 @@ the finding classes and evidence (`../pulse-review/references/classification.md`
 ## Writing it
 
 `<skills>/pulse-review/scripts/new-review --task <task> --kind security --sha <sha> --base <base> --pr "#N (topic)" \
---verdict "<approve|changes needed|blocked>" --body - <<'EOF'`, the body with its "Threat areas" section, then `EOF`. A delta: `--kind security-delta
+--verdict "<approve|changes needed|should not proceed|blocked>" --body - <<'EOF'`, the body with its "Threat areas" section, then `EOF`. A delta: `--kind security-delta
 --supersedes <earlier file>`.
 
 ## Verdict

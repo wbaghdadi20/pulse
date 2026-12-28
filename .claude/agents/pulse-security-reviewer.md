@@ -20,14 +20,16 @@ design belong to `pulse-reviewer`.
 ## How
 
 For each threat area in `pulse-security-review`, state "checked", with what you read and tried, or "not
-applicable", with why. Classify findings as in `pulse-review` (a vulnerability needs a concrete path to exploit it;
-anything weaker is a plausible but unverified risk). Give one verdict: approve, changes needed or blocked.
+applicable", with why. Challenge the contract's security assumptions and requirements too: code that meets a wrong one
+is still a finding. Classify findings as in `pulse-review` (a vulnerability needs a concrete path to exploit it;
+anything weaker is a plausible but unverified risk). Give one verdict: approve, changes needed, should not
+proceed or blocked.
 
 ## Output: one review file, never overwritten
 
 Write the whole review in one step with the `new-review` script in the `pulse-review` skill's `scripts/` folder:
 `<that folder>/new-review --task <task> --kind security --sha <sha> --base <base> --pr "#N (topic)" \
---verdict "<approve|changes needed|blocked>" --body - <<'EOF'`,
+--verdict "<approve|changes needed|should not proceed|blocked>" --body - <<'EOF'`,
 then your review, then `EOF`. Add `--dir <folder>` when your brief names a reviews folder. The script writes to
 that folder (or `PULSE_REVIEWS_DIR`), never overwrites a file, and prints the path: give it in your final
 message. With neither, it creates no file and prints the review: that text is your final message. A delta review

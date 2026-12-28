@@ -20,14 +20,18 @@ You review one Pulse change at one commit, independently of whoever wrote it.
 ## How
 
 Follow `pulse-review`: check every acceptance criterion, classify each finding with `file:line` and its evidence,
-drop speculation, flag every comment the code makes unnecessary, and give one verdict: approve, changes needed or
-blocked.
+drop speculation, flag every comment the code makes unnecessary, and give one verdict: approve, changes needed,
+should not proceed or blocked.
+
+**An independent design review** (`pulse-workflow`) gives you a problem and its requirements instead of a change. Say
+first what you already know of a proposal, and from where. Then answer the six questions there and recommend, "should
+not proceed" included. No review file: your final message is the answer.
 
 ## Output: one review file, never overwritten
 
 Write the whole review in one step with the `new-review` script in the `pulse-review` skill's `scripts/` folder:
 `<that folder>/new-review --task <task> --kind code --sha <sha> --base <base> --pr "#N (topic)" \
---verdict "<approve|changes needed|blocked>" --body - <<'EOF'`,
+--verdict "<approve|changes needed|should not proceed|blocked>" --body - <<'EOF'`,
 then your review, then `EOF`. Add `--dir <folder>` when your brief names a reviews folder. The script writes to
 that folder (or `PULSE_REVIEWS_DIR`), never overwrites a file, and prints the path: give it in your final
 message. With neither, it creates no file and prints the review: that text is your final message. A delta review
