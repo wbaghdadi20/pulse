@@ -403,6 +403,11 @@ upgrading_, which is also `docs/upgrade/from-v<the version that runs>.md` in the
 new release's checkout ([from-v0.2.0.md](upgrade/from-v0.2.0.md) for v0.3.0). What
 they ask of `.env` is done in step 2, before step 4 checks it.
 
+Before step 1, with the version that runs: `make backup`. It waits for a dump that is
+running, takes a new one and prints `dump <file> written`, so there is a dump from just
+before the migrations, and none runs during the next steps. Not in the last minutes before
+a dump's start time (step 6). Nothing to undo.
+
 1. `git fetch --tags origin`, then `git checkout v0.3.0`: the release's Compose
    files and `Makefile` (`v0.3.0` stands for the version to run). Undo:
    `git checkout <the version that runs>`.
@@ -474,12 +479,13 @@ they ask of `.env` is done in step 2, before step 4 checks it.
    `public`, the template and every organization while the running version serves
    them, then `up -d --build --wait` replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`
    with the new images, one by one, and waits for each to be healthy. Requests to the API fail while
-   `api` is replaced, for about 5 s, and checks pause while `worker` is: the old one finishes the
-   checks it is running, up to 80 s, and starts no other, so monitors with a short interval miss
-   some. Not while a backup's dump runs, which
+   `api` is replaced, for about 5 s, and for up to 30 s more while a slow request finishes. Checks
+   pause while `worker` is replaced: the old one finishes the checks it is running, up to 80 s, and
+   starts no other, so monitors with a short interval miss some. Not while a backup's dump runs, which
    makes `migrate_all` stop as below: dumps start at 02:00 UTC and then every
-   `PULSE_BACKUP_INTERVAL_HOURS`, and 15 minutes after one that failed; `make logs SERVICE=backup`
-   shows `dump <file> written` when one is over (Ctrl+C leaves the log). Undo: _Rolling back_.
+   `PULSE_BACKUP_INTERVAL_HOURS`, 15 minutes after one that failed, and when `backup` starts after a failed or
+   missed one; `make logs SERVICE=backup` shows `dump <file> written` when one of these is over (Ctrl+C leaves
+   the log), and `make backup` waits for it. Undo: _Rolling back_.
 7. `make deployed`: for `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup`, the image each runs
    and its digest in the registry
    (`api: ghcr.io/<owner>/pulse:v0.3.0@sha256:… ghcr.io/<owner>/pulse@sha256:…`).
@@ -583,6 +589,12 @@ backs it up.
 
 The version before runs on the newer schema, so going back is running it again.
 
+**It also runs without the protections added since.** Back to v0.2.0, anyone can sign up
+whatever `PULSE_SIGNUP` says, a password alone logs in an owner or admin who set up a second
+factor, and addresses refused since are checked again. Read
+[Rolling back to v0.2.0 takes protections away](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away)
+before you decide, and do its steps before step 1.
+
 1. `sed -i 's/^PULSE_VERSION=.*/PULSE_VERSION=<the previous release>/' .env`: its
    `migrate_all` finds nothing to apply (Django ignores the newer migrations it
    does not know). The checkout stays the newer release's. Undo: the same line
@@ -598,7 +610,7 @@ The version before runs on the newer schema, so going back is running it again.
    digests recorded when that release last ran on this host, and stops with
    `cannot be read` on a host that never ran it. Nothing to undo.
 3. `make up`: replaces `api`, `worker`, `deliveries`, `scheduler`, `beat` and `backup` with the previous
-   images; requests to the API fail for about 5 s meanwhile, and checks pause as in _Running one_, step 6. Back to v0.2.0, from before the `scheduler` container, the
+   images; requests to the API fail and checks pause meanwhile, for as long as in _Running one_, step 6. Back to v0.2.0, from before the `scheduler` container, the
    checkout's `compose.yaml` still starts it with the previous image:
    that release's beat queues the tick on the default queue, so `worker` runs it and
    `scheduler` waits, idle. Data
@@ -748,3 +760,5 @@ move keep pulling from the old account's packages and later ones from the new.
 | 2026-12-14 | The developer's machine, Compose 5.6.1, a Compose project of its own, images built from the branch under the overlay's names, ports moved | _The proxy check_ steps 1 to 3 with `PULSE_PROXY_TLS=internal`, and step 4's first machine (the second machine not tried); `deploy-check`'s mode refusal; memory limits, worker concurrency and networks; the proxy reaching only `api`; the stack migrated and started from the overlay, healthy; the `sed` and `echo` edits of `.env` on a copy (mode kept); `git clone --branch` on a tag | not timed |
 | 2026-12-15 | GitHub Actions, the release workflow started by hand on `main` at 5e8a79f (run 49432583367) | A rehearsal (README, _Releases_): `version`, `build` and every `ci` job green on the two candidate images, `promote` and the weekly scan skipped; tags, release pages and `pulse:latest` unchanged; both packages readable without a login; five of the six candidate versions deleted, GitHub refusing the last `pulse-backup` one | not timed |
 | 2026-12-18 | The developer's machine, Docker 29.9.2 (containerd image store), Compose 5.6.1, a Compose project of its own with its api and Postgres ports moved; `registry:2` on `localhost:5055` holding `pulse` and `pulse-backup` built from the branch as v0.3.0 and the real v0.2.0 copied in by digest (`imagetools create --tag`); `release-images.txt` written by `.github/release_notes.py` and served through a `curl` shim; `PULSE_REGISTRY=localhost:5055` | Refused before any Compose call, nothing created or recorded: no asset, a wrong digest in it, the registry's tag moved to another image; a bare `docker compose -f compose.yaml -f compose.release.yaml` refused at interpolation. Then _Running one_ steps 3 to 8 (`verify-release`, `deploy-check`, `preflight`, `up`, `deployed` naming the verified digests, `releases`); `make up` again with the asset unreachable (no request: recorded); the images removed, then pulled again by digest; the hand commands of DEBUGGING.md and RESTORE.md, the latter's `config \| jq` check on a host with no record (the `verified` lines on stderr, `jq` reading Compose's output alone); _Rolling back_ steps 1 to 4 to v0.2.0 (its committed digest, `pulse-backup` v0.3.0's; schemas `0.2.0, ready, newest 0.3.0`), which needed `PULSE_WEBHOOK_URL` and `PULSE_WEBHOOK_SECRET` in `.env`, as _Running one_, step 2 says to keep, and its undo | `verify-release` 5 s, `deploy-check` 2 s, `preflight` 7 s, `up` 17 s, the rollback's `up` 13 s |
+| 2026-12-28 | The developer's machine, Docker 29.9.2, a Compose project of its own, the real v0.2.0 and images built from the branch; `docker compose` typed in place of `make` and `deploy/release` | How long an upgrade from v0.2.0 and a rollback to it stop things. Checks: 10 monitors every 10 s, 2 every 30 s, the longest time between two checks of a 10 s one. API: `/health` asked every 0.1 s, the longest time between two answers. The steps of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) with the shipped proxy, and `make backup` during a dump, which it waited for | Checks: 17 to 20 s with no slow check (2 upgrades, 3 rollbacks), 34 to 36 s with two of 20 s under way (2 and 2). API: 3.8 to 6.4 s with no slow request (2 upgrades, 1 rollback), 26.7 to 27.8 s with a "check now" of 25 s under way (1 upgrade, 2 rollbacks) |
+| 2026-12-28 | The same machine, a Compose project of its own with its ports moved, the real v0.2.0 and images built from the branch as v0.3.0 in a `registry:2`; `deploy/release compose` as printed, its record of verified digests written by hand | The steps of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) typed in one go, 1 to 4, then _Rolling back_ steps 1, 3 and 4 (the commands behind `make`), their undo and step 5: an active and a deleted organization, each with a monitor on Azure's address and one whose host does not resolve. All four were listed and deleted, the second organization restored by its owner for it; v0.2.0 checked none of them; sign-up, logins and the deleted organization answered 403, 403 and an empty 404, and as before after step 5; a deleted monitor was restored | not timed |
