@@ -66,7 +66,8 @@ finish (ADR 0021).
 
 Settled before this record: `GET /ready/pipeline`, apart from `/ready`, so a delivery
 backlog never takes the API out of a load balancer (ADR 0018 amended). Metrics alone, the
-other option, need a scraper, which an installation may not have. What follows is how.
+other option, need a scraper, which an installation may not have (written down here on
+2026-12-28). What follows is how.
 
 ### Where the signals live
 

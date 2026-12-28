@@ -134,20 +134,22 @@ then this record gave the value without its reason.
 
 | Age limit of an unsent delivery | Gives | Costs |
 |---|---|---|
-| 48 hours for a delivery made to wait on purpose, 60 minutes for any other | no late alert after a technical outage | two rules; an outage of two hours loses alerts |
+| 48 hours for a delivery held because its destination is paused, 60 minutes for any other | no late alert after a technical outage | two rules; an outage of two hours loses alerts |
 | **48 hours, whatever the delivery waited for** (chosen) | one rule; an alert outlasts a night or a day of the weekend without Pulse | after a long outage a receiver gets alerts up to two days old |
 
-It is a setting, so that it can be raised during a long outage, and it is read when it is
-used, so that raising it applies to the deliveries already waiting. No measurement stands
-behind 48, and why the setting stops at 168 hours isn't recorded.
+A destination's deliveries cannot be held today, so the refused option's first case does not
+occur. (The hourly limit delays a delivery, for its place in the hour: it holds none back for
+a pause.) The 48 hours are a setting, so that they can be raised during a long outage, and are
+read when they are used, so that raising them applies to the deliveries already waiting. No
+measurement stands behind 48, and why the setting stops at 168 hours isn't recorded.
 
 The design of 2026-11-22 chose the 48 hours together with a "delayed" mark on every late
 alert. What was built on 2026-12-14 is [ADR 0054](0054-delivery-per-destination.md)'s "What a
 message says": more than 2 minutes after the event, Slack's line and a mail say "Sent 7
-minutes after the event.", and each attempt words the incident as it is then. A webhook's
-body has no mark of its own: it carries `incident_state`, the incident's state at the
-attempt, beside the event's own times. The reason recorded: a late alert must not read as a
-current one. Why a webhook got no mark isn't recorded.
+minutes after the event.", and each attempt words the incident as it is then. The reason
+recorded: a late alert must not read as a current one. A webhook's body has no mark, because
+its receiver reads the event's own times (`marked_late`, `notifications/messages.py`); it
+also carries `incident_state`, the incident's state at the attempt.
 
 The two endings were kept apart on 2026-12-10 for what each says: `failed`, the receiver kept
 rejecting the delivery; `expired`, it never got through in time.

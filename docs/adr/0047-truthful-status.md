@@ -33,7 +33,8 @@ last. Pulse's first promise is a truthful status (the product brief): saying
 
 ### The choices settled before this record
 
-Their reasons were written down here on 2026-12-28.
+Their reasons were written down here on 2026-12-28. In the table below, what the chosen
+option costs and what the refused ones give had not been recorded: added that day.
 
 - **`unknown` is a state, never an incident:** nobody knows whether the service is down,
   and an incident would alert people about Pulse, not about their service.

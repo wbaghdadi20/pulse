@@ -60,7 +60,8 @@ target; part 2 judges it.
 
 The bounds are constraints, not settings: a setting cannot move a check
 constraint, and 100 would leave a budget of zero, which part 2 divides by. Below
-90 is outside the range settled before this record, whose reason isn't recorded; a "when to revisit" signal below covers it.
+90 is outside the range settled before this record, whose reason isn't recorded; a
+"when to revisit" signal below covers it.
 
 #### A monitor without a target in a team with one
 
