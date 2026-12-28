@@ -32,6 +32,36 @@ Open the named section, not the whole file (README is over 240 KB):
   (regenerated in the checkout you are changing, then committed).
 - Never use real people's names in code, tests, docs, PRs or commits: alice, carol, acme, globex, or role names.
 
+## Evidence, scale and client promises
+
+- Before recommending a change, explain the current behavior and the failure with a concrete example. Read the
+  implementation and its contracts. Research relevant approaches and adjacent failure modes using primary sources.
+  Compare what each approach gives and costs on Pulse's architecture, workloads and operating budget.
+- Support recommendations with relevant evidence or tests. Label code inspection, test results, simulations,
+  external guidance and assumptions separately. Give the commit, workload and limits of any measurement. When
+  evidence is missing, identify what would settle the question and test it before endorsing an implementation.
+- Before building a change that can affect capacity, work out which resource or limit will bind first and what
+  users will see when it does. Define success criteria before testing. Measure representative load, bursts,
+  dependency failure and recovery, and effects on other organizations. Report per-organization results, queue age,
+  missed or failed work and recovery time where relevant. Keep capacity claims within the tested conditions.
+- Keep client promises explicit and consistent across the README, API docs, upgrade notes and operating docs.
+  Tie each guarantee to a test and state its conditions, limits and failure outcomes. For notifications, distinguish
+  a durable record, an attempt, acceptance by the receiver or mail relay, and receipt by a person. Retries may
+  duplicate a notification. A bounded retry policy cannot guarantee that a receiver accepts it.
+- Prefer established, production-ready open standards when they meet the requirement. Justify a custom protocol
+  and verify interoperability with existing implementations of any standard you adopt.
+- Prefer proven industry patterns over novel designs. Research how mature, relevant production systems solve the same
+  problem, understand why their approaches work, and adopt the simplest established solution that meets Pulse's
+  requirements. Do not reinvent solved problems or import complexity that Pulse's architecture, scale or operating
+  budget does not justify. Explain and support meaningful deviations with evidence.
+- Resolve routine engineering decisions independently using established practices, evidence and testing. Escalate
+  genuine product trade-offs and decisions that materially change client promises, security, compatibility, operating
+  cost or architectural direction. Do not burden the owner with implementation choices when the evidence supports a
+  clear solution.
+- Don't settle for what exists while a real improvement is open. Stop when the realistic alternatives have been
+  compared and the evidence shows that the next gain is too small to measure, would weaken correctness or security, or
+  costs more upkeep than it is worth; write that evidence down.
+
 ## Commands
 
 - `make help` lists the targets. `compose.yaml` fixes the project name to `pulse`, so every `make` target run in
