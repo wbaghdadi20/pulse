@@ -209,6 +209,17 @@ def test_an_active_organization_answers_the_same(acme, alice):
     assert (response.status_code, response.json()) == (404, NOT_FOUND)
 
 
+def test_restored_already_it_answers_the_same_and_changes_nothing(acme, alice):
+    org = deleted_by(alice)
+    assert restore(alice).status_code == 200
+    kept = state_of(org)
+
+    response = restore(alice)
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+    assert state_of(org) == kept
+
+
 @pytest.mark.parametrize(
     ("offset", "restored"),
     [(timedelta(seconds=-1), False), (timedelta(seconds=30), True)],
