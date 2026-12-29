@@ -3958,6 +3958,9 @@ always there.
 
 ### Cutting one
 
+Only from `main`, a fix for an older version included:
+[docs/DEVELOPMENT.md, _Fixing a released version_](docs/DEVELOPMENT.md#fixing-a-released-version).
+
 CI's `compat` job has compared every pull request with the last release: its API
 (oasdiff), its migrations, and its images running on the new schema (_Continuous
 integration_). A release whose API breaks needs the number _Which number_ gives.

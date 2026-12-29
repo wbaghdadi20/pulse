@@ -241,6 +241,84 @@ docker compose exec worker celery -A config inspect registered  # which tasks it
 docker compose exec redis redis-cli llen celery                 # messages waiting in the default queue
 ```
 
+## Branches
+
+`main` always works and can be released at any commit. Every other branch is
+short-lived. How a branch is named and a pull request merged:
+[AGENTS.md, _Git and pull requests_](../AGENTS.md#git-and-pull-requests).
+
+| Branch | For | Ends |
+| --- | --- | --- |
+| `feat/`, `fix/`, `docs/` and the other names of AGENTS.md | one change, cut from `main` | merged when reviewed and green, then deleted |
+| `experiment/<name>` | comparing options or measuring one | never merged. The result goes into the ADR, design or pull request it decides, with the base commit, the workload and the commands, enough to repeat it. The winner is written again as a clean pull request, and the branch is deleted. It holds no real data or secrets: the repository is public, and deleting a branch does not take back what was pushed |
+| `release/X.Y` | a fix for a released version when `main` cannot be released instead (below) | none exists, and Pulse cannot release from one yet |
+
+There is no permanent `develop`, `testing` or release branch.
+
+- **At most three feature pull requests are being merged at a time**: rebased,
+  reviewed again and tried. The others wait, and are rebased when their turn
+  comes. It limits what is being merged, not what is open. Three is a working
+  rule, not a measurement of Pulse.
+- **A feature people can see is tried by the product's owner before the merge**,
+  from its branch.
+- **A change is merged finished.** Rarely, one is merged in parts: what is
+  unfinished stays switched off by a setting whose default is off, and the pull
+  request that finishes it, or the next one, removes the setting.
+
+### Fixing a released version
+
+A fix is released from `main` ([README, _Cutting one_](../README.md#cutting-one)),
+together with whatever was merged before it. A security fix too: it is merged and
+released from `main` at once.
+
+A branch `release/X.Y`, cut from that version's last tag, is only for a fix that
+hosts need while they cannot take `main`, for example because it holds a breaking
+change. The fix goes into `main` first, so that the next release cannot lose it, and
+is then copied to the branch (`git cherry-pick -x`, which names the original commit).
+
+**Pulse cannot release from a branch yet, and nobody tags one**, a branch for 0.2
+included. From v0.3.0 on, `release.yml` refuses such a tag; v0.2.0's does not, and
+would move `latest` back to the older version. Until the list below is built and
+tried with a pre-release, a host that cannot take `main` gets no fix, security
+fixes included:
+
+- **Version pull request**: _Cutting one_, step 1, on the branch: the version,
+  `PREVIOUS_RELEASE`, `docs/openapi.yaml` and the upgrade notes, whose file name
+  `main` uses for its own next release.
+- **`release.yml`**: a tag runs the workflow of its own commit, so the change must be
+  on the branch too. It accepts `main` or the matching `release/X.Y`, nothing else.
+- **Ruleset**: pull requests and green checks are required on `main` only.
+- **`compat`**: on `main` it compares with the newest tag `main` contains, so it does
+  not see a release made on the branch. A fix with a migration stays on `main` only
+  ([ADR 0020](adr/0020-ci-and-releases.md)).
+- **Weekly image scan**: it also takes the newest tag `main` contains, so the
+  branch's release would run unscanned.
+- **Weekly audit** (`pip-audit` and the image scan in `ci.yml`): scheduled runs cover
+  `main` only.
+- **Dependabot**: it proposes updates for `main` only.
+- **`latest`**: `promote` leaves it on the newer release, but the release page would
+  still list it for the fix. Which release GitHub then labels "Latest" is to be checked.
+
+### Why this way
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| **Short branches from `main`, a release branch only on need (chosen)** | one line of history to test, review and release; conflicts stay small while branches are short | `main` has to stay releasable, so every change is finished and reviewed before it merges |
+| A permanent `develop` or `testing` branch beside `main` (git-flow) | a place where features meet before a release | every change is merged and tested twice, and the two branches drift. Its author [now advises](https://nvie.com/posts/a-successful-git-branching-model/) a simpler flow for software delivered continuously, and says git-flow may still fit software that is explicitly versioned or supported in several versions. Pulse is explicitly versioned, but only its newest version gets fixes, so a second permanent branch would have nothing to hold |
+| A branch for every release, kept for fixes, as [Django does](https://docs.djangoproject.com/en/dev/internals/release-process/) | fixes for people who stay on an older version | each fix is copied, tested and released once per supported version. Pulse releases from `main` only, so today only the newest version gets fixes |
+
+[DORA's research](https://dora.dev/capabilities/trunk-based-development/) finds
+better delivery in teams with three or fewer active branches, merged at least
+daily and without code freezes. Pulse has seen the opposite: on 2026-12-29, after
+the freeze for v0.3.0, 30 open pull requests were at least 109 commits behind
+`main`, and 27 of them conflicted (`git merge-tree` of each head with `d386206d`).
+Fixing on `main` first and copying to the release branch is
+[trunk-based development's rule](https://trunkbaseddevelopment.com/branch-for-release/).
+
+**When to revisit:** customers stay on an older version and need fixes for it,
+probably after 1.0.0. Then the list above is built, and how long a version gets
+fixes is decided and published first.
+
 ## Changing the API
 
 **After changing an endpoint** (a route, a field, a status, an error), update its
