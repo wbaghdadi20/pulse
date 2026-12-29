@@ -7,7 +7,8 @@
   and one release of notice for the API, removal decided from measured use), the
   version line (below 1.0 until Pulse is released or handed over), the planned stop
   as the announced fallback, and the template's window; the rest are engineering
-  choices, each with its options below.
+  choices, each with its options below. Since 2026-12-28 the notice is promised from
+  1.0.0 on ([amendment](#amended-2026-12-28-the-notice-starts-with-100)).
 - Amends: [ADR 0026](0026-schema-per-tenant.md) (rule 3: a template up to one
   release ahead of the code is cloned), [ADR 0020](0020-ci-and-releases.md) (the
   `compat` job), [ADR 0028](0028-api-documentation.md) (versioned URLs).
@@ -253,6 +254,9 @@ proved yet: the first pull request after v0.2.0 is tagged does (Known limits).
    90 days after `since`) adds `x-sunset` and `Sunset: <HTTP date>`, and a release
    ships with it before the removal. Never on an error, so a non-member's 404 stays
    an unknown slug's, headers included.
+
+   > Amended on 2026-12-28, [below](#amended-2026-12-28-the-notice-starts-with-100): the notice is
+   > promised from 1.0.0 on.
 4. **Measured cheaply.** Each use by an authenticated caller (a scanner or an
    anonymous 401 is not a client) of a deprecated operation, and of a request
    parameter marked with `core.deprecation.deprecated_parameters(...)`, logs one
@@ -271,6 +275,9 @@ proved yet: the first pull request after v0.2.0 is tagged does (Known limits).
    key on, the deprecation policy holds whatever the number: a version bump signals
    a break, it never replaces the notice. `compat_removals.py` runs whatever the
    version.
+
+   > Amended on 2026-12-28, [below](#amended-2026-12-28-the-notice-starts-with-100): before 1.0.0 a
+   > marked break needs no notice.
 7. **No `/v1/` prefix.**
 
 ## Known limits
@@ -355,7 +362,8 @@ fail `compat`.
 - `compat_baseline.py` prints `breaking_allowed=true` when the version is on a new line, or is still the baseline's
   and a commit is marked, and the run's summary names which: the version, or the first marked commit's short SHA and
   subject.
-- Unchanged: `compat_removals.py` and the deprecation policy hold whatever the mark (B3, B6); `PREVIOUS_RELEASE` is
+- Unchanged: `compat_removals.py` and the deprecation policy hold whatever the mark (B3, B6; replaced on 2026-12-28 by
+  [the amendment below](#amended-2026-12-28-the-notice-starts-with-100) for versions below 1.0.0); `PREVIOUS_RELEASE` is
   still required on a version bump; the migration check and the drill do not read the mark.
 - AGENTS.md, _Git and pull requests_, makes marking a rule: a change that breaks a client or needs an operator's
   action is marked, with a footer saying what to do.
@@ -464,3 +472,48 @@ When to revisit:
   since `compat_removals.py` holds the 90 days by itself.
 - oasdiff is updated: run `tests/test_compat_breaking.py` with the new binary, and read `oasdiff checks changelog` for new
   rules.
+
+## Amended 2026-12-28: the notice starts with 1.0.0
+
+B3 and B6 promised 90 days and one release of notice from the first client API key on, whatever the version. The
+owner decided that every release before 1.0.0 is a beta: a break of the API or of the webhooks is allowed there when it
+is marked and the upgrade notes say what a client must do. The 90 days and one release are a promise from 1.0.0 on.
+[Semantic Versioning](https://semver.org/#spec-item-4), rule 4, says the same of `0.y.z`: anything may change.
+What a client may rely on is in the README, [_Compatibility_](../../README.md#compatibility), and nowhere else.
+
+**Effective** with the first release after v0.2.0. v0.2.0's README promised the notice at any version, so that release's
+upgrade notes say the promise is withdrawn. No individual notice is broken: v0.2.0 deprecated nothing.
+
+**Not part of it**: part A. Migrations still work with the previous release, and a rollback is still the previous image.
+
+What CI does with an operation removed without a sunset, the one case its checks refused that is now allowed:
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Leave `compat_removals.py` as it was | an operation removed by accident always fails | every allowed removal fails too; the way past it is a sunset 90 days ahead, the promise just withdrawn |
+| Skip the script below 1.0.0 | the least code | a sunset a beta did announce could be cut short unseen |
+| **Below 1.0.0, an operation without a sunset may go, with a warning; everything else as before (chosen)** | the decision, no more; an operation still cannot go before the sunset the last release announced | once a break is allowed (a marked commit, or a version on a new line), an operation removed by accident is a warning in a green job, and so is one whose announced sunset an earlier beta took back: review of `docs/openapi.yaml` has to catch both |
+
+- **The version compared is this commit's**, not the last release's: 1.0.0 itself removes nothing that was not
+  announced. An operation meant to go without notice goes in a `0.` release before it. One removed after the last `0.`
+  release fails only in 1.0.0's release pull request: put it back, or release another `0.` first.
+- **A sunset is still at least 90 days**, at any version: `core.deprecation`, `compat_removals.py` and oasdiff refuse a
+  shorter one. That blocks no allowed break, since a beta may remove without giving a date.
+
+When to revisit, before 1.0.0 is released: CI does not yet hold all of what 1.0.0 promises. Due by then:
+- **That the notice was released.** `since` and `x-sunset` are dates someone types. Nothing checks that a release
+  carried them 90 days before the removal.
+- **An announced sunset taken back or moved earlier.** `compat_removals.py` reads an operation's sunset only when the
+  operation is gone. If a beta takes the sunset back, the next may remove the operation with a warning only: only review
+  sees it. At any version, an earlier date is only printed, by oasdiff, once a break is allowed. Nothing is deprecated
+  today, so no client is concerned yet.
+- **A field or parameter removed without notice, or before its sunset.** When a break is allowed, oasdiff only prints it,
+  and `compat_removals.py` looks at operations only.
+- **One mark lets every break through.** From the first marked commit to the release, and on any new version line, a
+  second break that nobody marked passes.
+- **Webhooks.** Their body, headers and signature are not compared with the last release, and nothing in a request
+  announces a change.
+- **Not decided: a new value in a fixed list** (an enum of an answer). CI lets it pass, and a client that handles only
+  the values it knows may fail.
+- **Not decided: an exception for security**: whether a fix may break without the notice, who allows it, and what
+  clients are told.

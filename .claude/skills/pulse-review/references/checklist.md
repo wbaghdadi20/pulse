@@ -105,8 +105,8 @@ disagreement goes in the review, with what was intended.
 
 - Every view method has its `extend_schema` (summary, description, example, errors, operation id), and
   `docs/openapi.yaml` is regenerated and committed.
-- Within a version line the API only adds; a removed or renamed operation, field or parameter was deprecated first
-  (`core.deprecation`, at least 90 days and one release, ADR 0041); an operation refused to keys is in
+- Within a version line the API only adds; a break is marked and the upgrade notes say what a client does. From 1.0.0 on,
+  what is removed or renamed was deprecated first (`core.deprecation`, at least 90 days and one release, ADR 0041); an operation refused to keys is in
   `REFUSED_TO_KEYS` in `tests/core/test_openapi.py`.
 
 ## 10. Settings (ADR 0032)

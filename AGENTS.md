@@ -25,7 +25,8 @@ The authority for each kind of fact. Open the named section, not the whole file 
 - Who may do what is decided only in `orgs.policy` (ADRs 0035, 0036).
 - Celery tasks carry their tenant; work after commit uses `orgs.tenancy.on_commit`, never Django's (ruff TID251).
 - Rules the database can enforce are enforced there (ADR 0003).
-- Releases stay compatible (ADR 0041): every migration works with the previous release (expand, then contract), and a public API change follows the deprecation policy.
+- Releases stay compatible (ADR 0041): every migration works with the previous release (expand, then contract). A break of
+  the API or webhooks is marked and explained in the upgrade notes, with 90 days' notice from 1.0.0 on.
 
 ## Code conventions
 
