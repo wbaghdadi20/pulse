@@ -62,7 +62,7 @@ name>` lists them.
 | `PULSE_WRONG_KEY_LIMIT_PER_MINUTE` | Well-formed API keys a minute from one address that are no usable key (unknown, revoked, expired). Over it, every key from that address, a valid one too, gets 429 until the next minute. 1–60, default `10`. |
 | `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR` | Wrong second-factor codes an hour for one account, on every route that checks one (`/login/mfa`, `/reauth`, `/me/mfa/confirm`), from every address together. Over it, even the right code waits for the next hour (ADR 0056). 1–60, default `10` (`pulse.E038`). |
 | `PULSE_WRONG_PASSWORD_LIMIT_PER_MINUTE` | Wrong passwords a minute on `/login` for one email, from every address together, and on `/reauth` for one session. Over it, even the right password waits for the next minute. 1–60, default `10`. |
-| `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. `1` behind one TLS proxy; `2` with a load balancer or CDN in front of that proxy ([DEPLOY.md, _TLS in front of Pulse_](DEPLOY.md#tls-in-front-of-pulse)). |
+| `PULSE_NUM_PROXIES`    | Proxies in front of Pulse that add to `X-Forwarded-For`. 0–5, default `0`: the header is ignored. `1` behind one TLS proxy; `2` with a load balancer or CDN in front of that proxy ([DEPLOY.md, _What must stand in front of Pulse_](DEPLOY.md#what-must-stand-in-front-of-pulse), 4). |
 | `PULSE_HTTPS`          | `true` only behind a TLS proxy that sets `X-Forwarded-Proto` ([DEPLOY.md, _TLS in front of Pulse_](DEPLOY.md#tls-in-front-of-pulse)): plain HTTP is then redirected to HTTPS, except `/health`, `/ready` and `/ready/pipeline`, and answers carry HSTS. Default `false`. |
 | `PULSE_HSTS_SECONDS`   | With `PULSE_HTTPS`, seconds browsers keep to HTTPS for this host once they saw it. 0–63,072,000, default `31536000` (a year); `0` sends no HSTS. Without `includeSubDomains` or `preload` ([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md)). |
 | `PULSE_EMAIL_HOST`     | The SMTP relay every message goes through ([OPERATIONS.md, _Sending mail_](OPERATIONS.md#sending-mail)). Blank (the default) turns mail off: nothing that sends mail works, and `make send-test-email` says so. `mailpit` in development. With `DJANGO_DEBUG` false, `mailpit` is a warning at start (`pulse.W001`). |
@@ -75,7 +75,7 @@ name>` lists them.
 | `PULSE_PUBLIC_URL`     | Where people open Pulse, such as `https://pulse.example.com`: the links Pulse mails (a password reset, an invite) start with it, the token after a `#`. Scheme and host, an optional port, nothing after. Required when `PULSE_EMAIL_HOST` is set, and `https://` unless `DJANGO_DEBUG` is true (`pulse.E031`). `http://localhost:8100` in development. |
 | `PULSE_PASSWORD_RESET_LINK_MINUTES` | Minutes a mailed password reset link works. 5–120, default `30` (`pulse.E032`). |
 | `PULSE_PASSWORD_RESET_PER_EMAIL_PER_HOUR` | Password reset requests an hour for one email, whether or not it has an account; over it the answer is still 202 and no mail goes. 1–20, default `3` (`pulse.E032`). |
-| `COMPOSE_PROFILES`     | Read by Docker Compose, not Pulse. `demo` (in `.env.example`) also starts `catcher`, `flaky` and `mailpit`. Never on a production host, where `proxy` starts the shipped TLS proxy ([DEPLOY.md, _The shipped proxy_](DEPLOY.md#the-shipped-proxy)). |
+| `COMPOSE_PROFILES`     | Read by Docker Compose, not Pulse. `demo` (in `.env.example`) also starts `catcher`, `flaky` and `mailpit`. Never on a production host. |
 
 Read by Pulse, and not set by you in `.env`:
 
@@ -84,8 +84,7 @@ Read by Pulse, and not set by you in `.env`:
 | `PULSE_OPERATOR`, `PULSE_RAN_BY` | Set by `make` for one command: `OPERATOR=<your name>` becomes `PULSE_OPERATOR`, and your host login `PULSE_RAN_BY`. The operator commands and `backup.py` write them to the operator log; without them, the login the command runs as. |
 | `PULSE_WEBHOOK_URL`, `PULSE_WEBHOOK_TIMEOUT_S`, `PULSE_ALERT_MAX_ATTEMPTS` | Retired: no longer read, only noticed. Pulse starts and names each at every start (`pulse.I001`, `pulse.W002`, `pulse.W003`, [README, _Troubleshooting_](../README.md#troubleshooting)); remove them from `.env` once the release before is no longer needed for a rollback. |
 
-Read by Docker Compose on a production host only (`compose.release.yaml` and the
-proxy), never by Pulse: `.env.production.example` has them, `.env.example` does not.
+Read by Docker Compose on a production host only (`compose.release.yaml`), never by Pulse: `.env.production.example` has them, `.env.example` does not.
 What each one does on the host: [docs/DEPLOY.md](DEPLOY.md),
 [ADR 0053](adr/0053-deployment-artefact.md).
 
@@ -95,11 +94,8 @@ What each one does on the host: [docs/DEPLOY.md](DEPLOY.md),
 | `PULSE_REGISTRY` | A mirror the images are pulled from instead, without a trailing `/`. Unset by default: each image comes from where its release's `release-images.txt` says it was published. Images copied to the mirror keep their names and tags: `make verify-release` checks that each tag names the digest the release published. |
 | `PULSE_BACKUP_VERSION` | The `pulse-backup` tag, when it must differ from `PULSE_VERSION`: only to roll back to v0.2.0, which published none. Unset by default. |
 | `PULSE_IMAGE`, `PULSE_DIGEST`, `PULSE_BACKUP_IMAGE`, `PULSE_BACKUP_DIGEST` | Never in `.env`: `deploy/release compose` sets them to the image names and digests recorded in `.release-images`, and its value wins over any other. Without them `compose.release.yaml` refuses to start. |
-| `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`, `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY`, `PULSE_PROXY_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `768m`, `256m`, `192m`, `128m`, `128m`, `128m`. Postgres has none. |
+| `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`, `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `768m`, `256m`, `192m`, `128m`, `128m`. Postgres has none. |
 | `PULSE_WORKER_CONCURRENCY` | Checks (and periodic jobs) the worker runs at once, on a release host; `deliveries` runs 4 at once whatever it says. Default `4`. Raise `PULSE_WORKER_MEMORY` with it. |
-| `PULSE_DOMAIN` | The host name the shipped proxy serves and gets a certificate for. Required with `COMPOSE_PROFILES=proxy`; the proxy stops at start without it. |
-| `PULSE_PROXY_TLS` | Where the shipped proxy's certificate comes from: `acme` (Let's Encrypt; public DNS and port 80 needed) or `internal` (Caddy's own authority, not trusted by browsers: staging). Required with `COMPOSE_PROFILES=proxy`, no default. |
-| `PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT` | The host ports the shipped proxy answers HTTP and HTTPS on. Defaults `80` and `443`; keep them on a real host: Let's Encrypt (`acme`) reaches the host on 80 and 443, and the proxy's redirect to HTTPS names no port. Other values are for a test machine where those ports are taken, such as CI. |
 
 A production host starts from `.env.production.example` instead
 (`cp .env.production.example .env`): the same variables, with `DEBUG` off, an empty

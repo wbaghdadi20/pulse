@@ -14,8 +14,8 @@ public status page and a reliability report. Each organization (an internal team
 a client) is a tenant with its own Postgres schema and its own members, teams and
 roles; the operator creates organizations and invites their first owner, and
 signup is closed by default. It runs as Docker Compose services on one Linux host:
-Django and DRF for the API, Celery workers and a scheduler, Postgres, Redis, a
-backup service and an optional TLS proxy ([README](../README.md),
+Django and DRF for the API, Celery workers and a scheduler, Postgres, Redis
+and a backup service. What ends TLS in front of it is the host's own ([README](../README.md),
 [ARCHITECTURE.md](../ARCHITECTURE.md#level-1-system-context)).
 
 ## Where each part is
@@ -27,7 +27,7 @@ backup service and an optional TLS proxy ([README](../README.md),
 | Decisions, each with its options and trade-offs, and all but ADRs 0007, 0011, 0012 and 0021 with when to revisit | [docs/adr/](adr/), indexed in [ARCHITECTURE.md, _Decisions_](../ARCHITECTURE.md#decisions) |
 | Designs decided before they were built | [docs/design/](design/) |
 | Trying it on a laptop | [README, _Prerequisites_](../README.md#prerequisites), [_Try it_](../README.md#try-it), [_Services and ports_](../README.md#services-and-ports), [_Quick start_](../README.md#quick-start); [docs/DEVELOPMENT.md, _Everyday commands_](DEVELOPMENT.md#everyday-commands) |
-| Installing on a host, the TLS proxy, memory limits | [docs/DEPLOY.md](DEPLOY.md): [_What Pulse ships and tests_](DEPLOY.md#what-pulse-ships-and-tests), [_The host_](DEPLOY.md#the-host), [_First deployment_](DEPLOY.md#first-deployment), [_TLS in front of Pulse_](DEPLOY.md#tls-in-front-of-pulse), [_The proxy check_](DEPLOY.md#the-proxy-check), [_The two images_](DEPLOY.md#the-two-images), [ADR 0042](adr/0042-production-defaults-on-one-compose-host.md), [ADR 0053](adr/0053-deployment-artefact.md) |
+| Installing on a host, what must stand in front of it, memory limits | [docs/DEPLOY.md](DEPLOY.md): [_What Pulse ships and tests_](DEPLOY.md#what-pulse-ships-and-tests), [_The host_](DEPLOY.md#the-host), [_First deployment_](DEPLOY.md#first-deployment), [_TLS in front of Pulse_](DEPLOY.md#tls-in-front-of-pulse), [_What must stand in front of Pulse_](DEPLOY.md#what-must-stand-in-front-of-pulse), [_The two images_](DEPLOY.md#the-two-images), [ADR 0042](adr/0042-production-defaults-on-one-compose-host.md), [ADR 0053](adr/0053-deployment-artefact.md) |
 | Configuration, every variable with its bounds | [docs/CONFIGURATION.md](CONFIGURATION.md) |
 | Secrets: what they are, where they live, rotating them | [docs/CONFIGURATION.md, _The secrets key_](CONFIGURATION.md#the-secrets-key), [SECURITY.md, _Secrets_](../SECURITY.md#secrets) |
 | Upgrading, a planned stop, rolling back | [docs/DEPLOY.md, _Running one_](DEPLOY.md#running-one), [_A planned stop_](DEPLOY.md#a-planned-stop), [_Rolling back_](DEPLOY.md#rolling-back); what each release changes: [docs/upgrade/](upgrade/) |
@@ -145,6 +145,8 @@ The ones with the widest effect:
   ([README](../README.md#what-pulse-can-and-cannot-detect-about-itself)).
 - **One host, no high availability.** The tested configuration is a single point of
   failure ([ADR 0053, _Known limits_](adr/0053-deployment-artefact.md#known-limits)).
+- **Two slow connections stop the API** unless what stands in front of it takes requests and
+  answers whole; to be settled for v1.0.0 ([docs/DEPLOY.md, _A known limit_](DEPLOY.md#a-known-limit)).
 - **GitHub enforces no review, and nothing is signed.** A pull request nobody
   reviewed can be merged once its checks are green; a host trusts GitHub's release files for the digests it runs, and anyone
   who may publish a release may publish others

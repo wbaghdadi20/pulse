@@ -40,9 +40,12 @@ backward-compatible with v0.2.0 for an installation that sends mail. No planned 
   start, naming it.
 - **New variables read by Compose on a release host, each with a default**: `PULSE_REGISTRY` (a mirror the
   images are pulled from instead; unset, each comes from where its release published it), the memory limits `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`,
-  `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY` and
-  `PULSE_PROXY_MEMORY`, `PULSE_WORKER_CONCURRENCY`, and the optional TLS proxy's `PULSE_DOMAIN`,
-  `PULSE_PROXY_TLS` and ports (off unless `COMPOSE_PROFILES=proxy`).
+  `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY` and `PULSE_BACKUP_MEMORY`, and
+  `PULSE_WORKER_CONCURRENCY`.
+- **Check what stands in front of Pulse.** What it must do is now written down, with a check for each
+  ([DEPLOY.md → What must stand in front of Pulse](../DEPLOY.md#what-must-stand-in-front-of-pulse)). One was never said
+  before and holds for v0.2.0 too: it must take each request and each answer whole, since two slow connections stop the
+  API otherwise. A proxy in a container joins `pulse_edge`: `compose.release.yaml` puts `api` there.
 - **Container logs now have a limit, and Compose chooses the log driver (`PULSE_LOG_DRIVER`, default `local`).**
   Docker keeps the newest 100 MB of each container's log; v0.2.0 left the choice to the host, whose usual default,
   `json-file`, deletes nothing. Two hosts must act before the upgrade
@@ -556,10 +559,29 @@ listed hosts on loopback and on Pulse's Postgres); of the last, only the token w
 What was ended stays ended: a session logged out, an API key revoked and a person removed or deactivated by the new version were
 refused by v0.2.0 too.
 
-If you cannot accept the first two, do not roll back before steps 2 and 3 below, or stay on the new version and correct the
-fault there. Type the steps on the Pulse host, in the checkout, **before** DEPLOY.md's _Rolling back_, step 1. The commands
-are for the shipped proxy; in a proxy of your own, refuse the same paths. Keep the order: step 1 needs the logins that step 3
-refuses and the deleted organizations that step 4 refuses.
+v0.2.0 cannot refuse any of this itself, so what stands in front of Pulse on your host, your proxy below, must
+([DEPLOY.md → What must stand in front of Pulse](../DEPLOY.md#what-must-stand-in-front-of-pulse)), **before** v0.2.0 can be
+reached:
+
+| Address | Refuse it | Step |
+| --- | --- | --- |
+| `/signup`, exactly | unless anyone may sign up | 2 |
+| `/login`, exactly | if a password alone is not enough for you | 3 |
+| `/t/<slug>/` and everything under it, for each deleted organization | if it must not be served again | 4 |
+
+Answer all three with `403`: Pulse never gives that to the checks below, so a `403` is your proxy's. The rule must judge the
+address **after** decoding it (`%73` is `s`): Pulse decodes it, and a rule on the address as sent lets the other spelling
+through (seen with one proxy). Each check asks for both.
+
+If your proxy cannot refuse an address, or a check does not print what it should, stop public access before the
+rollback instead: take Pulse's host name off the proxy, or let only your own addresses through, until the new version runs
+again. Checks and alerts go on meanwhile; nobody else reaches the API or a status page. From a machine that is not let
+through, `curl --silent --output /dev/null --write-out '%{http_code}\n' --max-time 5 https://pulse.example.com/health` prints
+anything but `200`; on the host, `curl --silent --output /dev/null --write-out '%{http_code}\n' http://localhost:8100/health`
+still prints `200`. If you can do neither, stay on the new version and correct the fault there.
+
+Type the steps on the Pulse host, in the checkout, **before** DEPLOY.md's _Rolling back_, step 1. Keep the order: step 1
+needs the logins that step 3 refuses and the deleted organizations that step 4 refuses.
 
 1. List what v0.2.0 would check and the new version refuses: first the hosts of `PULSE_ALLOWED_PRIVATE_HOSTS`, whether or not
    a monitor uses them, then the monitors, those of deleted organizations included. A line is `listed`, `refused` or
@@ -639,25 +661,21 @@ refuses and the deleted organizations that step 4 refuses.
    (`POST /me/organizations/<slug>/restore`), deletes the monitor and deletes the organization again, which starts its
    `PULSE_GRACE_DAYS` anew; its checks and alerts run in between. If the owner cannot be reached, either accept that the address
    is checked, or stay on the new version. One past its `purge_after` cannot be restored: `make purge` erases it, for good.
-2. Refuse sign-up at the proxy, for a second or two without the proxy:
+2. Refuse `/signup` at your proxy. Then, with your host name, from any machine:
 
    ```bash
-   sed -i 's|^\treverse_proxy |\trespond /signup 403\n&|' deploy/Caddyfile
-   deploy/release compose up -d --wait --no-deps --force-recreate proxy
+   for address in /signup /%73ignup; do curl --silent --output /dev/null --write-out '%{http_code} ' "https://pulse.example.com$address"; done; echo
    ```
 
-   Then, with your host name, from any machine:
-   `curl --silent --output /dev/null --write-out '%{http_code}\n' https://pulse.example.com/signup` prints `403` (`405`:
-   the rule is not in place). It refuses people who sign up with an invitation too; someone who already has an
-   account can still accept one. Undo: step 5.
-3. Refuse new logins too, if passwords alone are not enough for you:
+   prints `403 403`. Any other number, such as `405`, is Pulse's answer: the rule is not in place, or not for that spelling. The rule refuses people
+   who sign up with an invitation too; someone who already has an account can still accept one. Undo: step 5.
+3. Refuse `/login` too, if passwords alone are not enough for you. Then:
 
    ```bash
-   sed -i 's|^\treverse_proxy |\trespond /login 403\n&|' deploy/Caddyfile
-   deploy/release compose up -d --wait --no-deps --force-recreate proxy
+   for address in /login /%6cogin; do curl --silent --output /dev/null --write-out '%{http_code} ' "https://pulse.example.com$address"; done; echo
    ```
 
-   The same `curl` with `/login` prints `403`. Whoever is logged in stays so, for up to 30 days after their login, and API
+   prints `403 403`, as in step 2. Whoever is logged in stays so, for up to 30 days after their login, and API
    keys work; nobody else can log in, you included. It does not stop a session opened before its owner set up the factor.
    Undo: step 5.
 4. Refuse the deleted organizations too, if they must not be served again. This lists them, those whose data the purge has
@@ -673,27 +691,21 @@ refuses and the deleted organizations that step 4 refuses.
    EOF
    ```
 
-   For each, with its slug in place of `globex`:
+   Refuse `/t/<slug>/` and everything under it for each. Then, with its slug in place of `globex`:
 
    ```bash
-   sed -i 's|^\treverse_proxy |\trespond /t/globex/* 404\n&|' deploy/Caddyfile
-   deploy/release compose up -d --wait --no-deps --force-recreate proxy
+   for address in /t/globex/status /%74/globex/status; do curl --silent --output /dev/null --write-out '%{http_code} ' "https://pulse.example.com$address"; done; echo
    ```
 
-   Then `curl --silent --output /dev/null --write-out '%{http_code} %{size_download}\n' https://pulse.example.com/t/globex/status`
-   prints `404 0`. A larger number: the rule is not in place, and Pulse itself answered. Its API, API keys and status page are
-   then not found, as on the new version, but with an empty answer; its checks still run and its alerts still go out. Undo: step 5.
-5. When the new version runs again, take the rules of steps 2 to 4 away. Do it before the next `git checkout` of a release,
-   which would keep them:
+   prints `403 403`; `404` is Pulse's answer, and on v0.2.0 it would be `200`. Its API, API keys and status page are then
+   refused; its checks still run and its alerts still go out. Undo: step 5.
 
-   ```bash
-   git checkout deploy/Caddyfile
-   deploy/release compose up -d --wait --no-deps --force-recreate proxy
-   ```
-
-   The `curl` of step 2 then prints `405`. The sessions v0.2.0 opened must give a code again. What was made there stays, so
-   have each organization look through its API keys, invitations and members, and look for new organizations in
-   `make releases`. A deleted organization is refused again by itself; what was made in it is there if its owner restores it.
+   Then roll back (DEPLOY.md, _Rolling back_), and type the checks of steps 2 to 4 once more when v0.2.0 runs.
+5. When the new version runs again (its `make up` has ended), and not before, take the rules of steps 2 to 4 away, or give public
+   access back. The check of step 2 then prints `405 405`. The sessions v0.2.0 opened must give a code again. What was made
+   there stays, so have each organization look through its API keys, invitations and members, and look for new organizations
+   in `make releases`. A deleted organization is refused again by itself; what was made in it is there if its owner restores
+   it.
 
 ## Deprecated
 

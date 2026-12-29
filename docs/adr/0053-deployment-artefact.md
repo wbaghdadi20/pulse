@@ -6,6 +6,7 @@
   release published, which replaces D4; the weekly scan moves to `image-scan.yml` and reports through issues; each
   image's name comes from its release's record, so no file names the repository's account. Amended 2026-12-25: a
   version's tag never moves (all below). Amended 2026-12-26: Postgres gets 256 MB of shared memory (below).
+  Amended 2026-12-28: no proxy is shipped, which replaces D6 (last).
 - Date: 2026-12-14
 - Amends: [ADR 0020](0020-ci-and-releases.md) (releases are promoted, not rebuilt),
   [ADR 0029](0029-backups.md) (where a release host's `backup` comes from),
@@ -188,6 +189,8 @@ nothing else (so Redis and Postgres are out of its reach), publishes 80 and 443 
 IPv6 connections to it through its userland proxy, which hides the client's address), and keeps its admin endpoint on its own loopback, where its
 health check reads it.
 
+> Since 2026-12-28 Pulse ships no proxy and says what must stand in front of it (the last amendment below).
+
 ### D7. `.env` readable by the deploy account only
 
 On one host the secret store is the deploy account's `.env`, mode 600, with a copy of its secrets in acksession's
@@ -236,6 +239,8 @@ _To do at handover_, and it is a known limit until it is done.
 - A release host runs with memory limits and api and worker off `pulse-targets`; development is unchanged.
 - HTTPS through the shipped proxy is tested in CI on every pull request.
 
+  > Since 2026-12-28 CI sends the api what a proxy would (the last amendment below).
+
 ## Known limits
 
 - A host trusts GitHub's TLS, immutable releases and its checkout's `origin` for the digests it runs (amendment
@@ -246,6 +251,9 @@ _To do at handover_, and it is a known limit until it is done.
 - The tag check runs from the tagged commit's own workflow: it catches mistakes, not a writer (D2).
 - The shipped proxy serves IPv4 clients only, and that a remote client keeps its address was not tried on a real
   host (D6); `docs/DEPLOY.md`, _The proxy check_, step 4 checks it.
+
+  > Since 2026-12-28 no proxy is shipped. Two slow connections stop the API unless what stands in front of it takes
+  > requests and answers whole (the last amendment below).
 - Postgres has no memory limit. A container killed at its limit restarts; a worker loses its running check and can
   leave an alert `pending`; Redis loses about a second of queue.
 
@@ -264,6 +272,8 @@ _To do at handover_, and it is a known limit until it is done.
   real load and raise its default.
 - **A load balancer of acksession's in front of Pulse**: the shipped proxy stays off, or gets `trusted_proxies`.
 - **IPv6 clients**: `enable_ipv6` on `pulse_edge` and an IPv6 publish, tried with step 4 of the proxy check.
+
+  > Since 2026-12-28 both are the operator's proxy now (the last amendment below has its own signals).
 - **A second admin of the repository**: since 2026-12-25 a ruleset lets only admins create `v*` tags, and another lets
   nobody move or delete one.
 - **An arm64 host**: a multi-platform build in `build`, and `ci` on each platform.
@@ -641,3 +651,46 @@ still crashes. With the fix a full `/dev/shm` would still refuse statements, so 
   16 at once. Whether a query of Pulse is ever planned as a parallel hash join was not checked: `EXPLAIN` the reports
   and the roll-up on a large organization first.
 - Postgres gets a memory limit: `/dev/shm` counts towards it.
+
+## Amended 2026-12-28: Pulse ships no proxy
+
+Ending TLS and proxying are the deployment's: every platform has its own way, and Pulse should need none in particular.
+D6 shipped one for operators without. It never reached a release: v0.2.0 has none, so there is nothing to upgrade.
+
+What D6 did not say came out in a measurement on 2026-12-28, at commit 3d1b1ccb: the api's two gunicorn `sync` processes each wait for
+their client, while it sends its request and while it reads the answer. With two slow connections, `/health` did not answer
+within 10 seconds, in either direction, until gunicorn replaced a process silent for 60 seconds. v0.2.0 runs the same
+server. gunicorn's own documentation asks for a proxy that
+[buffers slow clients](https://gunicorn.org/deploy/) in front of these workers. The shipped proxy did not do that as
+configured, so shipping it hid the requirement instead of meeting it.
+
+| Option | Gives | Costs |
+| --- | --- | --- |
+| Keep shipping one (D6), made to hold slow clients | an operator with nothing in front has something | a product chosen for everyone, its image pinned, scanned and patched with every release; an operator with a load balancer of their own leaves it off and learns nothing of the requirement; its limits and memory become Pulse's to size |
+| An image of Pulse's own, with the buffer beside gunicorn or in a container of its own | slow clients are Pulse's to handle, and any TLS terminator does | a second program to patch and supervise, sharing the api's memory limit and restarts if in its image; measured as a trial only; may be undone by the decision for v1.0.0 |
+| **None: say what must stand in front, as abilities, with a check for each** (chosen) | nothing Pulse assumes about where it runs; nothing to patch; every operator reads the requirement, which v0.2.0 had without saying it | an operator without a proxy sets one up; one who skips the list has an API that two slow connections stop; the answer's half of the buffering has no check from outside |
+
+[docs/DEPLOY.md, _What must stand in front of Pulse_](../DEPLOY.md#what-must-stand-in-front-of-pulse) is the list. The
+server does not change: before v1.0.0 the limit is accepted and written down
+([_A known limit_](../DEPLOY.md#a-known-limit)).
+
+What follows:
+
+- `pulse_edge` stays, in `compose.release.yaml` only, with `api` alone on it: a proxy in a container reaches the api there
+  and neither Postgres nor Redis.
+- The production stack publishes nothing but on the host's loopback (`tests/test_project_files.py`).
+- CI starts no proxy. What its HTTPS check proved about Pulse is asked of the api itself, with the headers a proxy sends:
+  the redirect, `Strict-Transport-Security`, and that an address the client put into `X-Forwarded-For` does not escape
+  the login limit. What it proved about Caddy went with Caddy. CI no longer sees HTTPS end to end; each operator's
+  checks do.
+- The weekly scan (D8) reads the release's `compose.yaml`, so it scans postgres and redis.
+- Rolling back to v0.2.0 needs three addresses refused in front of it; the operator's proxy does that, or public access
+  stops meanwhile ([docs/upgrade/from-v0.2.0.md](../upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away)).
+
+### When to revisit
+
+- **Before v1.0.0**: where the protection from slow clients lives. The server as it is with the requirement above, a buffer in the image,
+  or a server that buffers by itself, compared on equal terms: processes, memory, logins at once, database connections,
+  behind a real TLS terminator, with the whole test suite.
+- **An operator without anything that can stand in front**: a documented example, or the choice above made sooner.
+- **`/health` fails or requests wait while the processes are idle**: slow clients reach the api; look at check 6 first.

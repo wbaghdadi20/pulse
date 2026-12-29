@@ -900,8 +900,8 @@ needs about 34 seconds to push out everything before it. So:
   must be able to answer that sends its logs to a store, as below, where a flood adds lines
   and deletes none.
 
-While `api` is down, the shipped proxy writes one line per request too, with the whole URL and
-the request's headers (`Authorization` hidden), to its own log; while `api` answers, none.
+Your proxy keeps a log of its own, which may hold whole URLs and headers, tokens among them: what it keeps, and for
+how long, is set there.
 
 To keep logs longer, send them to a store, or let an agent of yours read Docker's files
 (those of `local` are for Docker alone; use `json-file`). On the host:

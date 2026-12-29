@@ -100,6 +100,9 @@ What it bounds: a page of 100 monitors is 1.67 MB at worst (each URL is 2,048 ch
 bytes each), which the shipped proxy is sized to take whole ([ADR 0053](0053-deployment-artefact.md), "Slow clients").
 Every other text of a request that Pulse stores already had a limit.
 
+> Since 2026-12-28 no proxy is shipped ([ADR 0053](0053-deployment-artefact.md), D6 as amended): whatever
+> stands in front of Pulse must take an answer of that size whole.
+
 **Monitors stored with more** keep them: they are read and checked as before, and any other field can be changed. Only a
 `PATCH` that sends `assertions` again must fit. This narrows the public API, as ADR 0041 allows before 1.0 with a
 marked commit and an upgrade note.

@@ -302,7 +302,7 @@ mount over). Both run as the user `app`, not root (`docker compose exec api whoa
 
 Every base image is pinned by tag and digest
 (`FROM python:3.14-slim@sha256:...`; the backup image's `golang` (which builds restic)
-and `postgres:16`, compose's `postgres:16`, `redis:7`, `caddy` and `mailpit` the same
+and `postgres:16`, compose's `postgres:16`, `redis:7` and `mailpit` the same
 way), so CI and the release start from the
 same bytes. The digest is the multi-platform one, so an arm64 machine builds too.
 Dependabot opens a PR when it moves; to move it by hand, print the new one, on the
@@ -414,9 +414,7 @@ The job `compose` runs the production stack as a host does
 ([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md),
 [ADR 0053](adr/0053-deployment-artefact.md)): every Compose command through
 `deploy/release compose`, on images named by digest, with an `.env` made from
-`.env.production.example` and secrets generated for the run, never printed. The
-`.env` also starts the `proxy` profile, with Caddy's own certificate authority
-(`PULSE_PROXY_TLS=internal`) on two free ports. On a pull request the two images
+`.env.production.example` and secrets generated for the run, never printed. On a pull request the two images
 are built in the job and pushed to a registry of its own (`registry:2` on
 `localhost:5000`), so a missing image fails instead of coming from Docker Hub; their
 digests are read from that registry, the local copies removed, and the digests
@@ -430,13 +428,13 @@ references.
 | A production .env from the template | the `.env` above, from `.env.production.example` |
 | Images by digest, recorded as a host records them | `docker build` of `.` and `backup/`, pushed and recorded as above, or, in a release, the candidates' digests recorded |
 | Only through deploy/release | a bare `docker compose -f compose.yaml -f compose.release.yaml` refuses: `required variable PULSE_IMAGE is missing a value`, or `PULSE_BACKUP_IMAGE`'s, whichever image Compose reads first |
-| Only Pulse's services, and the proxy | the template starts `api backup beat deliveries postgres proxy redis scheduler worker`, no `catcher` or `flaky` |
+| Only Pulse's services | the template starts `api backup beat deliveries postgres redis scheduler worker`, no `catcher` or `flaky` |
 | Migrates | `run --rm api python manage.py migrate_all`, as `make up` does first |
 | Starts healthy | `up -d --wait --wait-timeout 300`: nothing is built by Compose, as on a host |
 | Deploy checks | `manage.py check --deploy --fail-level WARNING` in `api` |
-| HTTPS behind the proxy | with `Host` and `X-Forwarded-Proto` sent by hand: plain HTTP answers `301` to `https://`, HTTPS answers carry `Strict-Transport-Security: max-age=31536000`, `/health` and `/ready` answer 200 over HTTP |
-| HTTPS through the proxy | through Caddy with its root trusted: plain HTTP answers `308` to `https://`, HTTPS carries `Strict-Transport-Security`, and six logins from six forged `X-Forwarded-For` addresses get five 401s and a 429: the limit counts the real address |
-| Memory limits and the worker's concurrency | every service but `postgres` has a memory limit, `worker` runs `--concurrency 4`, and each service is on its networks only (`api` on `default` and `edge`, `proxy` on `edge`) |
+| HTTPS behind a proxy | with `Host` and `X-Forwarded-Proto` sent by hand: plain HTTP answers `301` to `https://`, HTTPS answers carry `Strict-Transport-Security: max-age=31536000`, `/health` and `/ready` answer 200 over HTTP |
+| A forged client address is not believed | six logins from six addresses the client put into `X-Forwarded-For`, with the one a proxy adds after them, get five 401s and a 429: the limit counts the proxy's address |
+| Memory limits and the worker's concurrency | every service but `postgres` has a memory limit, `worker` runs `--concurrency 4`, and each service is on its networks only (`api` on `default` and `edge`) |
 | The database's log holds no secret | `.github/database_log_smoke.py`: a signup with a taken email and a monitor with a taken name, both 409 through the API, are in Postgres's log by constraint name, without the password hash, the monitor's URL or the email |
 | The tick runs in the scheduler | the `queued N checks` line of a tick is in `scheduler`'s log, never in `worker`'s |
 | A stopped process comes back | `kill -TERM 1` in `worker`, `deliveries`, `scheduler`, `beat`, then `api`: each is started again and healthy |
@@ -456,7 +454,7 @@ means this scan, nothing else.
 
 | Job | Does |
 | --- | --- |
-| `list` | the newest release that is not withdrawn (`.github/released_tag.py`), its `pulse` and `pulse-backup`, and every image of that release's own `compose.yaml`, read from its tag, that is not built and not in the `demo` profile (postgres, redis, and caddy from v0.3.0; a new one is picked up with the release that adds it) |
+| `list` | the newest release that is not withdrawn (`.github/released_tag.py`), its `pulse` and `pulse-backup`, and every image of that release's own `compose.yaml`, read from its tag, that is not built and not in the `demo` profile (postgres and redis; a new one is picked up with the release that adds it) |
 | `scan` | one job per image: pulls it, runs Grype as `ci` does (`.grype.yaml`, fixed only, High and above), then `python .github/image_scan.py classify` reads both outcomes and Grype's JSON report and says, in the job's summary, `clean`, fixable vulnerabilities (listed in the log), could not be pulled, or not scanned to the end. The job is red for anything but `clean`: a scan that did not finish is never green |
 | `report` | only on the schedule, or on demand with `report` ticked, and only when `list` or a `scan` job failed: `python .github/image_scan.py report` comments on the open issue labelled `image-scan` with the same title, or opens it. Two titles: _Weekly image scan: fixable vulnerabilities in what production runs_ and _Weekly image scan: could not complete_. It never closes or edits one. The only job in the repository with `issues: write` |
 

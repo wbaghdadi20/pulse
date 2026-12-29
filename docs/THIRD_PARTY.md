@@ -107,7 +107,6 @@ Pulse does not build or publish them.
 |---|---|---|
 | `postgres:16` | PostgreSQL Licence, with Debian | also the base of `pulse-backup`, which is redistributed |
 | `redis:7` (7.4) | RSALv2 or SSPLv1 | source-available, not an open-source licence. RSALv2 forbids offering Redis itself to third parties as a managed service; Pulse uses it internally as a queue and cache. Whether that suits acksession's use is acksession's decision. For reference: Redis up to 7.2 and its fork Valkey are BSD-3-Clause, and Redis 8 adds an AGPLv3 option |
-| `caddy` (the `proxy` profile) | Apache-2.0 | |
 | `axllent/mailpit` (the `demo` profile) | MIT | development only |
 
 ## What the licences ask of whoever distributes the images
@@ -151,6 +150,6 @@ offers above apply.
 - **restic and its modules**: a restic upgrade in `backup/Dockerfile` collects the
   new modules' licences on its own; a new licence family among them is found in the
   SBOM.
-- **Base images and pulled images**: a new major version (Debian, PostgreSQL, Redis,
-  Caddy) is a reason to read this file again. Dependabot never offers a new Redis
+- **Base images and pulled images**: a new major version (Debian, PostgreSQL,
+  Redis) is a reason to read this file again. Dependabot never offers a new Redis
   major for that reason (README, _Continuous integration_).

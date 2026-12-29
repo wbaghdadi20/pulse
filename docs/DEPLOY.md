@@ -11,8 +11,9 @@ Pulse ships two images per release, `pulse` (api, worker, deliveries, scheduler 
 `release-images.txt`, and the Compose files and `deploy/release` that run them by
 those digests. What it
 tests is Docker Compose on one Linux host with those images: CI's `compose` job
-starts that stack on every pull request, with the shipped TLS proxy, the memory
-limits and the networks below. Where to run it (a VM, a cluster, a managed
+starts that stack on every pull request, with the memory
+limits and the networks below. Pulse ships nothing that ends TLS: what must stand in front of it is in
+_TLS in front of Pulse_, below. Where to run it (a VM, a cluster, a managed
 container service) is the operator's choice; [ADR 0053](adr/0053-deployment-artefact.md)
 lists what changes on other platforms.
 
@@ -79,7 +80,6 @@ From `compose.yaml` and `compose.release.yaml`:
 | `backup` | `pulse-backup`, by digest | `PULSE_BACKUP_MEMORY`, 128m | `pulse_default` |
 | `redis` | `redis`, by digest | `PULSE_REDIS_MEMORY`, 128m | `pulse_default` |
 | `postgres` | `postgres`, by digest | none | `pulse_default` |
-| `proxy`, optional | `caddy`, by digest | `PULSE_PROXY_MEMORY`, 128m | `pulse_edge` only; ports 80 and 443 on IPv4 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`; keep them) |
 
 A container past its limit is killed and restarted; Postgres has none, so the
 host's own out-of-memory killer never picks it first. The defaults are about
@@ -95,7 +95,7 @@ How full it is: DEBUGGING.md, _Postgres's shared memory fills up_.
 
 - Linux, amd64. 2 CPUs and 4 GB of memory hold the defaults above with Postgres
   beside them; disk for the database, seven days of dumps and at most 100 MB of
-  logs for each of the 9 containers.
+  logs for each of the 8 containers.
 - Docker Engine 28.3.3 or later (`docker version --format '{{.Server.Version}}'`),
   with the Compose plugin of the same Docker release or newer (`docker compose version`).
   Why that engine: _TLS in front of Pulse_, below. The overlay's `!reset` and
@@ -120,18 +120,10 @@ How full it is: DEBUGGING.md, _Postgres's shared memory fills up_.
 - Outbound access to the monitored services, and the firewall rules of README,
   _Production network_, once that section exists. Until then this step is open:
   the host's firewall is the operator's to set.
-- IPv4 for clients: an A record for the host name and no AAAA record. The shipped
-  proxy listens on IPv4 only (_The shipped proxy_, below, says why).
-- Rootful Docker with its iptables rules on (the default). Rootless Docker with
-  its default port driver, or a daemon with `"iptables": false`, hands every
-  connection to a published port through a userland proxy, so the proxy sees one
-  address for every client, over IPv4 too, and every client shares one login
-  limit. Neither is supported.
-- TLS in front of Pulse, always: Pulse never ends TLS itself, and clients must
-  never reach it over plain HTTP from outside the host. Either the shipped proxy (Caddy, the `proxy` profile:
-  a name in public DNS pointing at the host and ports 80 and 443 open, or
-  `PULSE_PROXY_TLS=internal` on a staging host), or a proxy or load balancer of
-  your own (_TLS in front of Pulse_, below, says what it must do).
+- Rootful Docker with its iptables rules on (the default): the only kind Pulse is tried on.
+- Something of yours in front of Pulse, always: Pulse never ends TLS itself, and clients must
+  never reach it over plain HTTP from outside the host. It must do more than end TLS:
+  _What must stand in front of Pulse_, below.
 
 ## First deployment
 
@@ -148,9 +140,6 @@ From nothing to a running release, `v0.3.0` standing for it.
    - `PULSE_VERSION=v0.3.0`;
    - `DJANGO_ALLOWED_HOSTS`: your host name, next to `localhost`;
    - the mail relay (`PULSE_EMAIL_*`);
-   - HTTPS: with the shipped proxy, uncomment `COMPOSE_PROFILES=proxy` and set
-     `PULSE_DOMAIN` to the host name and `PULSE_PROXY_TLS` to `acme` (or
-     `internal` without public DNS); with your own, leave the three as they are;
    - `PULSE_HSTS_SECONDS=3600` for the first hour (_TLS in front of Pulse_);
    - off-site copies of the backups, off until you set them up: `cp
      .env.backup.example .env.backup`, then `chmod 600 .env.backup`, fill in the
@@ -175,8 +164,7 @@ From nothing to a running release, `v0.3.0` standing for it.
    step 7 of _Running one_). Nothing to undo.
 8. `make releases`: `public`, the template and no organization yet, each `ready`
    at the release. Nothing to undo.
-9. With the shipped proxy: _The proxy check_, below. With your own: the checks of
-   _TLS in front of Pulse_, below.
+9. The checks of _What must stand in front of Pulse_, below, each of them.
 10. After an hour without surprises: `PULSE_HSTS_SECONDS=31536000` in `.env`, then
    `make up`. Undo: set it back and `make up` (a browser that saw the longer value
    keeps to HTTPS until it runs out).
@@ -189,25 +177,77 @@ cannot be reached.
 
 ## TLS in front of Pulse
 
-Pulse never ends TLS itself. On a production host the API must sit behind TLS:
-a proxy in front of it ends it,
-and `PULSE_HTTPS=true` tells Pulse to trust it
-([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md)). Which proxy
-is the host's choice: the shipped one (_The shipped proxy_, below), or your own,
-which must do what this list says.
+Pulse never ends TLS itself, and ships nothing that does
+([ADR 0053](adr/0053-deployment-artefact.md), D6 as amended 2026-12-28). Something of yours stands in front of it,
+called the proxy below, whatever it is: a reverse proxy, a load balancer, what your platform puts before a service.
+`PULSE_HTTPS=true` tells Pulse to trust it ([ADR 0042](adr/0042-production-defaults-on-one-compose-host.md)).
 
-What the proxy must do:
+### What must stand in front of Pulse
 
-- end TLS for Pulse's host name, and answer plain HTTP on port 80 with a redirect to HTTPS;
-- pass the `Host` header as the client sent it;
-- set `X-Forwarded-Proto` to `https`, replacing any the client sent;
-- add the client's address to `X-Forwarded-For`;
-- reach the api at `127.0.0.1:8100` from the host, or at `api:8000` from a container on
-  `pulse_edge`, the network the release overlay gives the api for its proxy. The api is
-  published on the host's loopback only.
+| | The proxy must | Without it |
+| --- | --- | --- |
+| 1 | end TLS for Pulse's host name, and answer plain HTTP with a redirect to HTTPS, or not at all | passwords and tokens travel readable |
+| 2 | pass on the `Host` the client sent | Pulse answers `400`, or its links name another host |
+| 3 | set `X-Forwarded-Proto` to `https` itself, in place of any the client sent | Pulse redirects every request to itself, or believes the client |
+| 4 | put the address the client connects from last in `X-Forwarded-For`, whatever the client sent | all clients share one rate limit, or each invents addresses and has none |
+| 5 | be the only way to the api | whoever gets past it is believed on 3 and 4 |
+| 6 | take each request whole, headers and body, before it passes it to Pulse, and take Pulse's answer whole, however slowly the client reads it | two slow connections stop the API: _A known limit_, below |
+| 7 | on the open internet, limit the connections it holds, in all and for one client address | the connections it takes in Pulse's place use up its own memory and disk |
 
-Only the proxy may reach the api. With `PULSE_HTTPS=true` Pulse believes the
-`X-Forwarded-Proto` it receives, and with `PULSE_NUM_PROXIES` above 0 the
+It reaches the api at `127.0.0.1:8100` from the host, or at `api:8000` from a container on `pulse_edge`, the network
+the release overlay gives the api for that and nothing else is on. The api is published on the host's loopback only.
+
+nginx's defaults do 6 both ways (`proxy_request_buffering` and `proxy_buffering` are on); for anything else, look it
+up: many proxies pass a body on as it arrives.
+
+The checks, one for each, with your host name in place of `pulse.example.com`, from a machine that is not the host.
+They change nothing:
+
+1. `curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}\n' http://pulse.example.com/health`
+   prints `301` or `308` and `https://pulse.example.com/health`, or `000` where nothing answers plain HTTP. `200`: the
+   proxy passes plain HTTP on to Pulse.
+2. `curl --silent -H "Authorization: Bearer $TOKEN" 'https://pulse.example.com/t/acme/monitors/?limit=1' | python3 -c 'import json, sys; print(json.load(sys.stdin)["next"])'`,
+   with the access token (`TOKEN`, from `/login`) of a member of an organization with two monitors or more, its slug
+   in place of `acme`, prints a link that starts with `https://pulse.example.com/`. Before there is one, check 3's
+   `200` says that the name Pulse got is one of `DJANGO_ALLOWED_HOSTS`.
+3. `curl --silent --show-error --head -H 'X-Forwarded-Proto: http' https://pulse.example.com/health` prints a `200`
+   and a `strict-transport-security` line, with no certificate error. Without that line, the proxy sent no
+   `X-Forwarded-Proto: https`, or left the client's in front of it.
+4. `for i in 1 2 3 4 5 6; do curl --silent --output /dev/null --write-out '%{http_code} ' -H "X-Forwarded-For: 203.0.113.$i" -H 'Content-Type: application/json' -d "{\"email\":\"check$i@example.com\",\"password\":\"not-the-password\"}" https://pulse.example.com/login; done; echo`
+   prints `401 401 401 401 401 429`: six failed logins, the sixth over the limit of 5 a minute for one address, though
+   each named another. Six `401`: type it again, since the count starts anew each minute; if they stay, the invented
+   addresses are believed, and `PULSE_NUM_PROXIES` is higher than the number of proxies that add an address. Then,
+   within the same minute, the same command from a second machine with another public address prints `401` first.
+   `429` there: Pulse sees both machines as one address, and `PULSE_NUM_PROXIES` is too low, or something before the
+   proxy hides the client's address from it. No account is touched (the emails exist nowhere); each machine waits a
+   minute to log in again.
+5. `curl --silent --output /dev/null --write-out '%{http_code}\n' --max-time 5 http://pulse.example.com:8100/health`,
+   with the Pulse host's own address in place of the name if the proxy runs elsewhere, prints `000`: nothing answers
+   there. Any other number: the api is published to the outside.
+6. `(sleep 5; echo '{}') | curl --no-progress-meter --output /dev/null --write-out '%{http_code} %{time_starttransfer}\n' -X POST -T . -H 'Expect:' https://pulse.example.com/health`
+   sends a body that ends after 5 seconds to an address where Pulse answers `405` without reading it. `405` and about
+   `5`: the proxy waited for the whole request. About `0`: it passed the request on as it arrived. No command shows
+   the other half, the answer: networks hold enough of what Pulse has to offer here to hide the difference. Read
+   it in the proxy's configuration or its documentation.
+7. `curl --no-progress-meter --http1.1 --parallel --parallel-immediate --parallel-max 60 --output /dev/null --write-out '%{http_code}\n' 'https://pulse.example.com/health?[1-60]' | sort | uniq -c`,
+   with a number above your limit for one address in place of both `60` (`curl` takes up to 300), prints some answers
+   that are your proxy's refusal, not `200`. All `200`: type it once more; then no limit holds at that number.
+
+Tried on 2026-12-28 (_Tried on_, below). Check 6 printed 5.0 on nginx 1.31 with its defaults, and about 0 on the same nginx
+with both kinds of buffering off and on HAProxy 3.2 with its defaults.
+
+### A known limit
+
+`api` runs two processes, each answering one request at a time and waiting for its client meanwhile
+(`gunicorn.conf.py`). So two connections that send or read slowly, a bad network's too, stop the API for everyone,
+until a process silent for 60 seconds is replaced, unless the proxy does 6. Checks and alerts do not go through `api`
+and go on. v0.2.0 has the same limit. It is accepted before v1.0.0, and where the protection belongs is to be settled
+for v1.0.0 ([ADR 0053](adr/0053-deployment-artefact.md), D6 as amended 2026-12-28). Until then, never let Pulse face the
+open internet without 6. A higher `WEB_CONCURRENCY` only moves the number of connections.
+
+### Only the proxy reaches the api
+
+With `PULSE_HTTPS=true` Pulse believes the `X-Forwarded-Proto` it receives, and with `PULSE_NUM_PROXIES` above 0 the
 `X-Forwarded-For`. So whoever else reaches gunicorn directly can claim HTTPS, and any
 client address, which escapes the rate limits per address (SECURITY.md, _4_). Three
 things keep it that way on a production host:
@@ -242,16 +282,18 @@ Answers over HTTPS carry `Strict-Transport-Security: max-age=<PULSE_HSTS_SECONDS
 the links Pulse builds (pagination's `next` and `previous`) start with `https://`,
 and the CSRF cookie is sent over HTTPS only.
 
+### Turning it on
+
 The first time, on the production host, in the repository's root folder:
 
 1. In `.env`: `PULSE_HTTPS=true`, `PULSE_HSTS_SECONDS=3600` (an hour, while you
-   check), `PULSE_NUM_PROXIES=1` (`2` with a load balancer or CDN in front of
-   your own proxy; never in front of the shipped one), and the host name in `DJANGO_ALLOWED_HOSTS`, next to `localhost`
+   check), `PULSE_NUM_PROXIES=1` (`2` when two stand in front of Pulse and each adds an address to
+   `X-Forwarded-For`, such as a CDN before your proxy), and the host name in `DJANGO_ALLOWED_HOSTS`, next to `localhost`
    (`DJANGO_ALLOWED_HOSTS=pulse.example.com,localhost`).
    **Undo: `PULSE_HTTPS=false` in `.env`, then `make up`.**
 2. `make deploy-check`: prints `System check identified no issues (2 silenced).`
 3. `make up`. **Undo: as in step 1.**
-4. The checks below. Then `PULSE_HSTS_SECONDS=31536000` in `.env`, and `make up`.
+4. The checks below, and those of _What must stand in front of Pulse_, above. Then `PULSE_HSTS_SECONDS=31536000` in `.env`, and `make up`.
    **Undo: set it back and `make up`; a browser that saw the longer value keeps to
    HTTPS until it runs out.** That is why it starts at an hour: HSTS cannot be taken
    back from browsers that saw it.
@@ -269,84 +311,15 @@ The first prints `301 https://pulse.example.com/t/acme/status`: Pulse redirects 
 did not come through HTTPS. The second prints
 `Strict-Transport-Security: max-age=3600` (the value of `PULSE_HSTS_SECONDS`).
 
-Then the same through the proxy, from any machine:
+### A proxy in a container on the same host
 
-```bash
-curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://pulse.example.com/t/acme/status
-curl -sI https://pulse.example.com/health | grep -i strict-transport-security
-curl -s -H "Authorization: Bearer $TOKEN" 'https://pulse.example.com/t/acme/monitors/?limit=1' | python3 -c 'import json, sys; print(json.load(sys.stdin)["next"])'
-```
-
-The first prints `301 https://pulse.example.com/t/acme/status` (from Pulse or your
-proxy; the shipped one answers `308`). The second prints the HSTS line. The third, with an access token
-(`TOKEN`, from `/login`) of a member of an organization with two monitors or more,
-prints a `next` link that starts with `https://`. An `http://` link there means the
-proxy does not send `X-Forwarded-Proto`.
-
-### The shipped proxy
-
-`compose.yaml` has an optional `proxy` service: Caddy, pinned by digest, with
-`deploy/Caddyfile`. It is off until `.env` sets `COMPOSE_PROFILES=proxy`; a host
-behind a proxy or load balancer of its own leaves it off, and sets
-`PULSE_NUM_PROXIES` to the number of proxies in front of Pulse. With it on:
-
-- it answers ports 80 and 443 (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`)
-  on every IPv4 address of the host, redirects HTTP to HTTPS (`308`), and forwards
-  to `api:8000` over a network of its own, `pulse_edge`, which only `api` joins: it
-  cannot reach Redis or Postgres. HTTP/1.1 and HTTP/2;
-- IPv4 only: Docker hands an IPv6 connection to a published port through its
-  userland proxy, and Caddy would see Docker's gateway instead of the client, so
-  every IPv6 client would share one address and one rate limit. Give `PULSE_DOMAIN`
-  an A record and no AAAA record. That a client on another machine reaches Caddy
-  with its own IPv4 address is Docker's documented NAT behaviour, not tried here:
-  _The proxy check_, step 4, below, checks it on the host;
-- it gets and renews the certificate for `PULSE_DOMAIN` itself: from Let's Encrypt
-  with `PULSE_PROXY_TLS=acme` (the name must resolve to the host and port 80 be
-  reachable), or from its own authority with `internal`, for a staging host without
-  public DNS. Which authority to use is the operator's choice; another one, or a
-  certificate of your own, means a proxy of your own. Certificates and the ACME
-  account stay in the volume `caddydata`;
-- it replaces any `X-Forwarded-For` and `X-Forwarded-Proto` the client sent with its
-  own (no `trusted_proxies` in the Caddyfile), so `PULSE_NUM_PROXIES=1` is right.
-  For the same reason it does not go behind a load balancer or CDN: every client
-  would look like the load balancer, and share one rate limit;
-- it stops at start, naming the setting, while `PULSE_DOMAIN` or `PULSE_PROXY_TLS`
-  is missing.
-
-Turning it on, its checks and what to do when the certificate fails:
-_The proxy check_, below. CI's `compose` job runs it with
-`internal` on every pull request: redirect, HSTS, a forged `X-Forwarded-For` not
-believed. Why Caddy, and the other options: [ADR 0053](adr/0053-deployment-artefact.md).
-
-## The proxy check
-
-On a host that runs the shipped proxy (`COMPOSE_PROFILES=proxy`), with your host
-name in place of `pulse.example.com`, from any machine:
-
-1. `curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}\n' http://pulse.example.com/health`
-   prints `308 https://pulse.example.com/health`: plain HTTP goes to HTTPS.
-   Changes nothing.
-2. `curl --silent --show-error --head https://pulse.example.com/health` prints
-   `HTTP/2 200` and a `strict-transport-security` line, with no certificate
-   error. A certificate error, or `curl: (35)`: step 3. Changes nothing.
-3. `make logs SERVICE=proxy`: Caddy's log, followed (Ctrl+C stops). An ACME
-   error names its cause: the name does not resolve to this host, or port 80 or
-   443 is closed. Fix DNS or the firewall; Caddy retries by itself. Changes
-   nothing.
-4. Pulse sees each client's own address. From one machine:
-   `for i in 1 2 3 4 5 6; do curl --silent --output /dev/null --write-out '%{http_code} ' -H 'Content-Type: application/json' -d "{\"email\":\"check$i@example.com\",\"password\":\"not-the-password\"}" https://pulse.example.com/login; done; echo`
-   prints `401 401 401 401 401 429`: six failed logins, the sixth over the limit of
-   5 a minute for one address. Then, within the same minute, the same command from
-   a second machine with another public address prints `401` first. A `429` there
-   means both machines reach Pulse as one address (an IPv6 path, rootless Docker,
-   a daemon with `"iptables": false`, or a load balancer in front): every client
-   then shares one limit. No account is touched
-   (the emails exist nowhere); the first machine waits a minute to log in again.
-
-With `PULSE_PROXY_TLS=internal`, curl does not trust Caddy's own authority: add
-`--insecure` to step 2 on a staging host, or trust its root, which
-`deploy/release compose cp proxy:/data/caddy/pki/authorities/local/root.crt caddy-root.crt`
-copies out of the container (then `--cacert caddy-root.crt`).
+It joins `pulse_edge` (`docker network connect pulse_edge <its container>`, or that network as `external` in its own
+Compose file) and reaches `api:8000`, never Postgres or Redis. Publish its ports on IPv4 only, and give the host name an
+A record and no AAAA record: Docker hands an IPv6 connection to a published port through its userland proxy, so your
+proxy would see Docker's gateway as every such client's address, and they would share one rate limit. The same happens
+over IPv4 with rootless Docker's default port driver or a daemon with `"iptables": false`. Check 4's second machine
+shows it. `make down` leaves the network in place while your container is on it (`Resource is still in use`), and the
+next `make up` uses it again.
 
 ## Running one
 
@@ -762,4 +735,5 @@ move keep pulling from the old account's packages and later ones from the new.
 | 2026-12-15 | GitHub Actions, the release workflow started by hand on `main` at 5e8a79f (run 49432583367) | A rehearsal (README, _Releases_): `version`, `build` and every `ci` job green on the two candidate images, `promote` and the weekly scan skipped; tags, release pages and `pulse:latest` unchanged; both packages readable without a login; five of the six candidate versions deleted, GitHub refusing the last `pulse-backup` one | not timed |
 | 2026-12-18 | The developer's machine, Docker 29.9.2 (containerd image store), Compose 5.6.1, a Compose project of its own with its api and Postgres ports moved; `registry:2` on `localhost:5055` holding `pulse` and `pulse-backup` built from the branch as v0.3.0 and the real v0.2.0 copied in by digest (`imagetools create --tag`); `release-images.txt` written by `.github/release_notes.py` and served through a `curl` shim; `PULSE_REGISTRY=localhost:5055` | Refused before any Compose call, nothing created or recorded: no asset, a wrong digest in it, the registry's tag moved to another image; a bare `docker compose -f compose.yaml -f compose.release.yaml` refused at interpolation. Then _Running one_ steps 3 to 8 (`verify-release`, `deploy-check`, `preflight`, `up`, `deployed` naming the verified digests, `releases`); `make up` again with the asset unreachable (no request: recorded); the images removed, then pulled again by digest; the hand commands of DEBUGGING.md and RESTORE.md, the latter's `config \| jq` check on a host with no record (the `verified` lines on stderr, `jq` reading Compose's output alone); _Rolling back_ steps 1 to 4 to v0.2.0 (its committed digest, `pulse-backup` v0.3.0's; schemas `0.2.0, ready, newest 0.3.0`), which needed `PULSE_WEBHOOK_URL` and `PULSE_WEBHOOK_SECRET` in `.env`, as _Running one_, step 2 says to keep, and its undo | `verify-release` 5 s, `deploy-check` 2 s, `preflight` 7 s, `up` 17 s, the rollback's `up` 13 s |
 | 2026-12-28 | The developer's machine, Docker 29.9.2, a Compose project of its own, the real v0.2.0 and images built from the branch; `docker compose` typed in place of `make` and `deploy/release` | How long an upgrade from v0.2.0 and a rollback to it stop things. Checks: 10 monitors every 10 s, 2 every 30 s, the longest time between two checks of a 10 s one. API: `/health` asked every 0.1 s, the longest time between two answers. The steps of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) with the shipped proxy, and `make backup` during a dump, which it waited for | Checks: 17 to 20 s with no slow check (2 upgrades, 3 rollbacks), 34 to 36 s with two of 20 s under way (2 and 2). API: 3.8 to 6.4 s with no slow request (2 upgrades, 1 rollback), 26.7 to 27.8 s with a "check now" of 25 s under way (1 upgrade, 2 rollbacks) |
+| 2026-12-28 | The same machine, a Compose project of its own with its ports moved, the real v0.2.0 and an image built from the branch; nginx 1.31 of its own on `pulse_edge` as the proxy | The checks of _What must stand in front of Pulse_, from the same machine; not 4's second machine, and 2 only on an organization without monitors, where it prints `None`. Check 7 with a limit of 20 connections for one address: 7 and 29 of 60 refused. The refusals of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away), placed on the running new version, checked, then the switch to v0.2.0 and back: `/signup` asked every 0.2 s during the switch answered 403 all 77 times; on v0.2.0 the two spellings of each address were refused, and `/health` and another organization's status page answered 200; with the refusals taken away, 405 on the new version. HAProxy 3.2 with a rule on the address as sent refused `/signup` and let `/%73ignup` through. With the proxy stopped, 000 from outside and 200 on the loopback | not timed |
 | 2026-12-28 | The same machine, a Compose project of its own with its ports moved, the real v0.2.0 and images built from the branch as v0.3.0 in a `registry:2`; `deploy/release compose` as printed, its record of verified digests written by hand | The steps of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) typed in one go, 1 to 4, then _Rolling back_ steps 1, 3 and 4 (the commands behind `make`), their undo and step 5: an active and a deleted organization, each with a monitor on Azure's address and one whose host does not resolve. All four were listed and deleted, the second organization restored by its owner for it; v0.2.0 checked none of them; sign-up, logins and the deleted organization answered 403, 403 and an empty 404, and as before after step 5; a deleted monitor was restored | not timed |

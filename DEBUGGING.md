@@ -282,7 +282,7 @@ what it found, and its log lists the findings. Two issues, never mixed:
   - one of the newest release's `pulse` or `pulse-backup`: the fix is in `main`
     once step 1, 2 or 3 is done there; then a PATCH release (README, _When to
     release_). A host that runs it gets it at its next upgrade;
-  - one of `compose.yaml`'s postgres, redis or caddy: step 2 above for its digest
+  - one of `compose.yaml`'s postgres or redis: step 2 above for its digest
     in `compose.yaml` (Dependabot watches it), then a PATCH release, since hosts
     run the release's `compose.yaml`, and the scan reads that release's, so the
     issue stays until the PATCH release is out. With no fixed digest yet, nothing to do but
@@ -317,12 +317,11 @@ restart nobody asked for, a worker's check missing, a delivery left `sending`.
 Typed on the host, in the checkout:
 
 ```bash
-for service in api worker deliveries scheduler beat redis backup proxy; do echo "$service $(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$(deploy/release compose ps --quiet $service)")"; done
+for service in api worker deliveries scheduler beat redis backup; do echo "$service $(docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' "$(deploy/release compose ps --quiet $service)")"; done
 ```
 
 For each service it prints whether its last end was a kill for memory (`true`)
-and how many times it was restarted (`proxy` prints an error when the profile is
-off). Then what each uses now, against its limit:
+and how many times it was restarted. Then what each uses now, against its limit:
 
 ```bash
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'

@@ -212,7 +212,7 @@ def test_the_third_party_images_are_the_released_compose_yamls(tmp_path):
         "services": {
             **released["services"],
             "postgres": {"image": "postgres:16@sha256:" + "c" * 64},
-            "proxy": {"image": "caddy:2@sha256:" + "d" * 64, "profiles": ["proxy"]},
+            "search": {"image": "opensearch:3@sha256:" + "d" * 64},
         }
     }
     compose = tmp_path / "compose.yaml"
