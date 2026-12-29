@@ -67,6 +67,8 @@ core/middleware.py
 core/deprecation.py
 core/logs.py
 core/ratelimit.py
+# Whether Redis is asked or skipped: every limit, cached page and publish of the api
+core/redis_guard.py
 core/throttling.py
 core/docs.py
 monitors/state.py
@@ -167,6 +169,9 @@ tests/core/test_deprecation.py
 tests/orgs/test_schema_releases.py
 tests/core/test_docs_routes.py
 tests/core/test_rate_limit.py
+tests/core/test_redis_guard.py
+tests/test_without_redis.py
+tests/redis_valve.py
 tests/core/test_error_answers.py
 tests/orgs/test_alerts_per_organization.py
 tests/orgs/test_invites.py

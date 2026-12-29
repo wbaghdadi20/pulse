@@ -93,9 +93,9 @@ is in the account's activity (`/me/activity`) whether or not its notice was mail
 - A request, task or command that committed answers what it would have, whatever
   fails after the commit. The failure is in the logs, at ERROR, with the
   organization.
-- Ticket 42 (answering without Redis) still owns what happens before the commit:
-  with Redis stopped, a person's request fails at the rate limiter
-  (`core.ratelimit.fixed_window`) before any work starts.
+- What happens before the commit is [ADR 0067](0067-without-redis.md)'s. Until it was
+  built, with Redis stopped, a person's request failed at the rate limiter before any
+  work started.
 
 ### When to revisit
 
@@ -219,6 +219,10 @@ stay `pending`, and the sweep queues them.
 | A line and a traceback per id | each id named | a broker dropping during a sweep of 2000 rows logs 2000 tracebacks per organization |
 | **Stop at the first failure, one line** (chosen) | one line per batch; the broker is not asked again while it is down | a one-off failure delays the rest of that batch by up to 3 minutes |
 | A broker health check before publishing | no failed publish | a round trip on every publish |
+
+> Amended on 2026-12-29 by [ADR 0067](0067-without-redis.md) (_What opens the breaker_): the api
+> publishes up to 100 messages at once, and stops at the first hundred that fails. `not_queued`
+> then counts that whole hundred, though Redis may have taken some of it.
 
 **D8. Where it lives**: a module of its own, `notifications/sweep.py`, and a thin
 task in `notifications/tasks.py`, the shape of the tick. The state machine stays in

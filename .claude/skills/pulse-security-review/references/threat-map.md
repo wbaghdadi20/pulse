@@ -148,7 +148,9 @@ code typed for the same token (`mfa_time`, ADR 0056); `sessions.mfa_at` says whe
 Per client address, with wrong passwords counted per email at `/login` and per session at `/reauth`, and wrong
 second-factor codes per account for the hour by every route together (`accounts.mfa.count_attempt`, fail closed);
 `X-Forwarded-For` ignored unless `PULSE_NUM_PROXIES` says a proxy is in front, and believed then only because the
-api is published on the host's loopback (ADR 0042); with Redis down the API answers 500, or 503 where the limit is counted inside `fail_closed`, rather than run unlimited.
+api is published on the host's loopback (ADR 0042). With Redis down, or refusing writes, no limit stops (ADR 0067):
+one on guessing refuses with 503 (`fixed_window` inside `fail_closed`), any other is counted in the process
+(`or_in_process`, read back with `peek_or_in_process`); `core/redis_guard.py` decides when Redis is skipped.
 An operator-issued recovery proof (`accounts/recovery.py`, ADR 0016 amended 2026-12-10) skips the per-email count
 only: the per-address throttle runs first, the password is always checked, at most 3 attempts per proof, each
 claimed by one `UPDATE ... WHERE attempts < 3` committed before the check; any proof that is not live for that email
@@ -156,14 +158,16 @@ makes an ordinary login.
 
 API keys are counted per key and per organization when the key is authenticated, before permissions
 (`apikeys.services.count_request`, limits from `orgs/limits.py`), and a
-well-formed key that is no usable key counts against its address (`badkey:<address>`), read with `peek` before any
+well-formed key that is no usable key counts against its address (`badkey:<address>`), read with `peek_or_in_process` before any
 lookup.
 
 - **Held by**: `tests/accounts/test_guessing_limit.py`, `tests/core/test_rate_limit.py`, `tests/core/test_docs_routes.py`,
   `tests/accounts/test_recovery.py`, `tests/accounts/test_recovery_race.py`, `tests/accounts/test_issue_recovery_proof.py`,
-  `tests/apikeys/test_authentication.py`, `tests/apikeys/test_counting.py`.
+  `tests/apikeys/test_authentication.py`, `tests/apikeys/test_counting.py`, `tests/core/test_redis_guard.py`,
+  `tests/test_without_redis.py`.
 - **Look for**: a new route with no throttle or the wrong one; a count keyed on something the client chooses; a schema
-  prefix added to the rate-limit key (one count per organization); a limit that fails open; a recovery proof's
+  prefix added to the rate-limit key (one count per organization); a limit that fails open, or is written in one place
+  and read in another; a recovery proof's
   attempts read and then written, or counted after the password check; a proof that skips anything besides the
   per-email count, or is spent outside the session's transaction or before the person's row lock; the proof in a log
   line, an answer or a stored column other than its sha256; a route that issues or lists proofs; a key
