@@ -131,7 +131,6 @@ PULSE_SERVICES = [
     "redis",
     "postgres",
     "backup",
-    "proxy",
 ]
 
 
@@ -151,11 +150,7 @@ def test_the_demo_services_run_only_in_the_demo_profile():
     """catcher, flaky and mailpit are development targets: a production host never
     starts them."""
     services = load("compose.yaml")["services"]
-    demo = {
-        name
-        for name, service in services.items()
-        if "profiles" in service and name != "proxy"
-    }
+    demo = {name for name, service in services.items() if "profiles" in service}
 
     assert demo == {"catcher", "flaky", "mailpit"}
     for name in demo:
@@ -170,18 +165,29 @@ def test_make_starts_the_demo_services_in_development():
     assert re.search(r"^DEV\s+:= docker compose --profile demo$", makefile, re.M)
 
 
-def test_make_down_stops_the_proxy_on_a_release_host():
-    """A --profile on the command line replaces .env's COMPOSE_PROFILES=proxy."""
+def test_make_down_stops_the_demo_services_of_an_older_release():
+    """Compose leaves a profile's containers running on a down without it."""
     makefile = (ROOT / "Makefile").read_text()
 
-    assert re.search(
-        r"^DOWN\s+:= \$\(STACK\) --profile demo --profile proxy down$", makefile, re.M
-    )
+    assert re.search(r"^DOWN\s+:= \$\(STACK\) --profile demo down$", makefile, re.M)
 
 
 def test_the_api_is_published_on_the_hosts_loopback_only():
     """Behind the proxy, whoever reaches gunicorn directly could forge X-Forwarded-*."""
     assert compose_service("api")["ports"] == ["127.0.0.1:8100:8000"]
+
+
+def test_a_production_host_publishes_nothing_beyond_its_loopback():
+    """What ends TLS in front of Pulse is the host's own: Pulse opens no port itself."""
+    published = [
+        port
+        for services in (load("compose.yaml")["services"], overlay())
+        for service in services.values()
+        if service.get("profiles") != ["demo"]
+        for port in service.get("ports", [])
+    ]
+
+    assert published == ["127.0.0.1:8100:8000", "127.0.0.1:5433:5432"]
 
 
 def test_mailpits_page_is_on_the_hosts_loopback_only_and_its_smtp_unpublished():
@@ -270,13 +276,13 @@ RELEASE_TAG = "${PULSE_VERSION:?set PULSE_VERSION to a released tag, such as v0.
 VERIFIED = "{}:?use make, or deploy/release compose in place of docker compose (docs/DEPLOY.md)}}"
 
 
-def overlay() -> dict[str, Any]:
+def overlay(section: str = "services") -> dict[str, Any]:
     from tests.test_supply_chain import ComposeLoader
 
-    services: dict[str, Any] = yaml.load(
+    content: dict[str, dict[str, Any]] = yaml.load(
         (ROOT / "compose.release.yaml").read_text(), ComposeLoader
-    )["services"]
-    return services
+    )
+    return content[section]
 
 
 def test_a_release_pulls_every_image_pulse_builds_and_builds_none():
@@ -471,7 +477,7 @@ def test_every_production_service_but_postgres_has_a_memory_limit():
     production = {
         name
         for name, service in load("compose.yaml")["services"].items()
-        if service.get("profiles", ["proxy"]) == ["proxy"]
+        if "profiles" not in service
     }
     limits = {
         name: service.get("deploy", {}).get("resources", {}).get("limits", {})
@@ -486,7 +492,6 @@ def test_every_production_service_but_postgres_has_a_memory_limit():
         "beat",
         "redis",
         "backup",
-        "proxy",
     }
     assert "deploy" not in overlay().get("postgres", {})
     for name in production - {"postgres"}:
@@ -518,55 +523,19 @@ def test_a_release_keeps_api_and_worker_off_the_targets_network():
     assert "!override [default]" in text
 
 
-def test_the_proxy_reaches_the_api_and_nothing_else():
-    """A compromised proxy finds no Redis or Postgres on its network."""
+def test_only_the_api_is_on_the_network_for_a_proxy_in_a_container():
+    """A compromised proxy finds no Redis or Postgres there."""
     base = load("compose.yaml")
     on_edge = {
         name
-        for name, service in base["services"].items()
-        if "edge" in service.get("networks", [])
-    } | {
-        name
-        for name, service in overlay().items()
+        for services in (base["services"], overlay())
+        for name, service in services.items()
         if "edge" in service.get("networks", [])
     }
 
-    assert on_edge == {"proxy", "api"}
-    assert base["networks"]["edge"] is None, "a plain network of the project"
-
-
-def test_the_proxy_runs_only_in_its_profile_with_its_config_and_certificates():
-    proxy = compose_service("proxy")
-
-    assert proxy["profiles"] == ["proxy"]
-    # IPv4 only: an IPv6 client would reach Caddy as the gateway's address.
-    assert proxy["ports"] == [
-        "0.0.0.0:${PULSE_PROXY_HTTP_PORT:-80}:80",
-        "0.0.0.0:${PULSE_PROXY_HTTPS_PORT:-443}:443",
-    ]
-    assert proxy["volumes"] == [
-        "./deploy/Caddyfile:/etc/caddy/Caddyfile:ro",
-        "caddydata:/data",
-    ]
-    assert proxy["networks"] == ["edge"]
-    assert "caddydata" in load("compose.yaml")["volumes"]
-    assert proxy["environment"] == {
-        "PULSE_DOMAIN": "${PULSE_DOMAIN:-}",
-        "PULSE_PROXY_TLS": "${PULSE_PROXY_TLS:-}",
-    }
-
-
-def test_the_proxy_trusts_no_forwarded_header_from_its_clients():
-    """Without trusted_proxies, Caddy replaces a client's X-Forwarded-For and -Proto."""
-    caddyfile = "\n".join(
-        line
-        for line in (ROOT / "deploy" / "Caddyfile").read_text().splitlines()
-        if not line.lstrip().startswith("#")
-    )
-
-    assert "trusted_proxies" not in caddyfile
-    assert "header_up" not in caddyfile
-    assert "reverse_proxy api:8000" in caddyfile
+    assert on_edge == {"api"}
+    assert "edge" not in base["networks"], "a release host's only"
+    assert overlay("networks") == {"edge": None}
 
 
 def env_file(name: str) -> dict[str, str]:
@@ -590,15 +559,11 @@ def test_the_load_test_api_starts_with_mail_off():
     assert env["PULSE_EMAIL_SECURITY"] != "none"
 
 
-# Read by Compose on a production host only (compose.release.yaml, the proxy): Django
-# never sees them, so development has none of them.
+# Read by Compose on a production host only (compose.release.yaml): Django never sees
+# them, so development has none of them.
 PRODUCTION_ONLY = {
     "PULSE_VERSION",
     "PULSE_REGISTRY",
-    "PULSE_DOMAIN",
-    "PULSE_PROXY_TLS",
-    "PULSE_PROXY_HTTP_PORT",
-    "PULSE_PROXY_HTTPS_PORT",
     "PULSE_API_MEMORY",
     "PULSE_WORKER_MEMORY",
     "PULSE_DELIVERIES_MEMORY",
@@ -606,7 +571,6 @@ PRODUCTION_ONLY = {
     "PULSE_BEAT_MEMORY",
     "PULSE_REDIS_MEMORY",
     "PULSE_BACKUP_MEMORY",
-    "PULSE_PROXY_MEMORY",
     "PULSE_WORKER_CONCURRENCY",
 }
 
@@ -644,15 +608,8 @@ def test_the_production_template_is_a_production_one():
     assert production["PULSE_NUM_PROXIES"] == "1"
     # What Docker's health check of the api sends as its Host.
     assert "localhost" in production["DJANGO_ALLOWED_HOSTS"].split(",")
-    # Never the demo targets (catcher and flaky would run). The proxy is the
-    # operator's choice: offered, off.
+    # Never the demo targets (catcher and flaky would run).
     assert "COMPOSE_PROFILES" not in production
-    template = (ROOT / ".env.production.example").read_text()
-    assert re.search(r"^# COMPOSE_PROFILES=proxy$", template, re.M)
-    assert production["PULSE_DOMAIN"] == production["PULSE_PROXY_TLS"] == ""
-    # ACME and Caddy's HTTP-to-HTTPS redirect assume the standard ports.
-    assert production["PULSE_PROXY_HTTP_PORT"] == "80"
-    assert production["PULSE_PROXY_HTTPS_PORT"] == "443"
     # Mail in clear is for the development catcher only (pulse.E021).
     assert production["PULSE_EMAIL_SECURITY"] in {"starttls", "tls"}
     assert production["PULSE_EMAIL_HOST"] != "mailpit"

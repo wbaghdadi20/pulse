@@ -299,20 +299,12 @@ jobs:
 
       - name: A production .env from the template
         run: |
-          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_VERSION|PULSE_REGISTRY|PULSE_DOMAIN|PULSE_PROXY_TLS|PULSE_PROXY_HTTP_PORT|PULSE_PROXY_HTTPS_PORT)=' .env.production.example > .env
+          grep -vE '^(DJANGO_SECRET_KEY|PULSE_JWT_SECRET|PULSE_SECRETS_KEY|POSTGRES_PASSWORD|PULSE_VERSION|PULSE_REGISTRY)=' .env.production.example > .env
           for name in DJANGO_SECRET_KEY PULSE_JWT_SECRET POSTGRES_PASSWORD; do
             echo "$name=$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" >> .env
           done
           echo "PULSE_SECRETS_KEY=$(python3 -c 'import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())')" >> .env
           echo "PULSE_VERSION=v0.0.0-ci" >> .env
-          printf '%s\n' COMPOSE_PROFILES=proxy PULSE_DOMAIN=pulse.example.com PULSE_PROXY_TLS=internal >> .env
-          # The runner's own 80 and 443 may be taken: two free ports instead.
-          ports=$(python3 -c '
-          import socket
-          sockets = [socket.create_server(("0.0.0.0", 0)) for _ in range(2)]
-          for name, s in zip(["HTTP", "HTTPS"], sockets):
-              print(f"PULSE_PROXY_{name}_PORT={s.getsockname()[1]}")')
-          echo "$ports" | tee -a .env >> "$GITHUB_ENV"
           docker network create pulse-targets
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -361,8 +353,8 @@ jobs:
           cat "$RUNNER_TEMP/bare"
           grep -E 'required variable PULSE_(BACKUP_)?IMAGE is missing a value' "$RUNNER_TEMP/bare"
 
-      - name: Only Pulse's services, and the proxy
-        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat deliveries postgres proxy redis scheduler worker"
+      - name: Only Pulse's services
+        run: test "$($COMPOSE config --services | sort | paste -sd ' ')" = "api backup beat deliveries postgres redis scheduler worker"
 
       # As make up: the database first, in a one-off container, then the services.
       - name: Migrates
@@ -374,8 +366,9 @@ jobs:
       - name: Deploy checks
         run: $COMPOSE exec -T api python manage.py check --deploy --fail-level WARNING
 
-      # The proxy's side, sent by hand: Host, and X-Forwarded-Proto once it ended TLS.
-      - name: HTTPS behind the proxy
+      # What stands in front of Pulse on a host, sent by hand: Host, X-Forwarded-Proto
+      # once it ended TLS, and the client's address after whatever the client sent.
+      - name: HTTPS behind a proxy
         run: |
           redirect=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' -H 'Host: pulse.example.com' http://localhost:8100/t/acme/status)
           test "$redirect" = "301 https://pulse.example.com/t/acme/status"
@@ -384,32 +377,26 @@ jobs:
           curl --silent --show-error --fail --output /dev/null http://localhost:8100/health
           curl --silent --show-error --fail --output /dev/null http://localhost:8100/ready
 
-      # Caddy's own authority (PULSE_PROXY_TLS=internal): its root is trusted for
-      # these requests only. Each forged X-Forwarded-For is a new address to Pulse
-      # if believed; through the proxy, the sixth login is still refused (limit 5).
+      # 203.0.113.<i> is the client's invention, 198.51.100.7 the address the proxy saw.
+      # Believed, each invention would be a new address, and the sixth login a 401.
       # The limit counts per clock minute, so the logins start in a fresh one when
       # fewer than 10 seconds of this one remain.
-      - name: HTTPS through the proxy
+      - name: A forged client address is not believed
         run: |
-          $COMPOSE cp proxy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/caddy-root.crt"
-          https="curl --silent --show-error --cacert $RUNNER_TEMP/caddy-root.crt --connect-to pulse.example.com:443:127.0.0.1:$PULSE_PROXY_HTTPS_PORT"
-          redirect=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' --connect-to "pulse.example.com:80:127.0.0.1:$PULSE_PROXY_HTTP_PORT" http://pulse.example.com/health)
-          test "$redirect" = "308 https://pulse.example.com/health"
-          $https --fail --head -H 'X-Forwarded-Proto: http' https://pulse.example.com/health \
-            | tr -d '\r' | grep -ix 'strict-transport-security: max-age=31536000'
           left=$((60 - $(date +%s) % 60))
           if [ "$left" -lt 10 ]; then sleep "$left"; fi
           codes=$(for i in 1 2 3 4 5 6; do
-            $https --output /dev/null --write-out '%{http_code} ' -H "X-Forwarded-For: 203.0.113.$i" \
+            curl --silent --show-error --output /dev/null --write-out '%{http_code} ' \
+              -H 'Host: pulse.example.com' -H 'X-Forwarded-Proto: https' -H "X-Forwarded-For: 203.0.113.$i, 198.51.100.7" \
               -H 'Content-Type: application/json' -d "{\"email\":\"nobody$i@example.com\",\"password\":\"not-the-password\"}" \
-              https://pulse.example.com/login
+              http://localhost:8100/login
           done)
           echo "$codes"
           test "$codes" = "401 401 401 401 401 429 "
 
       - name: Memory limits and the worker's concurrency
         run: |
-          for service in api worker deliveries scheduler beat redis backup proxy; do
+          for service in api worker deliveries scheduler beat redis backup; do
             memory=$(docker inspect --format '{{.HostConfig.Memory}}' "$($COMPOSE ps --quiet "$service")")
             echo "$service: $memory"
             test "$memory" -gt 0
@@ -421,7 +408,6 @@ jobs:
           test "$(networks worker)" = "pulse_default "
           test "$(networks deliveries)" = "pulse_default "
           test "$(networks scheduler)" = "pulse_default "
-          test "$(networks proxy)" = "pulse_edge "
           test "$(networks redis)" = "pulse_default "
 
       - name: The database's log holds no secret

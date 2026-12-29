@@ -207,6 +207,8 @@ the merge and release paths. The two known limits above on upstream images and o
 that weekly signal; the fixes stay a digest pull request or a PATCH release. The caddy image is pinned by digest like
 the others, and Dependabot's `docker-compose` entry watches it.
 
+> Since 2026-12-28 no proxy is shipped ([ADR 0053](0053-deployment-artefact.md), D6 as amended): the caddy image is gone.
+
 ## Amended 2026-12-17: a Debian fix before its digest, and restic built from source
 
 On 2026-12-16 at about 21:50 UTC Grype's database gained two sets of Highs, and every pull request's `ci` and

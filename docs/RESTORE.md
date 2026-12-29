@@ -168,7 +168,6 @@ new machine with Docker, the commands typed in the repository's folder:
      -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_HOST[[:space:]]*[=:].*|PULSE_EMAIL_HOST=|" \
      -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_USER[[:space:]]*[=:].*|PULSE_EMAIL_USER=|" \
      -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_EMAIL_PASSWORD[[:space:]]*[=:].*|PULSE_EMAIL_PASSWORD=|" \
-     -e "s|^[[:space:]]*(export[[:space:]]+)?COMPOSE_PROFILES[[:space:]]*[=:].*|COMPOSE_PROFILES=|" \
      -e "s|^[[:space:]]*(export[[:space:]]+)?PULSE_VERSION[[:space:]]*:[[:space:]]*|PULSE_VERSION=|" \
      .env
    ```
@@ -188,27 +187,17 @@ new machine with Docker, the commands typed in the repository's folder:
    | Alerts to mailboxes; mail: invitations, owner invitations, password resets | `PULSE_EMAIL_HOST` blank turns mail off: each alert mail is tried again (`mail_off`) until its retry window ends; the relay's login goes too |
    | Alerts of a release before 0.3.0, every one to `PULSE_WEBHOOK_URL` | the address becomes port 9 of the worker's own container, where nothing listens: each alert fails, is tried `PULSE_ALERT_MAX_ATTEMPTS` times and ends `failed`. Such a release refuses to start with it blank. A new `PULSE_WEBHOOK_SECRET` too, so nothing this machine signs passes for production's. A later release reads neither, and a `.env` without them is left as it is |
    | Monitor checks, one request to each monitor's address | nothing: they run from this machine as production's do, which is expected, and the incidents they open stay here |
-   | The shipped proxy (`COMPOSE_PROFILES=proxy`): asks the certificate authority for production's host name and answers on ports 80 and 443 | `COMPOSE_PROFILES` emptied: `make up` starts no `proxy` |
    | The off-site copy: uploads, checks and prunes in production's repository | H1's `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true`, checked in H2 |
 
-   Type the rest of the rehearsal in this same shell, after removing a
-   `COMPOSE_PROFILES` it may export, which would start the proxy whatever `.env`
-   says:
+   Type the rest of the rehearsal in this same shell. Ask Compose what the release's stack will use:
 
    ```bash
-   unset COMPOSE_PROFILES
-   ```
-
-   Then ask Compose what the release's stack will use:
-
-   ```bash
-   deploy/release compose config --format json | jq '.services as $s | ($s.worker.environment // {}) as $w | {proxy_absent: ($s | has("proxy") | not), webhook_is_rehearsal: (($w.PULSE_WEBHOOK_URL // "http://127.0.0.1:9/rehearsal") == "http://127.0.0.1:9/rehearsal"), mail_host_empty: (($w.PULSE_EMAIL_HOST // "") == ""), mail_user_empty: (($w.PULSE_EMAIL_USER // "") == ""), mail_password_empty: (($w.PULSE_EMAIL_PASSWORD // "") == "")}'
+   deploy/release compose config --format json | jq '(.services.worker.environment // {}) as $w | {webhook_is_rehearsal: (($w.PULSE_WEBHOOK_URL // "http://127.0.0.1:9/rehearsal") == "http://127.0.0.1:9/rehearsal"), mail_host_empty: (($w.PULSE_EMAIL_HOST // "") == ""), mail_user_empty: (($w.PULSE_EMAIL_USER // "") == ""), mail_password_empty: (($w.PULSE_EMAIL_PASSWORD // "") == "")}'
    ```
 
    `config --format json` prints the stack as Compose resolves it from `.env` and
-   this shell, whatever form `.env` uses; `jq` turns it into five answers, never
-   a value, so production's addresses and logins are not printed: whether the
-   stack has no `proxy`, whether `worker`'s alert webhook is the rehearsal's
+   this shell, whatever form `.env` uses; `jq` turns it into four answers, never
+   a value, so production's addresses and logins are not printed: whether `worker`'s alert webhook is the rehearsal's
    address or absent (only a release before 0.3.0 reads it), and whether its mail host, login and password are empty. Each must
    be `true`. Anything `false`: stop, correct `.env` by hand and run it again;
    this check is the guard, and it runs once more right before A7's `make up`.
@@ -673,14 +662,11 @@ dump.
   `PULSE_BACKUP_OFFSITE_FETCH_ONLY=true` with a login that cannot change the copies
   where the storage has one, A3 to A6 are the proof, and Pulse starts there only
   after step 4's `sed` command and its `docker compose ... config` check answering
-  `true` five times, again right before A7's `make up`, and `make check-secrets` showing `ok 0`, without
+  `true` four times, again right before A7's `make up`, and `make check-secrets` showing `ok 0`, without
   `make resend-owner-invite` or any message to the people in the dump. Check that
   alerts fail and none is sent: in A9 `deliveries` logs `delivery_failed: <id>,
   cannot_decrypt` (or, for mail, retries until `retry_window_ended`) for each, never
-  `delivery_sent: <id>`, and production's receivers get nothing from that machine. Check that no proxy runs there: on the host, in
-  the repository's folder, `deploy/release compose ps` (the running containers of
-  the release's stack) lists no `proxy`. Write the
-  times
+  `delivery_sent: <id>`, and production's receivers get nothing from that machine. Write the times
   under _Done once_ and in ADR 0052's _Measured restore time_, and compare the
   total with the RTO the operator sets (4 hours proposed).
 - **Check the storage's protection with its own tools**: that the server's login
@@ -782,11 +768,6 @@ the steps, not the RTO (_To do at handover_).
   Connection refused'))` up to attempt 4, then `alert 1000002 failed after 5
   attempts`, and no `alert <id> sent` line. catcher's inbox held 0 alerts and
   mailpit 0 messages: nothing reached a receiver.
-- Step 4's `COMPOSE_PROFILES` line, added after both runs, was tried on a copy of
-  `.env.production.example` with `COMPOSE_PROFILES=proxy` uncommented: before it,
-  `docker compose -f compose.yaml -f compose.release.yaml config --services`
-  listed `proxy` among the services; after step 4's `sed` command, copied from this
-  file, it did not, and the command had changed its eight lines and nothing else.
 - Step 4's patterns and its `docker compose ... config` check, added after both
   runs, were tried on copies of `.env.production.example` whose alert webhook,
   mail host, mail login and `COMPOSE_PROFILES=proxy` were written as `NAME=value`,
@@ -804,6 +785,10 @@ the steps, not the RTO (_To do at handover_).
   `PULSE_VERSION=v0.3.0` and `make -n up` used `compose.release.yaml`; with
   `COMPOSE_PROFILES=proxy` exported, `proxy_absent` was `false`. No value from
   `.env` appeared in its output.
+- Without the shipped proxy, gone since: on 2026-12-28 the `sed` command and the check, copied from this file, were
+  tried on a copy of `.env.production.example` with `PULSE_VERSION`, the webhook and the mail login written with `:` and
+  the mail host with `export` and ` = `. Every one of the four answers was `false` before the command and `true` after
+  it, and `.env` held `PULSE_VERSION=v0.3.0`.
 - Setting up, from an earlier run the same day: `make up` before `make
   backup-offsite-init` left `backup` unhealthy with `no repository at the
   configured address: make backup-offsite-init`, as README's order (init, then

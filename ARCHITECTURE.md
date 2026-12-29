@@ -204,10 +204,9 @@ session kept in Postgres, so any replica can answer any request. Only `api` chec
 
 ### Deployment: every service, and who talks to whom
 
-Fifteen services in two Compose projects. `flaky`, `catcher` and `mailpit` are
+Fourteen services in two Compose projects. `flaky`, `catcher` and `mailpit` are
 services of the `pulse` project for convenience, in its Compose profile `demo`, which development
-starts and a production host never has; Pulse treats them as outsiders. `proxy`, the
-optional TLS proxy, is in profile `proxy`, which only a production host may turn on. `shop` is a
+starts and a production host never has; Pulse treats them as outsiders. `shop` is a
 separate project, like a service another team operates.
 
 ```mermaid
@@ -224,7 +223,6 @@ flowchart LR
         catcher["<b>catcher</b><br/>host port 8400, profile demo"]
         mailpit["<b>mailpit</b><br/>host port 127.0.0.1:8025, profile demo"]
         backup["<b>backup</b>"]
-        proxy["<b>proxy</b> (Caddy)<br/>host ports 80 and 443 (IPv4), profile proxy,<br/>network pulse_edge with api only"]
     end
 
     subgraph shopproj ["Compose project: shop (network shop_default)"]
@@ -249,7 +247,6 @@ flowchart LR
     deliveries -- "signed webhooks, to an inbox;<br/>Slack messages, to the fake Slack" --> catcher
     deliveries -- "email destinations, SMTP on 1025" --> mailpit
     backup -- "dumps, restores" --> postgres
-    proxy -- "HTTPS ended, forwarded<br/>with X-Forwarded-*" --> api
     api -. "check now" .-> shop
     worker -. "scheduled checks" .-> shop
     shop -- "catalogue, /ht/" --> shopdb
@@ -267,7 +264,7 @@ points at `shop-db` or `shop-redis`.
 | Network         | Members                                                   | Purpose                                 |
 | --------------- | --------------------------------------------------------- | --------------------------------------- |
 | `pulse_default` | api, worker, deliveries, scheduler, beat, redis, postgres, flaky, catcher, mailpit, backup | Pulse's own traffic |
-| `pulse_edge`    | proxy, and api on a release host                          | the proxy to the api, nothing else      |
+| `pulse_edge`    | api, on a release host only                               | for a TLS proxy of the host's own in a container: it reaches api, nothing else |
 | `pulse-targets` | api, worker, shop (development only)                      | the only path from Pulse to shop        |
 | `shop_default`  | shop, shop-db, shop-redis                                 | shop's private dependencies             |
 
@@ -291,14 +288,12 @@ A release host runs `compose.yaml` with `compose.release.yaml` on top, through
 images come from the registry by the digests the release published, checked against
 its `release-images.txt` and the registry's tags before anything runs, and nothing of
 Pulse's is built; api, worker, deliveries,
-scheduler, beat, redis, backup and the proxy each have a memory limit (Postgres none);
+scheduler, beat, redis and backup each have a memory limit (Postgres none);
 the worker runs a fixed
 number of checks at once; api and worker leave `pulse-targets`, and api joins `pulse_edge`,
-the proxy's network, so on that host no container outside Pulse's own reaches `api:8000` and
-the proxy reaches nothing but the api. The proxy, Caddy (`proxy` profile, off unless `.env`
-turns it on), answers 80 and 443 on the host's IPv4 addresses, ends TLS for
-`PULSE_DOMAIN`, and forwards to `api:8000` with its own `X-Forwarded-*`. A host with a
-proxy or load balancer of its own leaves it off.
+where a proxy of the host's own that runs in a container reaches it and nothing else, so on that host no
+other container outside Pulse's own reaches `api:8000`. Pulse ships no proxy: what must stand in front of
+it is in docs/DEPLOY.md, _What must stand in front of Pulse_.
 
 ### Build and release
 
@@ -2920,10 +2915,10 @@ replaced in part says so under the replaced sentence, starting with exactly
 | A deprecated response field cannot be measured | Pulse cannot tell whether a client reads a field; its removal rests on the notice alone | accepted: ADR 0041 |
 | The release drill exercises what its smoke calls | a route or task it does not call could still break under the previous release | accepted: ADR 0041; the smoke grows when the floor release moves |
 | Postgres has no memory limit; the other containers are killed at theirs | a worker killed at its limit loses its running check; an attempt to send that it was making stays `sending` until the sweep takes it over ([ADR 0062](docs/adr/0062-unsent-deliveries.md)); Redis loses about a second of queue | accepted: ADR 0053; the defaults are twice a measured peak, `PULSE_*_MEMORY` raises them |
-| The shipped proxy serves IPv4 clients only | an IPv6 client would reach it as Docker's gateway, sharing one rate limit with every other; the proxy publishes on IPv4 and the host name gets no AAAA record | until IPv6 clients are needed: `enable_ipv6` on `pulse_edge` (ADR 0053) |
+| Two slow connections stop the API unless what stands in front of it takes requests and answers whole | each of `api`'s two processes waits for its client, sending or reading, for up to 60 s silent; checks and alerts go on; v0.2.0 has it too | accepted before v1.0.0 and to be settled for it: [docs/DEPLOY.md, _A known limit_](docs/DEPLOY.md#a-known-limit), ADR 0053 (D6 as amended 2026-12-28) |
 | A release tag outside `main` is refused only by the tagged commit's own workflow | it catches a mistaken tag, not an admin's on an older commit without the check | accepted: ADR 0053; the release procedure and the rulesets hold: only an admin can create a `v*` tag, and only an admin can edit or delete a ruleset |
 | Nobody has deployed Pulse from `docs/DEPLOY.md` alone on a fresh host | a gap in the document shows only then | at handover, on acksession's staging host (`docs/DEPLOY.md`, _To do at handover_) |
-| Upstream postgres, redis and caddy can carry fixable Highs Pulse cannot fix | the weekly `image-scan.yml` run is red and comments on the open `image-scan` issue until upstream ships a fix | accepted: ADR 0053; a digest pull request then |
+| Upstream postgres and redis can carry fixable Highs Pulse cannot fix | the weekly `image-scan.yml` run is red and comments on the open `image-scan` issue until upstream ships a fix | accepted: ADR 0053; a digest pull request then |
 | A host trusts GitHub for the digests it runs | `deploy/release` reads them from the release's `release-images.txt` over HTTPS, locked by immutable releases; only an admin can start a release (create its `v*` tag), but once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it; the first run of a version needs GitHub | accepted: ADR 0053 (amended 2026-12-18); signing is acksession's |
 | Untagged candidates of failed releases stay in the registry | they take space until deleted by hand, never one a tag needs ([docs/DEPLOY.md, _The two images_](docs/DEPLOY.md#the-two-images)) | past about 20: a pruning job (ADR 0053) |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |

@@ -31,7 +31,7 @@ nothing else fits.
 | `core/middleware.py`, `core/deprecation.py` (headers added to answers: `Deprecation`, `Sunset`, `Link`; a log line per use of a deprecated operation or parameter, with the membership id or the API key's id and prefix, never the key) | 3 (a non-member's 404 stays an unknown slug's, headers included); logs (ids only, never a parameter's value) |
 | `core/docs.py`, CORS headers, the status API, templates | 10 |
 | `core/pipeline.py` (`/ready/pipeline`: an anonymous path over every organization's schema, the metrics token's comparison, `Verdict.reason` kept out of answers; no value an organization can write may move a signal) | 1, 3, 5, 7 |
-| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `deploy/` (the shipped proxy's config, `deploy/release`'s image verification), `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `.claude/skills/pulse-workflow/`, `AGENTS.md`, `CLAUDE.md` | 11 |
+| `requirements*.txt`, Dockerfiles, `compose*.yaml`, `deploy/` (`deploy/release`'s image verification), `.github/`, `gunicorn.conf.py`, `.env*.example`, `config/settings.py`, `pyproject.toml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, `.gitignore`, `.claude/agents/`, `.claude/settings.json`, `.mcp.json`, `.claude/skills/*/scripts/`, `.claude/skills/pulse-review/`, `.claude/skills/pulse-security-review/`, `.claude/skills/pulse-workflow/`, `AGENTS.md`, `CLAUDE.md` | 11 |
 | `backup/`, `docs/RESTORE.md`, the restore targets in `Makefile`, `*/migrations/*`, `migrate_all.py`, preflight, `core/migration_operations.py` | 12 (and 1 for migrations) |
 | A guard test in `sensitive-paths.txt` | Whatever property it holds: did it get weaker? |
 
@@ -227,19 +227,18 @@ and no cookie, their files served by Pulse; errors are JSON; member lists and in
   upgrades more than the named packages at their fixed versions, or stays after the digest carries them.
 - **Look for** also: a new or bumped dependency (needed, maintained, pinned like the rest, the runtime/dev split kept); a
   Dockerfile that runs as root or copies secrets (`.dockerignore` keeps the root `.env` out); a compose port on `0.0.0.0`
-  that should be `127.0.0.1` (the proxy's 80 and 443 are the one intended exception; the api's above all: with `PULSE_HTTPS` it believes `X-Forwarded-Proto`, with
+  that should be `127.0.0.1` (a production host has no exception; the api's above all: with `PULSE_HTTPS` it believes `X-Forwarded-Proto`, with
   `PULSE_NUM_PROXIES` above 0 `X-Forwarded-For`); a production floor below Docker Engine 28.3.3 (loopback publishes
-  reachable from the host's network segment); a container other than the proxy and api put on `pulse_edge`, anything outside Pulse on `pulse_default` or
-  `pulse-targets`, the proxy given `pulse_default`, its ports published on IPv6, or api or worker back on
+  reachable from the host's network segment); a container of Pulse's other than api put on `pulse_edge`, anything outside Pulse on `pulse_default` or
+  `pulse-targets`, or api or worker back on
   `pulse-targets` in `compose.release.yaml`; a Pulse image in the overlay without its `@${PULSE_DIGEST:?…}`, or
   `deploy/release` taking a digest or an image's name (lower case, ending in `/<image>`, unless a mirror's
   `PULSE_REGISTRY`) from anywhere but the release's `release-images.txt`, the committed
   `deploy/releases-without-metadata.txt` or its own record, putting an unchecked `.env` value in a URL or command, or
-  running Compose before both images passed (ADR 0053, amended 2026-12-18); a `trusted_proxies` or
-  `header_up X-Forwarded-*` in `deploy/Caddyfile` (a client's forged address believed); a Pulse service without its
+  running Compose before both images passed (ADR 0053, amended 2026-12-18); a Pulse service without its
   memory limit in the overlay;
-  `.env.production.example` gaining a default secret, `DEBUG` on, a demo host, an active `COMPOSE_PROFILES` or a
-  default `PULSE_PROXY_TLS`; a release tag built from a commit outside `main`; a health
+  `.env.production.example` gaining a default secret, `DEBUG` on, a demo host or an active `COMPOSE_PROFILES`;
+  a release tag built from a commit outside `main`; a health
   check that asks `/ready` (ADR 0018); a silenced deploy check beyond `security.W005` and `W021` (ADR 0042); broader CI permissions (only `build` and `promote` in `release.yml` have
   `packages: write`; a candidate pulled by tag instead of digest), `pull_request_target`, a secret echoed in a step; a new setting without a start-up bound; a reviewer agent's
   `disallowedTools` narrowed; a ruff banned API, a pre-commit hook, a review script or `sensitive-paths.txt` loosened; a review step or an `AGENTS.md`

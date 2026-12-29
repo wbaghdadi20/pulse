@@ -21,8 +21,7 @@ STACK    := deploy/release compose
 SHOP     := :
 # Compose leaves a profile's containers running on a down without it: catcher and
 # flaky of a host that ran a release from before they moved into the demo profile.
-# A --profile replaces .env's COMPOSE_PROFILES, so proxy is named too.
-DOWN     := $(STACK) --profile demo --profile proxy down
+DOWN     := $(STACK) --profile demo down
 else
 STACK    := $(DEV)
 DOWN     := $(DEV) down

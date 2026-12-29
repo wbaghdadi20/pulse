@@ -70,8 +70,7 @@ services:
         limits:
           memory: ${PULSE_BACKUP_MEMORY:-128m}
 
-  proxy:
-    deploy:
-      resources:
-        limits:
-          memory: ${PULSE_PROXY_MEMORY:-128m}
+# For a proxy of the host's own that runs in a container: it reaches api here and
+# neither Postgres nor Redis (docs/DEPLOY.md, What must stand in front of Pulse).
+networks:
+  edge:

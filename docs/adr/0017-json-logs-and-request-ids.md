@@ -217,6 +217,9 @@ because that is what finds the error. A caller who can cause one gains nothing o
 more slowly, and 80 MB took longer. Caddy writes a line per request only while `api` is down (0.5 KB for a short
 request, with the whole URL and headers), in the proxy's own log.
 
+> Since 2026-12-28 no proxy is shipped ([ADR 0053](0053-deployment-artefact.md), D6 as amended): what yours logs is set
+> there.
+
 When to revisit: a customer asks what a key read; or `api`'s log is found emptied.
 
 ### A healthy check writes nothing

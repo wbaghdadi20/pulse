@@ -113,7 +113,6 @@ target: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 | `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
 | `mailpit`  | catches every mail Pulse sends ([docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail)); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
 | `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
-| `proxy`    | Caddy, the optional TLS proxy of a release host; profile `proxy`, never in development ([docs/DEPLOY.md, _The shipped proxy_](docs/DEPLOY.md#the-shipped-proxy)) | ports 80 and 443 on every IPv4 address of the host (`PULSE_PROXY_HTTP_PORT`, `PULSE_PROXY_HTTPS_PORT`) |
 
 Host ports 8100 / 8200 / 8400 / 5433 are used instead of 8000 / 5432 so Pulse can run
 alongside other local stacks. The `shop` target is a separate Compose project
@@ -3310,7 +3309,6 @@ waited for by `up --wait` and `depends_on`
 | `redis` | `redis-cli ping` | Redis does not answer |
 | `postgres` | `pg_isready` | Postgres does not accept connections |
 | `backup` | `backup.py health` | the last dump failed, or the schedule stopped (_Backups_); with an off-site copy set, also from a failed copy until one succeeds, or when none was checked for an interval and two hours (_The off-site copy_) |
-| `proxy` (release hosts with the `proxy` profile) | Caddy's admin endpoint, `http://127.0.0.1:2019/config/`, every 30 s | Caddy does not answer ([docs/DEPLOY.md, _The shipped proxy_](docs/DEPLOY.md#the-shipped-proxy)) |
 
 **A health check restarts nothing.** Docker restarts a container whose process
 exits (`restart: unless-stopped`), never one that is only unhealthy: an api that
@@ -4230,7 +4228,6 @@ migrations and `.env` templates still name some of them.
 | _Configuration_ | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
 | _The secrets key_ | [docs/CONFIGURATION.md](docs/CONFIGURATION.md#the-secrets-key) |
 | _Behind a TLS proxy_ | [docs/DEPLOY.md, _TLS in front of Pulse_](docs/DEPLOY.md#tls-in-front-of-pulse) |
-| _The shipped proxy_ | [docs/DEPLOY.md](docs/DEPLOY.md#the-shipped-proxy) |
 | _Onboarding a customer organization_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#onboarding-a-customer-organization) |
 | _Letting someone in during a password flood_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#letting-someone-in-during-a-password-flood) |
 | _Resetting someone's second factor_ | [docs/OPERATIONS.md](docs/OPERATIONS.md#resetting-someones-second-factor) |

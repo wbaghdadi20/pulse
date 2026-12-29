@@ -781,6 +781,9 @@ and not after.
   hold such an answer whole, so a client that reads slowly does not keep an API process. The
   change that has the shipped proxy do so ([ADR 0053](0053-deployment-artefact.md)) draws the
   same line; until both are merged, the page is only small.
+
+  > Since 2026-12-28 no proxy is shipped ([ADR 0053](0053-deployment-artefact.md), D6 as
+  > amended): whatever stands in front of Pulse must take such an answer whole.
 - **`low_coverage_monitors` names ten**, with their number beside it: twenty would take the
   largest page of teams over that line. All of them are in `reliability/monitors/?team=<id>`.
 - **A mean stays exact.** Each monitor's share is divided to 50 decimals and their sum

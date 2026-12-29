@@ -1,7 +1,7 @@
 # 42. Production defaults on one Compose host
 
-- Status: accepted, amended 2026-12-14 (the proxy, the `deliveries` container, no alert receiver to set) and
-  2026-12-17 (`/ready/pipeline` exempt from the HTTPS redirect)
+- Status: accepted, amended 2026-12-14 (the proxy, the `deliveries` container, no alert receiver to set),
+  2026-12-17 (`/ready/pipeline` exempt from the HTTPS redirect) and 2026-12-28 (no proxy is shipped)
 - Date: 2026-12-10 (production-readiness review of 2026-12-10, items A2b, A3b for Compose, A3c)
 
 ## Context
@@ -97,7 +97,7 @@ development and CI over plain HTTP.
   proxy must do and how to check it.
 
   > Replaced on 2026-12-14 by [ADR 0053](0053-deployment-artefact.md): Caddy is shipped, off by default, with
-  > `compose.release.yaml` as the production overlay.
+  > `compose.release.yaml` as the production overlay. Since 2026-12-28 none is shipped again (last amendment).
 
 ### 5. No email backend
 
@@ -180,6 +180,8 @@ worker's concurrency. A TLS proxy is shipped, Caddy in profile `proxy`, off unle
 must do. "When to revisit: where Pulse runs is decided" is ADR 0053's: Pulse does not decide it, and D1 there says
 what changes on each platform.
 
+> Since 2026-12-28 no proxy is shipped (last amendment). The overlay and `pulse_edge` stay.
+
 ## Amended 2026-12-14: the `deliveries` container ([ADR 0054](0054-delivery-per-destination.md))
 
 A fifth service of the `pulse` image, `deliveries`, consumes the queue `deliveries` only, so checks never hold a
@@ -217,3 +219,10 @@ With the token, the caller has already sent it in the clear, and the redirect wo
 **When to revisit:** when Pulse runs where its own checks cannot reach `api` over the internal network (another
 platform, ADR 0053 D1). The self-watch would then go through the proxy over HTTPS, and the exemption can go. Also
 when anything on `/ready/pipeline` without the token starts to answer more than its status.
+
+## Amended 2026-12-28: no proxy is shipped ([ADR 0053](0053-deployment-artefact.md), D6 as amended 2026-12-28)
+
+§4 stands as first written: Pulse ends no TLS, ships nothing that does, and says what must. The options, their costs and
+when to revisit are in ADR 0053. What §4 did not know is one more duty of whatever stands in front: to take each request
+and each answer whole, since two slow connections otherwise stop the api
+([docs/DEPLOY.md, _What must stand in front of Pulse_](../DEPLOY.md#what-must-stand-in-front-of-pulse)).
