@@ -684,8 +684,11 @@ What follows:
   the login limit. What it proved about Caddy went with Caddy. CI no longer sees HTTPS end to end; each operator's
   checks do.
 - The weekly scan (D8) reads the release's `compose.yaml`, so it scans postgres and redis.
-- Rolling back to v0.2.0 needs three addresses refused in front of it; the operator's proxy does that, or public access
-  stops meanwhile ([docs/upgrade/from-v0.2.0.md](../upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away)).
+- Rolling back to v0.2.0: the operator's proxy passes on only the addresses
+  [the guide](../upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) names and refuses the rest. Refusing `/signup`,
+  `/login` and the deleted organizations by name is shorter and was dropped: it holds only where the proxy decodes an address
+  exactly as Pulse does. Stopping public access needs no rule, but takes the API and the status pages from every
+  organization: it is what is left where the proxy cannot do the first.
 
 ### When to revisit
 
