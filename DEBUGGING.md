@@ -805,6 +805,10 @@ nothing about `worker`. Check `worker` too, or expect `checking` to fail once
 | `checking` | `docker compose ps worker`, then `docker compose exec redis redis-cli -n 0 llen celery` | a growing number: checks are queued and not run, `worker` is stopped or stuck (with `worker` stopped 40 s on a development stack: 100). Near 0 while the reason says no check ended: `worker` takes messages but its processes hang; `docker compose restart worker` |
 | `delivering` | the reason. `deliveries overdue and none attempted … in <organizations>`: `docker compose ps deliveries`. `<type>: N attempts … none sent`: `docker compose logs --no-log-prefix deliveries \| jq -R -c 'fromjson? \| select(.message \| test("^delivery_(retry\|send_failed)")) \| [.time, .message, .error]'` | overdue: `deliveries` stopped or stuck. Failing: the error names the cause, `relay_unavailable` or `relay_refused` for the relay (check `PULSE_EMAIL_HOST`, its login and `PULSE_EMAIL_FROM`), `name_not_resolved`, `timeout` or `connection_refused` for Slack or the receivers (DNS or the network from the `deliveries` container) |
 
+`delivering` stays `ok` while the `deliveries` workers die at each attempt and are
+replaced: attempts go on starting. The early sign is `delivery_lease_taken_over`
+(_Do workers keep dying?_, below).
+
 `checking` stays `ok` while checks end without recording a result (the worker's
 database writes fail): monitors then turn `unknown` on the status pages. Look for
 errors in `worker`'s log; `docker compose logs worker | grep "was not run"` lists the
@@ -896,9 +900,11 @@ it sent itself to `PULSE_WEBHOOK_URL`.
 | `pending`, `last_error` `rate_limited` | the organization's `deliveries_per_hour` was reached or, for a mailbox, a mail limit (`emails_per_hour`, `PULSE_EMAIL_MAX_PER_MINUTE`) | it is tried when the limit frees a slot, at `next_attempt_at`, past its retry window too. If other deliveries take that slot it waits for the next one, until `PULSE_DELIVERY_MAX_AGE_HOURS`. A mail with many ahead of it looks again every hour |
 | `failed`, `rate_limited` | written by an earlier version, which gave up a delivery whose slot fell after its retry window | send it again by hand if it is still worth telling (below) |
 | `pending`, attempts with `error` `timeout`, `connection_refused`, `name_not_resolved` or a 5xx | the receiver is down or slow; retried within `PULSE_DELIVERY_RETRY_MINUTES` | the receiver; `next_attempt_at` is the next try |
-| `sending`, `lease_expires_at` long past | the worker died during the attempt (killed at the hard limit, out of memory, stopped), or Postgres was unreachable for more than about 7 s when it recorded the result (an error from `send_delivery` in `docker compose logs deliveries`), or it sent nothing because its claim no longer held (`delivery_not_sent_claim_lost`) | the sweep queues it within a minute of `lease_expires_at`, and the claim takes it over (an attempt `lease_lost`, then a new one; ADR 0062). Still there after 2 minutes: as the row above. `docker compose logs deliveries` around `lease_expires_at` says why it died |
+| `sending`, `lease_expires_at` long past | the worker died during the attempt (killed at the hard limit, out of memory, stopped), or Postgres was unreachable for more than about 7 s when it recorded the result (an error from `send_delivery` in `docker compose logs deliveries`), or it sent nothing because its claim no longer held (`delivery_not_sent_claim_lost`) | the sweep queues it within a minute of `lease_expires_at`, and the claim takes it over (an attempt `lease_lost`, then a new one, past its retry window too; ADR 0054). Still there after 2 minutes: as the row above. `docker compose logs deliveries` around `lease_expires_at` says why it died |
 | `pending`, attempts with `error` `send_failed` | the connection to Postgres was lost during the attempt, before the request (`delivery_send_failed: … OperationalError`) | nothing: it is tried again at `next_attempt_at`, past its retry window too. If it repeats, Postgres's log |
-| `failed`, `send_failed` | a fault in Pulse while sending: the `delivery_send_failed` line names the exception's type | the line, then a fix in Pulse; the attempt was not made, or not to the end |
+| `pending`, `last_error` `lease_lost`, `next_attempt_at` minutes away | two or more workers died sending it: it waits longer after each, up to an hour (`delivery_lease_taken_over: … workers died`) | `docker compose logs deliveries` at each attempt's start says why they died: the hard limit (a receiver that answers a byte at a time), out of memory, a stopped container |
+| `failed`, `send_failed`, `last_error` `lease_lost` | 20 workers died sending it, over about 8 hours; the receiver may have had it each time | as the row above; once the cause is gone, send it again by hand (below) |
+| `failed`, `send_failed`, any other `last_error` | a fault in Pulse while sending: the `delivery_send_failed` line names the exception's type | the line, then a fix in Pulse; the attempt was not made, or not to the end |
 | `failed`, `receiver_refused` or `redirect_refused` | the receiver answered 400, 405, 410, 413, 415 or 422, or a redirect | the receiver's URL or its validation; an attempt's `status_code` says which |
 | `failed`, `slack_rejected` | Slack answered 400, 403, 404 or 410: the webhook was removed, revoked or its channel archived; `last_error` holds Slack's word (`no_service`) | make a new incoming webhook in Slack and give the destination its URL |
 | `failed`, `email_rejected` | the relay refused the recipient for good; the attempt's `error` holds its code and words | the address, or the relay's rules for it |
@@ -939,6 +945,19 @@ again for it; `a stray message`: a copy, not queued again),
 `delivery_publish_failed` (with `not_queued`, how many of its batch were not
 queued) and `notification_created` are in the log of the container that made the
 notification. No line holds a URL, a secret or a body.
+
+**Do workers keep dying?** From the host:
+
+```bash
+docker compose logs --since 24h deliveries | grep -F delivery_lease_taken_over
+```
+
+`docker compose logs --since 24h deliveries` prints the last day of the container that
+sends; `grep -F` keeps one WARNING for each attempt whose worker died, from the first
+death on, with its `delivery` and `lost`, how many died in its cycle. One delivery again
+and again points to its receiver; several point to a release, too little memory or the
+host. Do not wait for another sign: `/ready/pipeline` stays green, and `delivery_failed`
+comes only at the 20th death, about 8 hours later, when that alert has ended.
 
 **Did an alert reach nobody?** From the host:
 

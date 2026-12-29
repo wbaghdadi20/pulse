@@ -105,6 +105,10 @@ MAX_RETRY_AFTER = timedelta(minutes=60)
 # A result whose connection was lost is recorded on a new one after these: Postgres is
 # away 1 to 3.3 s when it restarts (docs/adr/0054).
 RECORD_AGAIN_S = (0, 1, 2, 4)
+# After each worker's death but the first the delay doubles to this. A message that
+# killed this many in a cycle is given up, after about 8 hours (docs/adr/0054).
+MAX_LOST_DELAY = timedelta(minutes=60)
+MAX_LOST = 20
 AUTH_REFUSALS = frozenset({401, 403})
 _rng = random.Random()
 
@@ -154,7 +158,7 @@ def claim(
     org: Organization, delivery_id: int, *, time_limit_s: int | None = None
 ) -> Claimed | Refused:
     """Take the delivery for one attempt, or say why not. Ends it instead when it is
-    too old, its destination is gone, or its retry window ran out. The lease outlives
+    too old, its destination is gone, or its workers keep dying. The lease outlives
     `time_limit_s`, the hard limit the worker enforces on this attempt; called in
     place, the limit of the destination's type."""
     try:
@@ -202,18 +206,12 @@ def _claim(
         return Refused.ENDED
     if delivery.status == DeliveryStatus.PENDING and delivery.next_attempt_at > now:
         return _not_due(delivery, now)
+    lost = 0
     if delivery.status == DeliveryStatus.SENDING:
         assert delivery.lease_expires_at is not None
         if delivery.lease_expires_at > now:
             return Refused.IN_FLIGHT
-        _take_over(delivery, now)
-        if delivery.cycle_started_at and now >= delivery.cycle_started_at + window():
-            return _end(
-                delivery,
-                DeliveryStatus.FAILED,
-                Reason.RETRY_WINDOW_ENDED,
-                last_error=AttemptOutcome.LEASE_LOST,
-            )
+        lost = _take_over(delivery, delivery.lease_expires_at, now)
     if delivery.notification.content_purged_at is not None:
         return _end(delivery, DeliveryStatus.SKIPPED, Reason.MONITOR_DELETED)
     if delivery.age_from + max_age() <= now:
@@ -221,6 +219,11 @@ def _claim(
     gone = unusable(destination)
     if gone is not None:
         return _end(delivery, DeliveryStatus.SKIPPED, gone)
+    if lost >= MAX_LOST:
+        return _end(delivery, DeliveryStatus.FAILED, Reason.SEND_FAILED)
+    if lost and delivery.next_attempt_at > now:
+        _retry_when_due(delivery)
+        return Refused.NOT_DUE
     if waiting_before(
         delivery.destination_id, delivery.ordering_key, delivery.sequence
     ).exists():
@@ -264,10 +267,10 @@ def _not_due(delivery: Delivery, now: datetime) -> Refused:
     from now, never for an absolute time the worker may already think past; a repeat
     finds it in flight, ended or not due.
 
-    Further off than any delay of Pulse's own, it is a stray copy (the broker hands out
-    again a message held for an hour, the sweep queues one that is late): another was
-    queued for that time, and one lost is the sweep's. Queued again, every copy would
-    live as long as the delivery waits."""
+    Further off than any delay after an ordinary failure, it is taken for a stray copy
+    (the broker hands out again a message held for an hour, the sweep queues one that is
+    late): another was queued for that time, and one lost is the sweep's. Queued again,
+    every copy would live as long as the delivery waits."""
     left = delivery.next_attempt_at - now
     if left > MAX_DELAY:
         log.info(
@@ -297,19 +300,41 @@ def _destination_for_share(pk: int) -> Destination:
     )[0]
 
 
-def _take_over(delivery: Delivery, now: datetime) -> None:
+def _take_over(delivery: Delivery, lease_ended: datetime, now: datetime) -> int:
     """The worker that held the lease never recorded: its attempt is lease_lost, and
-    the delivery is pending again, due now."""
+    the delivery is pending again. How many of its workers died in this cycle. After
+    the first it is due at once, after each later one a doubling delay from the lease's
+    end: a message that kills its worker comes round ever more slowly."""
     DeliveryAttempt.objects.filter(delivery=delivery, finished_at__isnull=True).update(
         finished_at=now, outcome=AttemptOutcome.LEASE_LOST, error="lease_lost"
     )
     delivery.status = DeliveryStatus.PENDING
     delivery.lease_token = delivery.lease_expires_at = None
     delivery.last_error = AttemptOutcome.LEASE_LOST
+    lost = DeliveryAttempt.objects.filter(
+        delivery=delivery,
+        number__gt=delivery.attempts - delivery.cycle_attempts,
+        outcome=AttemptOutcome.LEASE_LOST,
+    ).count()
+    delivery.next_attempt_at = lease_ended
+    if lost > 1:
+        delivery.next_attempt_at += _backoff(lost - 1, _rng, MAX_LOST_DELAY)
     delivery.save(
-        update_fields=["status", "lease_token", "lease_expires_at", "last_error"]
+        update_fields=[
+            "status",
+            "next_attempt_at",
+            "lease_token",
+            "lease_expires_at",
+            "last_error",
+        ]
     )
-    log.warning("delivery_lease_taken_over: %s", delivery.pk, extra=_about(delivery))
+    log.warning(
+        "delivery_lease_taken_over: %s, %s workers died",
+        delivery.pk,
+        lost,
+        extra=_about(delivery) | {"lost": lost},
+    )
+    return lost
 
 
 def unusable(destination: Destination) -> Reason | None:
@@ -775,13 +800,28 @@ def _next_state(
             "last_error",
         ]
     )
+    _retry_when_due(delivery)
+
+
+def _retry_when_due(delivery: Delivery) -> None:
     log.info(
         "delivery_retry: %s next at %s",
         delivery.pk,
-        due.isoformat(),
+        delivery.next_attempt_at.isoformat(),
         extra=_about(delivery) | {"error": delivery.last_error},
     )
-    _queue_after_commit([delivery.pk], at=due)
+    _queue_after_commit([delivery.pk], at=delivery.next_attempt_at)
+
+
+def _backoff(
+    failures: int, rng: random.Random, longest: timedelta = MAX_DELAY
+) -> timedelta:
+    """After the n-th failure: a delay doubling from FIRST_DELAY to `longest`, drawn
+    between half and all of it (equal jitter)."""
+    ceiling = FIRST_DELAY * min(2 ** (failures - 1), longest / FIRST_DELAY)
+    return timedelta(
+        seconds=rng.uniform(ceiling.total_seconds() / 2, ceiling.total_seconds())
+    )
 
 
 def next_attempt_at(
@@ -791,15 +831,11 @@ def next_attempt_at(
     retry_after: timedelta | None,
     rng: random.Random = _rng,
 ) -> datetime:
-    """After the n-th attempt of a cycle: a delay doubling from FIRST_DELAY to
-    MAX_DELAY, drawn between half and all of it (equal jitter), never past the
-    window's end, so the last attempt falls on it. A longer Retry-After is waited for,
-    up to MAX_RETRY_AFTER, past the window's end too: once, since the next failure
-    then ends the delivery."""
-    ceiling = FIRST_DELAY * min(2 ** (cycle_attempts - 1), MAX_DELAY / FIRST_DELAY)
-    delay = timedelta(
-        seconds=rng.uniform(ceiling.total_seconds() / 2, ceiling.total_seconds())
-    )
+    """After the n-th attempt of a cycle: its backoff, never past the window's end, so
+    the last attempt falls on it. A longer Retry-After is waited for, up to
+    MAX_RETRY_AFTER, past the window's end too: once, since the next failure then ends
+    the delivery."""
+    delay = _backoff(cycle_attempts, rng)
     if retry_after is not None and retry_after > delay:
         return now + min(retry_after, MAX_RETRY_AFTER)
     return min(now + delay, window_end)
@@ -812,15 +848,11 @@ def _end(
     delivery: Delivery,
     status: DeliveryStatus,
     reason: Reason | None,
-    *,
-    last_error: str | None = None,
 ) -> Refused:
     """Every way a delivery ends: the lease goes, and the deliveries waiting behind it
     in its order are queued."""
     delivery.status = status
     delivery.reason = reason or ""
-    if last_error is not None:
-        delivery.last_error = last_error
     delivery.lease_token = delivery.lease_expires_at = None
     delivery.save(
         update_fields=[

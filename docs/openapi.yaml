@@ -14369,7 +14369,8 @@ components:
           readOnly: true
           description: 'While `pending`: when it is tried next. It may be after `retry_until`:
             the receiver asked to wait longer, the organization''s attempts or mails
-            for the hour are used up, or Pulse cannot send mail just now. null otherwise.'
+            for the hour are used up, Pulse cannot send mail just now, or the workers
+            sending it died. null otherwise.'
         retry_until:
           type: string
           format: date-time
@@ -14528,7 +14529,8 @@ components:
           readOnly: true
           description: 'While `pending`: when it is tried next. It may be after `retry_until`:
             the receiver asked to wait longer, the organization''s attempts or mails
-            for the hour are used up, or Pulse cannot send mail just now. null otherwise.'
+            for the hour are used up, Pulse cannot send mail just now, or the workers
+            sending it died. null otherwise.'
         retry_until:
           type: string
           format: date-time

@@ -1449,12 +1449,15 @@ holds back another.
   its ending waits for its opening. One delivery at a time per destination, two at
   a time per organization, 600 attempts an hour per organization. Past the 600 a
   delivery waits until the hour has room, even after its retry window ended: late,
-  not given up. An attempt that fails after the window ends it.
+  not given up. One whose worker died is tried again, after its window too. An
+  attempt that fails after the window ends it.
 - **Not sent.** A delivery older than `PULSE_DELIVERY_MAX_AGE_HOURS` is `expired`; one
   whose destination was deleted or switched off is `skipped`; one whose URL now
   resolves to a private address, or whose secrets no configured key opens, fails
   with nothing sent. DEBUGGING.md, _An alert did not reach a destination_, reads
-  why. `failed` means it was tried and refused, or tried until its window ended;
+  why. `failed` means it was tried and refused, tried until its window ended, or
+  given up because 20 workers died sending it (`send_failed`, with the last attempt
+  `lease_lost`): the waits between those tries grow to an hour, about 8 hours in all.
   `expired` means it waited past its age limit: never tried, or not again in time.
 - **Unsent deliveries.** Every minute, the `deliveries` container sweeps each
   organization. It queues again the deliveries whose queue message was lost: one
@@ -1462,9 +1465,14 @@ holds back another.
   worker died). It takes at most 1000 of each per organization and run, the oldest
   first. A lost message is attempted about 3 minutes after it was due at most, plus
   its wait in the queue. Alerts are delayed, not lost, while Redis or the broker is
-  down. Checks missed meanwhile are not recreated. An outage ends nothing by itself.
-  A delivery is tried once the broker is back, and ends `failed` only if that try
-  fails and its retry window (counted from its first attempt) has passed. One older
+  down. Checks missed meanwhile are not recreated. After an outage of Pulse, each
+  delivery younger than `PULSE_DELIVERY_MAX_AGE_HOURS` is tried again, one whose worker
+  died in it too, however long ago its first attempt was. An outage can still end an
+  alert: if that try fails and the retry window (counted from the first attempt) has
+  passed, the delivery ends `failed`. So a receiver or a mail relay that is down for
+  longer than the window loses it, until someone sends it again by hand. So does a
+  fault that keeps killing the workers as they send, for about 8 hours (20 workers per
+  delivery); shorter, the alert comes up to an hour after the repair. One older
   than `PULSE_DELIVERY_MAX_AGE_HOURS` ends `expired` with no further attempt. While the
   `deliveries` queue is more than a minute deep, the sweep waits for it to drain
   ([ADR 0062](docs/adr/0062-unsent-deliveries.md)).
@@ -1502,7 +1510,8 @@ The owner and admins read it; a member gets `403`, and so does every API key
   end of the retry window, once tried) and `expires_at` (when it is given up if
   no attempt starts before). `next_attempt_at` can be after `retry_until`: a
   receiver's `Retry-After` past the window is waited for once, and the hourly
-  limits, of attempts and of mails, until they have room. `fallback` is always `false` until fallback routes exist. `monitor_id` names the monitor it is about, still
+  limits, of attempts and of mails, until they have room; one whose workers died is
+  tried again after it too. `fallback` is always `false` until fallback routes exist. `monitor_id` names the monitor it is about, still
   once a purge removed the monitor; `content_purged_at` says when that purge
   removed what it said.
 - **Sending one again.** `POST /t/<slug>/deliveries/<id>/retry/` sends a `failed` or

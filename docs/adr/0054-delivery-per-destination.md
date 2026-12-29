@@ -126,6 +126,9 @@ again 2 s later):
    `lease_lost`, the delivery `pending` again; past the retry window it ends
    `failed` (`retry_window_ended`, `last_error` `lease_lost`): a lost attempt is an
    attempt.
+   > Amended on 2026-12-28 (_A worker's death ends no alert_, below): past the window it
+   > is tried again too, and only the 20th dead worker of a cycle ends it.
+
 5. Older than `PULSE_DELIVERY_MAX_AGE_HOURS` from `age_from`: `expired`
    (`not_sent_in_time`), with no further attempt. A delivery no message reaches is
    queued by the sweep ([ADR 0062](0062-unsent-deliveries.md)), and its claim ends it
@@ -225,6 +228,96 @@ nothing: the first one took the lease.
 What is left: Postgres away for longer than that leaves the delivery `sending`. Its next
 claim tries it again, unless the retry window has passed since its first attempt: then it
 ends `failed` (`lease_lost`), even if no request was ever made (rule 4 of the claim).
+
+> Amended on 2026-12-28 (the next section): the next claim tries it again, past the
+> window too.
+
+### A worker's death ends no alert
+
+Added 2026-12-28. A claim counts as an attempt before anything is sent, and it starts the
+retry window. Until then a delivery whose worker died, and which the next worker reached 30
+minutes later or more, ended `failed` (`retry_window_ended`) with no new try. An example: the
+host stops one second after the claim of an incident's "opened" and is back after 35 minutes.
+Nobody was told, and no receiver had refused anything.
+
+Now a delivery taken over from a dead worker is tried again at any age under
+`PULSE_DELIVERY_MAX_AGE_HOURS`. The window keeps its one meaning, how long a receiver that
+fails is retried: if the new try fails after the window's end, that ends the delivery, as
+before. The lease, the ids, the order, the pacing and the limits are unchanged, and the claim
+reads the age and the destination first: past the window too, a delivery too old ends
+`expired`, and one whose destination is gone ends `skipped`.
+
+**A message that kills its worker.** Without the window something else has to end it. One such
+message is real: a receiver that sends its answer a byte at a time never reaches a step's
+timeout, so its worker is killed at the hard limit, every time. But a bad release or too little
+memory kills every worker too, and then no message is to blame. The claim cannot tell the two
+apart, so it gives an alert many hours and few tries. It counts the cycle's `lease_lost`
+attempts:
+
+- After the first, the delivery is tried again at once: its lease and the sweep were a wait
+  already, and one death says nothing about the message.
+- After each further one it waits, counted from the dead worker's lease: 15 s, doubling to 60
+  minutes, half to all of it. So the wait is about as long as the trouble has lasted. 60 minutes
+  is also the longest wait for a `Retry-After` or an hourly slot.
+- The 20th ends it `failed` (`send_failed`, `last_error` `lease_lost`), with a `delivery_failed`
+  line. The delivery log shows its attempts, and it can be sent again by hand, with a new count.
+- An attempt with a recorded result does not start the count again. So 20 is the most workers one
+  delivery can kill in a cycle, whatever its receiver mixes.
+
+The delivery code run on a pinned clock: 10 alerts to 2 destinations, every worker dies after its
+claim and a new one is there at once, then the fault is repaired. One run each, default settings:
+
+| Every worker dies for | Before: ended | 12 in a row, waits to 5 min: ended | **20, waits to 60 min (chosen)**: ended; the others sent after the repair, median and longest |
+|---|---|---|---|
+| 10 min | 0 of 10 | 0 of 10 | 0 of 10; 2 and 3 min |
+| 30 min | 0 | 1 | 0; 3 and 27 min |
+| 35 min | 10 | 7 | 0; 20 and 29 min |
+| 1 h | 10 | 10 | 0; 37 and 56 min |
+| 4 h | 10 | 10 | 0; 21 and 35 min |
+| 8 h | 10 | 10 | 3; 13 and 53 min |
+
+One delivery whose every try is killed, simulated (4,000 runs each, the sweep every minute at a
+random phase; the median time to the end, then the 5th and 95th percentiles):
+
+| Rule | Webhook, Slack: tries, given up after | Mail: tries, given up after |
+|---|---|---|
+| Before: tried at each sweep until the window ends | 31, 31 min (30 to 31) | 16, 32 min (30 to 32) |
+| 12, waits to 5 min | 12, 30 min (28 to 33) | 12, 42 min (39 to 45) |
+| 12, waits to 60 min | 12, 2.4 h (2.0 to 2.8) | 12, 2.6 h (2.2 to 3.0) |
+| **20, waits to 60 min (chosen)** | 20, 8.4 h (7.7 to 9.2) | 20, 8.7 h (8.0 to 9.5) |
+| 24, waits to 60 min | 24, 11.5 h (10.6 to 12.4) | 24, 11.8 h (10.9 to 12.8) |
+| No count, the age limit only | 73, 48 h | 71, 48 h |
+
+Why 20: about a night, in which nobody may see that the workers die, for fewer killed workers
+than before (31 for a webhook). Each further try buys about 45 minutes and costs one more killed
+worker, and one more repeat at a receiver that had the message; Slack shows each. With no count
+at all, a receiver that kills its workers would cost 73 per alert, and the alert's ending would
+wait two days behind it. [RabbitMQ](https://www.rabbitmq.com/docs/quorum-queues) also gives up
+after 20 by default, without such waits. Assumed, not measured: that a fault that kills every
+worker is found within about 8 hours. The `delivery_failed` lines named in _When to revisit_
+check it, but come only once alerts are lost.
+
+The early sign is the `delivery_lease_taken_over` line (WARNING, with `lost`, how many workers
+died): from the first death, and on several deliveries at once when the fault is not one
+message's. `/ready/pipeline` does not show such a fault. Its `delivering` looks for a delivery
+due for 5 minutes with no attempt started since. While new workers replace the dead ones, attempts
+go on starting and each wait moves the due time ahead, so it stays green. Someone has to read the
+logs or the delivery log.
+
+| Where the count is kept | Gives | Costs |
+|---|---|---|
+| **The attempts' rows (chosen)** | no migration, one truth, right after a rollback too | one count over the delivery's own attempts per takeover, none per ordinary claim |
+| A column on the delivery | no read | a migration, and a second record of what the attempts say |
+| Redis | nothing in Postgres | lost with Redis, which can be the same outage |
+
+What it makes worse:
+
+- A delivery whose receiver had it when the worker died is now repeated past the window as well,
+  with the same `webhook-id`.
+- An alert held back by dying workers can come up to an hour after the repair, unless the next
+  death was its 20th. A pending delivery cannot be hurried by hand.
+- An incident's ending can wait about 8 hours for its opening, not 32 minutes, when the opening
+  keeps killing its workers. Other alerts to that destination go on between the tries.
 
 ### The retry policy (the ticket's options)
 
@@ -363,9 +456,10 @@ process busy left 2, 4 and 8 messages for each mail.
 | No message for a long wait: the sweep queues it | none of the broker's copies | every such alert 2 to 3 minutes later than its place |
 | **A message more than 5 minutes early is not queued again (chosen)** | whatever made a copy, it ends at the delivery's next long wait; nothing is later | on a worker whose clock is more than 5 minutes ahead of the database's, a wait longer than that ends 2 to 3 minutes late, by the sweep |
 
-The 5 minutes are the longest delay of Pulse's own retries, so those are never left to the
-sweep. The same run now leaves one message for each mail after each spell. It holds for
-every long wait: a mail limit, the hourly limit and a `Retry-After`. While only the
+The 5 minutes are the longest delay after an ordinary failure, so those retries are never left
+to the sweep. The same run now leaves one message for each mail after each spell. It holds for
+every long wait: a mail limit, the hourly limit, a `Retry-After`, and the wait after a second or
+later worker's death, up to 60 minutes (_A worker's death ends no alert_). While only the
 installation's minute is full the waits are shorter, and a copy stays until the mail is sent.
 
 What still ends a waiting mail is its age limit, as for the hourly limit above. The limits
@@ -478,7 +572,9 @@ while sending (an exception the strategy did not turn into an outcome, the datab
 `OperationalError` apart) ends it
 `failed` (`send_failed`) the same way, and the `delivery_send_failed` line names the
 exception's type, never its text, which can hold the URL: a bug repeats on every
-attempt, and an attempt left `sending` would hold back what follows it. A
+attempt, and an attempt left `sending` would hold back what follows it. `send_failed`
+with `last_error` `lease_lost` is the other case: 20 workers died sending it, no exception
+was seen and only the `delivery_failed` line is written (_A worker's death ends no alert_). A
 `Retry-After` is read as ASCII digits (12 at most) or an HTTP date; anything else is
 ignored.
 
@@ -719,7 +815,14 @@ there, and only there, the catcher also takes a body-only signature
   (broker down at the commit, Redis emptied) no longer leaves its delivery
   `pending`: the sweep queues it about 2 minutes after it was due.
 - An attempt's wall-clock bound is its hard limit (2T + 5 s, 65 s at most; a
-  mail's 135 s at most), not T: a receiver that trickles bytes costs one killed process.
+  mail's 135 s at most), not T: a receiver that trickles bytes costs one killed process
+  per try, 20 in a delivery's cycle at most, also when it answers now and then (_A worker's
+  death ends no alert_). A retry by hand starts a new cycle.
+- What still ends an alert nobody received: a refusal retrying cannot change; a try that fails
+  after the retry window, so a receiver or a mail relay down for longer than it; the age limit;
+  20 workers that died sending it. A fault that kills every worker for about 8 hours or longer
+  can so end every alert that waited through it, not only the two in flight at one time. How
+  many depends on how many wait and how long it lasts: 3 of 10 in 8 hours, in the run above.
 - Resolved by [ADR 0062](0062-unsent-deliveries.md): a delivery whose task dies
   after the claim (killed at the hard limit, out of memory, the container stopped
   mid-attempt), or whose result cannot be recorded (Postgres away for longer than the
@@ -780,6 +883,9 @@ there, and only there, the catcher also takes a body-only signature
 - The delivery log shows deliveries that failed at the end of the window and were
   sent by a manual retry within the next hour more than a few times a month: a
   longer window, or one per destination.
+- `delivery_failed` lines with `send_failed` whose last attempt is `lease_lost`: find what
+  killed the workers. If it was the host or a release and not the message, more than 20 tries,
+  or an alarm on the earlier `delivery_lease_taken_over` lines, which `/ready/pipeline` leaves out.
 - `deliveries` is measured as a bottleneck (queue depth, claims refused for pacing,
   claim lock waits): more processes, or pacing per destination only.
 - `delivery_rate_limited` lines in an organization whose receiver is failing: its

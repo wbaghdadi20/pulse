@@ -898,20 +898,6 @@ def test_the_task_records_nothing_when_the_claim_was_lost_before_the_request(
     assert receiver.requests == []
 
 
-def test_a_takeover_past_the_window_ends_the_delivery(acme, general, clock, send):
-    delivery = only(notify([general]))
-    deliveries.claim(acme, delivery.pk)
-    clock.advance(minutes=31)
-
-    send(delivery)
-
-    assert (delivery.status, delivery.reason, delivery.last_error) == (
-        DeliveryStatus.FAILED,
-        Reason.RETRY_WINDOW_ENDED,
-        "lease_lost",
-    )
-
-
 def test_one_attempt_at_a_time_per_destination(acme, general, clock, send, published):
     first = only(notify([general]))
     second = only(notify([general], dedup_key="report:8"))

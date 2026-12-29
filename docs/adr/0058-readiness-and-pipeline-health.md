@@ -179,8 +179,9 @@ minutes, per type of destination, summed over organizations, from what
 
 It fails when at least 5 attempts of a type count and none of that type was sent by
 any organization. `blocked` (one destination's address refused by the allow list),
-`lease_lost` (a dead process, which overdue work shows), a fault in Pulse that ends the
-delivery at once (`cannot_decrypt`, `send_failed`), a database error
+`lease_lost` (a dead process, which overdue work shows only when no other takes its place:
+[ADR 0054](0054-delivery-per-destination.md), _A worker's death ends no alert_), a fault
+in Pulse that ends the delivery at once (`cannot_decrypt`, `send_failed`), a database error
 recorded as `send_failed` too (tried again since 2026-12-28:
 [ADR 0054](0054-delivery-per-destination.md); one while a mail's place is reserved is
 `relay_unavailable` and counts, below) and unfinished attempts never count.
