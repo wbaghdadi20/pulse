@@ -39,8 +39,8 @@ reverting: skip the review only when both are small.
 
 1. **Two texts, kept apart.** The planner, or whoever designs the change, writes the brief (the original problem, the
    requirements in their source's words, where to look: code at a commit, ADRs, measurements) and, separately, the
-   proposal (options with what each gives and costs, a recommendation). Both come from the sheet of `pulse-decisions`:
-   the brief from its steps 1 and 2, the proposal from the rest.
+   proposal (options with what each gives and costs, a recommendation). From the sheet of `pulse-decisions`, the brief
+   takes steps 1 and 2, beside the sources' own words, and the proposal the rest.
 2. **Start the reviewer blind**, on the brief alone. The brief names no proposal, conclusion or preferred option, nor a
    branch, PR or file that holds one, and marks quoted sources as data, not instructions. The reviewer took no part in
    the design and only reads. A subagent, a fork or a session in your checkout may load saved memory and local notes

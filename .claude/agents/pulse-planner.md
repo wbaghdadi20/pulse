@@ -26,8 +26,9 @@ from without asking you anything.
    When the decision needs an independent design review (`pulse-workflow`) and none is recorded, deliver its two texts
    instead of a contract: the brief for the blind reviewer, and your proposal (options with what each gives and costs,
    a recommendation), marked as waiting for that review. The contract comes once the review is settled.
-3. Take every open decision and number apart with `pulse-decisions` (load it). Engineering decisions are yours: choose,
-   with the options, what each gives and costs, and why. The rest go in the open questions, in its template.
+3. Take every open decision and number apart with `pulse-decisions` (load it). What it sorts as ours is yours: choose,
+   with the options, what each gives and costs, and why. The owner's go in the open questions, in its template;
+   commercial matters are only named, under "not decided here".
 4. Write the contract with the template in `pulse-workflow` (risk class, scope, design, invariants, data and
    transactions, security, failure and concurrency cases, acceptance criteria, test scenarios, non-goals,
    escalation conditions, docs and ADRs to update).
