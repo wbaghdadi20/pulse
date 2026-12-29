@@ -2542,8 +2542,8 @@ stateDiagram-v2
     pending --> expired: claimed past PULSE_DELIVERY_MAX_AGE_HOURS, also when the sweep queues it
     pending --> skipped: destination deleted or switched off
     sending --> sent: 2xx
-    sending --> pending: temporary failure within the window, or the lease taken over
-    sending --> failed: a final answer, a blocked address, unreadable credentials, or the window ended
+    sending --> pending: temporary failure within the window, or the lease taken over (its worker died), whatever the window
+    sending --> failed: a final answer, a blocked address, unreadable credentials, a failure after the window, or the 20th worker that died sending it
     sending --> skipped: the destination deleted or switched off before the request, or by a temporary failure
     failed --> pending: sent again by hand (POST .../retry/), a new cycle
     expired --> pending: sent again by hand, aged from then
@@ -2989,7 +2989,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | A lost delivery message is sent about 3 minutes late | broker down at the commit, Redis emptied, a worker killed mid-attempt: the sweep queues it 2 minutes after it was due, or once its lease ran out, within a minute, plus its wait in the queue | accepted: ADR 0062 |
 | No sweep runs while the `deliveries` queue is more than a minute deep | its message expires unread, so a lost message waits until the backlog drains | a column saying when a row was last swept, if the queue stays deep (ADR 0062) |
 | An attempt is bounded per network step, not in total | a receiver trickling bytes holds a `deliveries` process up to the hard limit (2T + 5 s; a mail's 13 reads), which kills it | accepted: ADR 0054, as ADR 0045 for mail |
-| A delivery past its age limit with a future `next_attempt_at` expires when due | a `Retry-After`, an hourly slot or a mail's place, up to 60 minutes after the limit | accepted: the claim is the one decider (ADR 0062) |
+| A delivery past its age limit with a future `next_attempt_at` expires when due | a `Retry-After`, an hourly slot, a mail's place or the wait after a worker's death, up to 60 minutes after the limit | accepted: the claim is the one decider (ADR 0062) |
 | An organization sends at most two deliveries at once, one per destination | a burst to many destinations goes out in turn, each refused claim tried again 2 s later | when a customer needs more: `concurrent_deliveries` per organization (ADR 0054) |
 | An emptied destination stays while a delivery names it | the purge removes its secret, its configuration and its deliveries' text but keeps its name, type and scope for the delivery log; no delivery is deleted before the deliveries' retention, so until then it stays, and its name can say who it reaches | the deliveries' retention (ADR 0063); accepted: ADR 0059 |
 | A destination's private host is trusted on any private address but a cloud's own services and Pulse's Postgres and Redis (ADR 0071), for every organization | `PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS` is one list; empty in production | per-organization grants (ticket 54) |

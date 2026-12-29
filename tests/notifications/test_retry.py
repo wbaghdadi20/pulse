@@ -41,6 +41,7 @@ from tests.conftest import (
     membership_of,
 )
 from tests.notifications.conftest import START, due, notify, webhook
+from tests.notifications.test_dead_worker import kills_its_worker, try_until_it_ends
 from tests.notifications.test_destinations import client_of, person
 
 pytestmark = pytest.mark.django_db
@@ -119,6 +120,22 @@ def test_a_failed_delivery_is_sent_again_its_attempts_numbered_on(
     first, second = receiver.to(HOST)
     assert first.headers["webhook-id"] == second.headers["webhook-id"]
     assert first.headers["webhook-id"] == str(delivery.public_id)
+
+
+def test_one_given_up_after_its_workers_deaths_is_sent_by_hand_with_a_new_count(
+    api, hook, receiver, clock
+):
+    receiver.answer(HOST, kills_its_worker)
+    delivery = made(hook)
+    try_until_it_ends(delivery, clock)
+    assert (delivery.status, delivery.reason) == ("failed", "send_failed")
+
+    assert retry(api, delivery).status_code == 202
+
+    receiver.answer(HOST, *[kills_its_worker] * 19, httpx.Response(200))
+    try_until_it_ends(delivery, clock)
+    assert delivery.status == DeliveryStatus.SENT
+    assert [row[0] for row in attempt_rows(delivery)] == list(range(1, 41))
 
 
 def test_a_retry_starts_a_new_cycle_and_keeps_what_was_tried(

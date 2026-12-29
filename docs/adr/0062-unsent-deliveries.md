@@ -127,6 +127,13 @@ constants; an outage ends nothing by itself; `PULSE_DELIVERY_MAX_AGE_HOURS` (48)
 read when it is used; `failed` (tried and refused) and `expired` (never tried, or
 not again, in time) kept apart.
 
+> Corrected on 2026-12-28: "an outage ends nothing by itself" was wrong. Until then a
+> delivery whose worker had died ended when its next claim came after the retry window; now
+> it is tried again ([ADR 0054](0054-delivery-per-destination.md), _A worker's death ends no
+> alert_). An outage still ends a delivery that it leaves older than the age limit, and a
+> receiver's or a mail relay's own outage ends one when it outlasts the retry window. So does
+> a fault that kills each worker as it sends, after 20 of them, about 8 hours.
+
 #### Why 48 hours, and the "delayed" mark
 
 Written down on 2026-12-28 from the design of 2026-11-22 and the plan of 2026-12-10; until
@@ -184,7 +191,7 @@ ends those, and one left waiting is never queued again.
 | Option | Gives | Costs |
 |---|---|---|
 | The sweep marks old rows `expired` in place | no message for a row that will not be sent | a second writer of a delivery's state with its own copy of the lock order, the takeover and the window-before-age rule; two paths that can disagree; not earlier in an outage, since the sweep runs only when the broker is up |
-| **The sweep queues, the claim decides** (chosen) | one decider for every state change: the claim takes over an expired lease, applies the retry window, expires past the age limit, skips an unusable destination; a raised `PULSE_DELIVERY_MAX_AGE_HOURS` applies with no sweep code | one message and one claim per old row (rare); a row past its age whose `next_attempt_at` is in the future (a `Retry-After`, an hourly slot, at most 60 minutes) expires when due, not at the age limit exactly |
+| **The sweep queues, the claim decides** (chosen) | one decider for every state change: the claim takes over an expired lease, counts the workers that died (until 2026-12-28 it applied the retry window), expires past the age limit, skips an unusable destination; a raised `PULSE_DELIVERY_MAX_AGE_HOURS` applies with no sweep code | one message and one claim per old row (rare); a row past its age whose `next_attempt_at` is in the future (a `Retry-After`, an hourly slot, the wait after a worker's death, at most 60 minutes) expires when due, not at the age limit exactly |
 
 **D3. Back-pressure: the beat entry's message expires after 60 seconds.** The sweep
 can queue a row whose message is still on its way.
@@ -242,7 +249,8 @@ Also:
 - The retry window counts from a cycle's first attempt (ADR 0054). A delivery never
   tried before an outage gets its whole window afterwards; one tried before it is
   past its window at its next attempt, and a temporary failure then ends it
-  `failed` (`retry_window_ended`). One older than `PULSE_DELIVERY_MAX_AGE_HOURS` ends
+  `failed` (`retry_window_ended`). So does one whose worker died in the outage: it gets
+  that attempt too (2026-12-28). One older than `PULSE_DELIVERY_MAX_AGE_HOURS` ends
   `expired` (`not_sent_in_time`) with no further attempt.
 - One organization failing is logged at ERROR, as by every loop over
   organizations, and the others are swept; the task then fails naming it.

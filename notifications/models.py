@@ -202,7 +202,8 @@ class Reason(models.TextChoices):
     EMAIL_REJECTED = "email_rejected"
     BLOCKED_ADDRESS = "blocked_address"
     CANNOT_DECRYPT = "cannot_decrypt"
-    # A fault in Pulse while sending; its log line names the exception's type.
+    # A fault in Pulse while sending (its log line names the exception's type), or
+    # too many workers died sending it (`last_error` lease_lost).
     SEND_FAILED = "send_failed"
     RETRY_WINDOW_ENDED = "retry_window_ended"
     RATE_LIMITED = "rate_limited"
