@@ -699,3 +699,8 @@ refuses and the deleted organizations that step 4 refuses.
 
 None. Nothing in v0.2.0's API was deprecated, given a sunset or removed in this release: the changes a client
 may notice, the invite answer's `token` and a "check now" that records nothing, are listed above.
+
+**The promise of notice now starts with 1.0.0.** v0.2.0 promised at least 90 days before anything is removed from the
+API, whatever the version. Every release before 1.0.0 is now a beta, which may break the API or the webhooks without
+that notice. Before each upgrade, whoever keeps a client or a webhook receiver reads that release's upgrade notes: they
+say what to change ([README → Compatibility](../../README.md#compatibility)).

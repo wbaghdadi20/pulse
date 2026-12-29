@@ -71,8 +71,9 @@ purpose.
 
 ## Changing what clients already use (ADR 0041)
 
-Within a version line only add. To remove an operation, field or request parameter: deprecate it first, at least 90
-days and one release before, whatever the version number.
+Within a version line only add. Before 1.0.0 a break needs its mark (below) and a line in the upgrade notes saying what
+a client does, no notice. From 1.0.0 on, deprecate an operation, field or request parameter first, at least 90 days and
+one release before it goes. To deprecate, at any version:
 - An operation: `@deprecated(since=date(...), link="<notice>")` from `core.deprecation` on the view's method, above
   or below its `extend_schema`; `sunset=date(...)` only once removal is decided from the logged use (at least 90 days
   after `since`, or it fails at import). `DeprecationMiddleware` adds the headers below 400 and logs each use by an authenticated caller (membership id, or the key's id and prefix).
@@ -80,7 +81,7 @@ days and one release before, whatever the version number.
   `@deprecated_parameters("<name>")` on the method, which logs each request that sends it.
 - The upgrade notes' "Deprecated" section names it, in the same PR (`docs/upgrade/from-v<last release>.md`, from
   `.github/release-notes-template.md`; README "When to release").
-  CI's `compat` job fails a removal before its `x-sunset`, a field's or parameter's sunset less than 90 days ahead, and
+  CI's `compat` job fails an operation's removal before its `x-sunset` (from 1.0.0 on, also without one), a field's or parameter's sunset less than 90 days ahead, and
   a deprecation without a sunset (that one passes with the breaking mark).
 
 A break itself (README "Compatibility"): mark its commit `feat!:` (or `fix(api)!:`) with a `BREAKING CHANGE:` footer.

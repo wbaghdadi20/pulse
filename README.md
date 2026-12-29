@@ -631,6 +631,10 @@ instead of JSON ([ADR 0002](docs/adr/0002-layering.md)).
 What a client may rely on, from one release to the next
 ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md)):
 
+- **Every release before 1.0.0 is a beta.** It may break the API or the alert webhooks
+  without the 90 days' notice below. A beta client still gets this: the break is marked,
+  comes with a new version line, and the [upgrade notes](docs/upgrade/) say what the
+  client has to do; and a sunset, once announced, is kept.
 - **Within a version line, changes are additive**: new endpoints, new optional
   request fields, new fields in answers, new error answers for input that was not
   accepted before. A client ignores fields it does not know; Pulse ignores
@@ -641,7 +645,8 @@ What a client may rely on, from one release to the next
   narrower range of accepted values; a changed type, status, error shape,
   authentication or order of answers; a change to an alert webhook's payload, headers or
   signature that breaks a receiver.
-- **Deprecation comes first, whatever the version.** A deprecated operation is
+- **From 1.0.0 on, notice comes first**: at least 90 days and one release, for the API
+  and the webhooks. Before 1.0.0 a deprecation may come first. A deprecated operation is
   marked `deprecated: true` in the schema, and every answer it gives below 400
   carries `Deprecation: @<Unix seconds of the day it was deprecated>`
   ([RFC 9745](https://www.rfc-editor.org/rfc/rfc9745)) and
@@ -651,7 +656,8 @@ What a client may rely on, from one release to the next
   `x-sunset`. An error answer carries none of them. It is removed at the earliest
   in the first release after its sunset, which is at least 90 days and one
   release after the release that deprecated it; a new version number never
-  shortens that. A deprecated field is marked `deprecated: true` in the schema
+  shortens that, and from 1.0.0 on none is removed without a sunset.
+  A deprecated field is marked `deprecated: true` in the schema
   and named in the release notes; it gets no header, since the headers name an
   operation. A webhook's payload, headers and signature get the same notice from
   1.0.0 on, in the release notes only; before that, a change that breaks a receiver
@@ -676,9 +682,9 @@ client reads it.
 CI compares `docs/openapi.yaml` with the last release's (`oasdiff breaking`) and
 fails a breaking change unless its commit is marked breaking or the version went
 up as _Which number_ says (both there); and it
-fails an operation removed before its sunset, or never deprecated, and a field's
-or parameter's sunset less than 90 days ahead, whatever the version
-(`.github/compat_removals.py`). The webhook payload is not in the schema.
+fails an operation removed before its sunset, and a field's or parameter's sunset less
+than 90 days ahead, whatever the version, and from 1.0.0 on an operation removed without
+a sunset (`.github/compat_removals.py`). The webhook payload is not in the schema.
 
 What holds each promise, and what that does not show:
 
@@ -689,7 +695,7 @@ What holds each promise, and what that does not show:
 | Unknown request fields are ignored | `test_a_request_field_pulse_does_not_know_is_ignored` (`tests/orgs/test_every_route.py`), on every route that changes something and reads a body, with one body for each | an unknown field inside a nested object, or in another form of a route's body (signing up with an invitation, an email destination) |
 | The order of answers | `tests/orgs/test_response_contract.py` | no comparison with the last release: a change to the order and to its test in one pull request is seen in review only |
 | The deprecation headers, on answers below 400 only | `tests/core/test_deprecation.py` | that an operation meant to be deprecated was marked |
-| No operation removed without notice | `.github/compat_removals.py` in the `compat` job (`tests/test_compat_removals.py`): the last release must have announced a sunset, and it must have passed. A sunset under 90 days after `since` does not start (`test_a_notice_under_90_days_is_refused`) | `since` is a date someone types: that the release came out by then is not checked. For a field or a parameter, only its sunset is checked: 90 days ahead or more when it is first written or moved earlier (counted from the day CI runs, at the release too). One removed before that sunset by a commit marked breaking passes. Nothing checks the notice of a change to webhooks |
+| No operation removed before its sunset; from 1.0.0 on, none without one | `.github/compat_removals.py` in the `compat` job (`tests/test_compat_removals.py`): a sunset the last release announced must have passed; from 1.0.0 on it must have announced one, before that a removal without one is a warning. A sunset under 90 days after `since` does not start (`test_a_notice_under_90_days_is_refused`) | `since` is a date someone types: that the release came out by then is not checked. For a field or a parameter, only its sunset is checked: 90 days ahead or more when it is first written or moved earlier (counted from the day CI runs, at the release too). One removed without notice, or before that sunset, by a commit marked breaking passes. An operation's sunset is compared with the last release's only when the operation goes: a beta that takes an announced sunset back, after which the next may remove the operation with a warning only, is seen in review only. Nothing checks the notice of a change to webhooks |
 | The alert webhook payload | `test_the_payload_is_the_documented_contract` (`tests/monitors/test_alerts.py`) pins every key and value of one `incident.resolved` | no comparison with the last release: a pull request that changes the test with the payload is seen in review only |
 
 ### API documentation
@@ -4067,9 +4073,9 @@ unless a commit since the last release is marked so while the version is still t
 release's, or the version already went up that way (a version moved to a PATCH, or
 from 1.0 a MINOR, allows no break, marked or not) ([ADR 0041](docs/adr/0041-releases-that-stay-compatible.md), amended
 2026-12-18).
-The number only signals a break: from the first client API key on, the deprecation
-notice (_API_, _Compatibility_) holds whatever the version, below 1.0 too, and CI
-fails a removal before its sunset at any number. A release that needs a planned
+Before 1.0.0 a break needs no notice, only the mark and its line in the upgrade notes;
+from 1.0.0 on the number only signals a break, and the notice comes first (_API_,
+_Compatibility_). A release that needs a planned
 stop says so in its notes, whatever its number. A tag such as `v0.3.0-rc.1` is a
 pre-release: it is published under its own name, `latest` does not move, and the
 `compat` job never compares with it.
@@ -4169,7 +4175,7 @@ rest, except the test of oasdiff's rules, which needs no release:
 | --- | --- |
 | The last release (baseline) | `python .github/compat_baseline.py`: the tag, and whether a breaking change is allowed: a commit since the tag is marked breaking (`type!: ` or a `BREAKING CHANGE:` footer) while the version is still the tag's, or the version is on a new line (a new minor below 1.0, a new major from 1.0). The run's summary names the commit or the version that allowed it |
 | The rules catch what README calls breaking (oasdiff) | `tests/test_compat_breaking.py` with the same binary: each kind of breaking change fails, each additive one and a deprecation with 90 days of notice pass; and the two files hold these rules and no other |
-| API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with the rules of `.github/oasdiff.yaml` and `.github/oasdiff-levels.txt`: fails on what _Compatibility_ calls breaking and on what oasdiff cannot judge (its warnings), unless the first step allows it. Then `.github/compat_removals.py`, whatever the version: fails an operation removed without a `deprecated` notice and an `x-sunset` that has passed (a path parameter renamed is the same operation), and a field or parameter whose new or earlier `x-sunset` is less than 90 days ahead |
+| API changes break no client (oasdiff) | `oasdiff breaking` (a pinned version, checked against its SHA-256) between the tag's `docs/openapi.yaml` and the commit's, with the rules of `.github/oasdiff.yaml` and `.github/oasdiff-levels.txt`: fails on what _Compatibility_ calls breaking and on what oasdiff cannot judge (its warnings), unless the first step allows it. Then `.github/compat_removals.py`: fails an operation removed before its `x-sunset` has passed or, from 1.0.0 on, without one (before that it warns; a path parameter renamed is the same operation), and, at any version, a field or parameter whose new or earlier `x-sunset` is less than 90 days ahead |
 | New migrations keep the previous release working (script) | `check-migrations.py --since <tag>`: in each migration the tag lacks, a drop, a rename, a removed `uq_` constraint or a `NOT NULL` column without a database default fails unless marked `# contract:` |
 | Release drill | `.github/compat_drill.sh`: the tag's image from ghcr.io (the job may read packages) seeds an empty database and runs; this commit's `migrate_all` runs under it; the old code answers again; this commit's image replaces it; then the tag's image again, whose `migrate_all` must apply nothing. Each phase ends with `.github/compat_smoke.py` (sign up, through `create_organization` and the owner invitation where sign-up answers 403 `signup_closed`, log in, with a second factor where the release has them, teams, monitors, check now, uptime, status page, a scheduled check of Pulse and one of the drill's catcher that are up, and, where the release has destinations, the alert of an incident that scheduled checks open, received by the drill's catcher, signed with its destination's secret). A migration in `PLANNED_STOPS` skips the old-code phases and adds a warning |
 
