@@ -1,7 +1,7 @@
 name: Release
 
-# Pushing a version tag publishes that commit's images, pulse and pulse-backup:
-#   git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
+# A version tag publishes that commit's images, pulse and pulse-backup. An approved
+# release makes it (release-tag.yml, docs/adr/0075).
 # Each image is built once and pushed without a tag, CI runs on those exact bytes,
 # only then are they tagged, and then the release page is published with their
 # digests (docs/adr/0053). Started by hand on main (Actions,

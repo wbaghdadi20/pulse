@@ -80,8 +80,9 @@ there is to decide, and where it is documented.
 | --- | --- | --- | --- |
 | Signing images, SBOM and provenance | SBOM and provenance are published with each image, unsigned | whether to sign, and how; `promote` in `release.yml` is where it goes | [ADR 0043](adr/0043-supply-chain-checks.md), [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit) |
 | Branch protection or rulesets on `main` | one ruleset, _main: pull requests with green CI_: `main` changes only by a pull request, rebased, with `ci`, `compat`, `compose`, `backup` and `catcher` green; nobody can delete it, force-push it or bypass the rule. Reviews are not enforced: that rule is in AGENTS.md only | whether GitHub requires reviews too, once a second person can give one; keeping the rulesets (below the table) | [docs/DEVELOPMENT.md, _Continuous integration_](DEVELOPMENT.md#continuous-integration), [ADR 0020](adr/0020-ci-and-releases.md), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
-| Environment protection | no GitHub environments | for example reviewers before `release.yml` tags a release | this file |
-| Tag rules (`v*`) | two rulesets: _release tags are created by admins_ (only a repository admin can create one) and _release tags never move_ (nobody, admins included, can move or delete one); `version` refuses a commit outside `main` only from the tagged commit's own workflow | who is an admin; keeping the rulesets (below the table) | [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
+| The release's approval | release-please keeps the release pull request open with the workflow's own `GITHUB_TOKEN`. After its merge, a run waits until an approver the environment `release` names says yes, then tags the commit with a deploy key. Until both are set up, an admin tags it by hand | who approves releases (up to six people or teams). An organization created recently allows no deploy keys until an owner turns them on. After a move, once: _Allow GitHub Actions to create and approve pull requests_ is ticked, the approvers and the ruleset's exception are the new owner's, a new key replaces the old one | [docs/DEVELOPMENT.md, _The release approval_](DEVELOPMENT.md#the-release-approval), [ADR 0075](adr/0075-release-pull-request.md) |
+| Environment protection | one environment, `release`: its approvers, runs on `main` only, and the key that pushes release tags | a private repository needs GitHub Enterprise for _Required reviewers_, and ignores the rules it had while public. The workflow then tags nothing by itself: an admin does | [docs/DEVELOPMENT.md, _The release approval_](DEVELOPMENT.md#the-release-approval) |
+| Tag rules (`v*`) | two rulesets: _release tags are created by admins_ (a repository admin, and the release's deploy key once it is set up) and _release tags never move_ (nobody, admins included, can move or delete one); `version` refuses a commit outside `main` only from the tagged commit's own workflow | who is an admin; keeping the rulesets (below the table) | [ADR 0053, _When to revisit_](adr/0053-deployment-artefact.md#when-to-revisit), [SECURITY.md, _What is still open_](../SECURITY.md#what-is-still-open) |
 | Immutable releases | on (a repository setting) | keeping it on after the repository moves | this file |
 | Registry | GitHub's registry under the repository's current account: `release.yml` derives the name from the repository, and each release's `release-images.txt` records it; hosts and CI pull from that record, so no file names the account | namespace, retention and who may publish; after a move, releases go to new private packages under acksession's organization, and the old packages' owner deletes those last, once every host runs the new names | [docs/DEPLOY.md, _To do at handover_](DEPLOY.md#to-do-at-handover), [ADR 0053](adr/0053-deployment-artefact.md) |
 | Scan policy | Grype fails a build on a fixable High or Critical; `.grype.yaml` holds the exceptions; released and upstream images are scanned weekly, and a scan that is not clean opens or comments on one of two `image-scan` issues: fixable vulnerabilities, or a scan that could not complete | severities, exceptions, cadence, time to fix, remediation priorities and escalation | [ADR 0043](adr/0043-supply-chain-checks.md), [DEBUGGING.md, _When a supply-chain check fails_](../DEBUGGING.md#when-a-supply-chain-check-fails) |
@@ -116,8 +117,10 @@ An admin can edit or delete a ruleset, so they hold as long as the admins keep t
 
 ## Releases today
 
-A release is cut by hand: a pull request sets the version, then an annotated tag on
-`main` starts `release.yml`, which builds, tests and tags the images, then
+A release is a pull request that release-please keeps open with the next number and the
+changelog ([ADR 0075](adr/0075-release-pull-request.md)). Once it is merged, and an approver
+said yes, the commit is tagged; the tag
+starts `release.yml`, which builds, tests and tags the images, then
 publishes the release page from the upgrade notes written on `main`
 (`docs/upgrade/`), with the digests attached as `release-images.txt`
 ([README, _Cutting one_](../README.md#cutting-one)). A host runs only those digests:
@@ -125,9 +128,7 @@ publishes the release page from the upgrade notes written on `main`
 anything runs ([docs/DEPLOY.md](DEPLOY.md), _Running one_, step 3). That check
 rests on immutable releases staying on for the repository, and on each host's
 checkout being cloned from the repository the releases are published in: after a
-move, `git remote set-url origin <the new URL>` on every host. Automating the version bump
-with a release pull request (release-please) is planned and not built at this
-commit; until it is, _Cutting one_ is the procedure.
+move, `git remote set-url origin <the new URL>` on every host.
 
 ## Known limitations and residual risks
 

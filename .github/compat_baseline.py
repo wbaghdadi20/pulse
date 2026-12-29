@@ -19,8 +19,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 SCHEMA = Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"
 RELEASES = Path(__file__).resolve().parent.parent / "orgs" / "releases.py"
 WITHDRAWN = Path(__file__).resolve().parent / "withdrawn_releases.txt"
@@ -89,8 +87,14 @@ def first_marked(log: str) -> str | None:
     return None
 
 
+def _stated(schema: str) -> str:
+    import yaml  # release_files.py reads the tags with this script, without PyYAML.
+
+    return str(yaml.safe_load(schema)["info"]["version"])
+
+
 def _version(schema: str) -> Version:
-    stated = str(yaml.safe_load(schema)["info"]["version"])
+    stated = _stated(schema)
     found = parse(f"v{stated.split('-')[0]}")
     if found is None:
         raise ValueError(f"info.version {stated} is not MAJOR.MINOR.PATCH")
@@ -115,8 +119,7 @@ def why_breaking_allowed(tag: str, head_schema: str) -> str:
     """Empty when a breaking API change fails; otherwise what allows it."""
     base_schema = _git("show", f"{tag}:docs/openapi.yaml")
     if breaking_allowed(base_schema, head_schema):
-        version = yaml.safe_load(head_schema)["info"]["version"]
-        return f"{version} is a new major (a new minor below 1.0)"
+        return f"{_stated(head_schema)} is a new major (a new minor below 1.0)"
     # A mark stands for the next number only while the version is still the
     # baseline's; a version already moved is the release's number (ADR 0041, B6).
     if _version(head_schema) != _version(base_schema):

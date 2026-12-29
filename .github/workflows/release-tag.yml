@@ -1,0 +1,66 @@
+name: Release tag
+
+# After a release pull request is merged, makes the version's tag, which starts
+# release.yml: only once someone the environment `release` names has approved it
+# (docs/adr/0075; docs/DEVELOPMENT.md, The release approval). Any other merge leaves the
+# manifest as it is and does not start this workflow.
+on:
+  push:
+    branches: [main]
+    paths: [.github/release-please-manifest.json]
+
+permissions:
+  contents: read
+
+# No concurrency group: a release that waits for its approval holds nothing up.
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Reads the environment's protection.
+      actions: read
+    outputs:
+      version: ${{ steps.due.outputs.version }}
+      approval: ${{ steps.due.outputs.approval }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: The version this push releases, if any
+        id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: python .github/release_due.py "$BEFORE" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  # Holds the one credential that can create a `v*` tag, so it runs nothing of the
+  # repository's.
+  tag:
+    needs: [check]
+    if: needs.check.outputs.version != '' && needs.check.outputs.approval == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    steps:
+      # A tag pushed with GITHUB_TOKEN would start no workflow; one pushed with a
+      # deploy key does.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ssh-key: ${{ secrets.RELEASE_TAG_KEY }}
+
+      - name: Tag the merged commit
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag --annotate "v$VERSION" --message "v$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/v$VERSION"

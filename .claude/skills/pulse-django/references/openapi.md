@@ -42,4 +42,4 @@ Commit the file in the same PR; CI regenerates it and fails on a diff.
   out stays optional when its serializer says so: `@extend_schema_serializer(extensions={SOMETIMES_ABSENT: [...]})`
   (`accounts.serializers.LoginRefusedSerializer`). Prefer that to a `PolymorphicProxySerializer` on an answer
   clients already read: oasdiff reports the `anyOf` as breaking.
-- `SPECTACULAR_SETTINGS["VERSION"]` is the next release; `make release-check TAG=vX.Y.Z` compares it with the tag.
+- `SPECTACULAR_SETTINGS["VERSION"]` is written by the release pull request alone (ADR 0075); `make release-check TAG=vX.Y.Z` compares it with the tag.

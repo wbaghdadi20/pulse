@@ -1601,6 +1601,52 @@ after `promote`, from a checkout that keeps no token, and every value reaches it
 shell through `env:`; the page's text is the repository's own (the upgrade notes
 on `main`, the changelog of its pull requests).
 
+One credential is stored: `RELEASE_TAG_KEY`, the private half of a deploy key that pushes
+release tags ([ADR 0075](docs/adr/0075-release-pull-request.md)). It is a secret of the
+GitHub environment `release`, which gives it only to a run on `main`, and only after an
+approver the environment names said yes to that run. One job uses it, `tag` in
+`.github/workflows/release-tag.yml`: it checks the merged commit out with it and runs `git`,
+and no script of the repository, no package and no action but GitHub's `checkout`, pinned by
+commit. The job before it reads the version from the merged files, never from a commit's or
+a pull request's text, refuses a commit that is more than a release, and does not let `tag`
+start unless the environment has an approver and names one branch, `main`, and no other.
+
+What holds with it: write access to the repository is not enough to release. Merging a
+release pull request asks for a release; the approver starts it. What does not: `main`
+enforces no review, so anyone with write access can merge a change of these workflows. It
+gets the key only if the approver approves its run, and that can be the run of a real
+release, with the right name and version. So approve only a run of _Release tag_ for the
+version you mean to release, and only after reading what changed under `.github/` since the
+last release, in a checkout, with the commands of [README, _Cutting one_, step
+2](README.md#cutting-one). A changed workflow could change the run's summary, and anyone with
+write access can also make a branch or a tag with a misleading name, or a `.gitattributes` that
+hides a file's changes. The commands name nothing such a person can take over, and show every
+commit; `tests/test_release_commands.py` runs them against these tricks. What remains is a
+harmful change that the approver reads and takes for a harmless one.
+
+The key does not expire. Whoever holds it, until it is deleted, can release without the
+approval, with contents of their choosing:
+
+- push any branch and any commit, workflow files included;
+- create any new `v*` tag, on any commit. GitHub runs the `release.yml` of the commit the tag
+  names: one they wrote, or an old one without today's checks (v0.1.0's and v0.2.0's do not
+  ask whether the commit is on `main`, and move `latest`). Either publishes images, and the
+  first also a release page with digests that hosts accept;
+- through a workflow on a branch they push, what `GITHUB_TOKEN` can do, as anyone with write
+  access can: write packages, edit or delete a release page, open a pull request. Assume
+  that it can also merge one into `main`: the ruleset asks for checks by their names, which a
+  workflow they wrote can carry too, and for no approval (read in the settings, not tried).
+
+It cannot push to `main` directly, move or delete a release's tag, read another secret, or
+change a setting, a ruleset or a deploy key. What to do when it leaks:
+[docs/DEVELOPMENT.md, _The release approval_](docs/DEVELOPMENT.md#the-release-approval).
+
+`.github/workflows/release-pull-request.yml`, which keeps the release pull request, holds no
+stored credential: its `GITHUB_TOKEN` can write contents and pull requests, as anyone with
+write access can, and cannot create a `v*` tag. Beside it run release-please's action, pinned
+by commit, and scripts of `main`, standard library only; nothing from the pull request's own
+branch, which anyone with write access can push to.
+
 ### The relay's password
 
 `PULSE_EMAIL_PASSWORD` is the login Pulse sends mail with (docs/OPERATIONS.md,
@@ -1934,9 +1980,9 @@ A restore must not hand an organization's data or access to someone else
 | A purged monitor's name and URL origin stay in the audit log | the purge removes the monitor's rows and keeps ids, times and counts only, but `monitor.created` and `monitor.updated` keep its name, its URL's origin and its assertions, and a hand-opened incident's entry its cause, until audit retention (ticket 60; ADR 0059) |
 | A purged monitor's delivery history is kept, stripped | its notifications, deliveries and attempts stay until delivery retention (ticket 61, not built: until then without limit) or their organization's deletion, with ids, codes, counts and times; the payload (name, cause, who deleted it), the last error (a relay's reply can hold an address) and each attempt's error and shown target are cleared, and the database refuses content on a stripped notification and a reason that is not a code. Stripped is not anonymous: the ids and times can be joined to other records. A destination's display name stays while deliveries reference it (ADR 0059, "Delivery history after a purge") |
 | A worker can send once after its last check | right before a request the worker checks its lease, the notification and the destination; one that pauses between that check and the request can still send a delivery whose monitor was purged or whose destination was deleted or switched off meanwhile. A URL or address changed after the attempt was claimed is used from the next attempt on: this one goes to the old one. No transaction is held across a network call (ADRs 0054, 0059) |
-| A release tag on a commit outside `main` is refused only by the tagged commit's own workflow | GitHub runs a tag's `release.yml` from the tagged commit, so `version`'s check catches a mistaken tag on a commit that carries it, not a tag on an older commit without it, a branch that removes it, or a commit merged and later reverted. What holds is the release procedure and GitHub's rulesets: only an admin can create a `v*` tag, so only an admin can start a release, and nobody can move or delete one. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it. An admin can still edit or delete a ruleset ([ADR 0053](docs/adr/0053-deployment-artefact.md), D2) |
+| A release tag on a commit outside `main` is refused only by the tagged commit's own workflow | GitHub runs a tag's `release.yml` from the tagged commit, so `version`'s check catches a mistaken tag on a commit that carries it, not a tag on an older commit without it, a branch that removes it, or a commit merged and later reverted. What holds is the release procedure and GitHub's rulesets: only an admin, or the deploy key a release gets once it is approved ([_Secrets_](#secrets), [ADR 0075](docs/adr/0075-release-pull-request.md)), can create a `v*` tag, and nobody can move or delete one. That exception is for every deploy key of the repository, and only an admin can add one. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it. An admin can still edit or delete a ruleset ([ADR 0053](docs/adr/0053-deployment-artefact.md), D2) |
 | Two slow connections stop the API unless what stands in front of Pulse takes requests and answers whole | each of `api`'s two processes waits for its client, so slow ones, on purpose or not, hold them all until gunicorn replaces a process silent for 60 s; checks and alerts go on. v0.2.0 has it too. Pulse ships nothing against it and does not notice when it is missing: the operator's proxy must hold slow clients and limit connections, and docs/DEPLOY.md, _What must stand in front of Pulse_, has the check. Accepted before v1.0.0, to be settled for v1.0.0 ([ADR 0053](docs/adr/0053-deployment-artefact.md), D6 as amended 2026-12-28) |
-| A host's digests rest on GitHub | `deploy/release` trusts GitHub's TLS, immutable releases (a repository setting: turned off, the asset becomes editable) and the checkout's `origin`. Only an admin can create a `v*` tag (a ruleset, which an admin can edit or delete), so only an admin can start a release. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it: with digests of their choosing, and for as long as a failed run stays failed. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18) |
+| A host's digests rest on GitHub | `deploy/release` trusts GitHub's TLS, immutable releases (a repository setting: turned off, the asset becomes editable) and the checkout's `origin`. Only an admin, or the deploy key a release gets once it is approved, can create a `v*` tag (a ruleset, which an admin can edit or delete), so nobody else can start a release. But once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it: with digests of their choosing, and for as long as a failed run stays failed. Signing and an admission policy wait for acksession's registry ([ADR 0053](docs/adr/0053-deployment-artefact.md), amended 2026-12-18) |
 | A stolen access token of a password login can do a sensitive action | for what is left of its 5 minutes it counts as a recent password: it can log its owner out everywhere or end their other sessions. After that, and from a refresh at any time, it can end only its own session. A stolen access token works until it expires (15 minutes by default) or its session is ended |
 | A stolen access token less than 5 minutes after its owner's password can add a receiver of alerts | an admin's token from a password login counts as a recent password until then: it can make, restore or switch back on a destination, or give one a new URL. After that, or from a refresh, each of those answers `reauth_required` ([ADR 0046](docs/adr/0046-destinations.md)) |
 | A stolen refresh token works until someone acts | until its owner next refreshes (the session then ends for both), ends that session (`DELETE /me/sessions/<id>`), or the session's end, 30 days after the login |

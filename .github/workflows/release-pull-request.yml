@@ -1,0 +1,72 @@
+name: Release pull request
+
+# Keeps one pull request open with the next release's number and changelog, read from
+# the commits since the last release (docs/adr/0075; README, Releases). It releases
+# nothing: release-tag.yml does, after the merge and someone's approval.
+on:
+  push:
+    branches: [main]
+  # Before releasing: this run is never skipped for the ones before it (README).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pull-request
+  cancel-in-progress: false
+
+env:
+  BRANCH: release-please--branches--main
+
+jobs:
+  release-pull-request:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # What anyone with write access can do already. It cannot create a `v*` tag (a
+    # ruleset), and CI on a pull request it opens waits for a click.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # main, here and in every step: nothing from the pull request's branch is run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Whether release-please may run
+        id: before
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/release_pull_request.py >> "$GITHUB_OUTPUT"
+
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        id: release
+        if: steps.before.outputs.ready == 'true'
+        with:
+          token: ${{ github.token }}
+          config-file: .github/release-please-config.json
+          manifest-file: .github/release-please-manifest.json
+          # It would take the tag's number from the pull request's text.
+          skip-github-release: true
+
+      # release-please writes the manifest only: it has no way to write the release
+      # before (PREVIOUS_RELEASE), and would reformat the schema. Its number is read
+      # as data, and the commit is made again from main's files. Until this is pushed,
+      # tests/test_release_pull_request.py keeps the pull request red.
+      - name: The number in the settings, the schema and PREVIOUS_RELEASE
+        if: steps.release.outputs.pr
+        run: |
+          git fetch --no-tags origin "$BRANCH"
+          made="$(git rev-parse FETCH_HEAD)"
+          version="$(git show "$made:.github/release-please-manifest.json" | jq -r '."."')"
+          python .github/release_files.py "$version"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --all --message "chore(main): release $version"
+          git push --force-with-lease="refs/heads/$BRANCH:$made" origin "HEAD:refs/heads/$BRANCH"

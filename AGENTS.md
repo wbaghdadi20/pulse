@@ -111,6 +111,9 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
 - Small Conventional Commits, each one working on its own; stage files by name, never `git add -A` or `git add .`.
 - Mark a change that breaks a client or needs an operator's action with `!` (`feat!:`) and a `BREAKING CHANGE:` footer
   saying what to do: CI's `compat` job reads the mark to let a breaking API change through (ADR 0041).
+- A commit's type sets the next release's number and its changelog line (README, "Which number"): `deps:` for an update
+  of what Pulse ships. The release pull request (`chore(main): release ...`) belongs to its workflow: never push to its
+  branch, and merge it or approve its _Release tag_ run only when the owner said yes to that release (ADR 0075).
 - Branches: `feat/ fix/ chore/ docs/ refactor/ test/ build/` plus a short plain name. No ticket ids in branch names,
   PR titles or commit messages.
 - The PR body follows `.github/pull_request_template.md`, with the tests' real numbers and no process narration.

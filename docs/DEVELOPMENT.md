@@ -444,6 +444,73 @@ references.
 The job `compat`, which compares the commit with the last release, is described in
 [README, _Continuous integration_](../README.md#continuous-integration).
 
+### The release approval
+
+After a release pull request is merged, `.github/workflows/release-tag.yml` waits for a yes on
+GitHub, then tags the commit, which releases it
+([ADR 0075](adr/0075-release-pull-request.md) says why). The owner of the repository sets it up
+once, in this order. Until then the workflow tags nothing and stays green, and an admin tags the
+commit (README, _By hand_). The names of the buttons are GitHub's, read in its documentation on
+2026-12-29.
+
+1. **Name who approves.** In the repository, _Settings_, _Environments_, _New environment_, name
+   it `release`, _Configure environment_.
+   - Tick _Required reviewers_ and enter yourself (up to six people or teams; one of them is
+     enough). Leave _Prevent self-review_ off, or you could not approve what you merged. Untick
+     _Allow administrators to bypass configured protection rules_. _Save protection rules_.
+   - Under _Deployment branches and tags_ choose _Selected branches and tags_, _Add deployment
+     branch or tag rule_, type _Branch_, `main`, _Add rule_. No other rule: with another
+     one, or _Protected branches only_, nothing is tagged.
+
+   Undo: delete the environment, which deletes its secret too.
+2. **Make the key that pushes the tag.** In a terminal, in a folder outside every repository:
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "pulse release tags" -f release-tag-key
+   ```
+
+   It writes two files, `release-tag-key.pub` and `release-tag-key`.
+   - _Settings_, _Deploy keys_, _Add deploy key_: title `release tags`, key the one line of
+     `release-tag-key.pub`, tick _Allow write access_, _Add key_.
+   - _Settings_, _Environments_, `release`, _Add environment secret_: name `RELEASE_TAG_KEY`,
+     value the whole text of `release-tag-key`, from its `BEGIN` line to its `END` line, _Add
+     secret_. Not a repository secret: a workflow on any branch could read that.
+   - Delete both files. A new pair can always be made.
+
+   Undo: delete the deploy key, then the secret.
+3. **Let the key create release tags.** _Settings_, _Rules_, _Rulesets_, _release tags are created
+   by admins_. In the _Bypass list_, _Add bypass_, choose _Deploy keys_, _Add Selected_, leave it
+   at _Always allow_, _Save changes_. Leave _Repository admin_ there: it is how a release is made
+   when the workflow does not work. What it opens: every deploy key of this repository with write
+   access can now create a `v*` tag, so add no other one with write access. Undo: remove _Deploy
+   keys_ from the list.
+
+Each approval starts with reading what changed under `.github/` since the last release
+(README, _Cutting one_, step 2).
+
+The first release shows whether it works: its run waits at _Review deployments_, and once
+approved, _Release_ starts for the new tag (README, _Cutting one_, step 2). If the run does not
+wait, it has tagged nothing, and its summary says so.
+
+_Allow GitHub Actions to create and approve pull requests_ (_Settings_, _Actions_, _General_) has
+to stay ticked: without it the release pull request cannot be opened.
+
+**The key leaked, or may have**, in this order. SECURITY.md, [_Secrets_](../SECURITY.md#secrets),
+says what its holder can do.
+
+1. _Settings_, _Deploy keys_, _Delete_ beside `release tags`. That ends its access: nothing else
+   was ever made from it. A run it started goes on until you cancel it (step 2).
+2. Look at what was made since the key was last known to be safe: tags
+   (`git ls-remote origin "refs/tags/v*"`, by name: whoever makes a tag chooses its date),
+   releases and drafts, branches, runs in the _Actions_ tab, and the versions of both packages.
+   Cancel a run you did not start, and delete a branch nobody knows. Look at `main` too, its
+   commits and the pull requests merged: revert one nobody knows with a pull request of its own,
+   before the next release.
+3. A `v*` tag nobody approved cannot be deleted. List it in `.github/withdrawn_releases.txt`, so
+   that `compat` does not take it for the last release, delete its release page and its images, point
+   `latest` back (README, _Cutting one_, step 3), and tell whoever runs Pulse not to install it.
+4. Make a new key (step 2 above), and put it in the same secret.
+
 ### The weekly image scan
 
 `.github/workflows/image-scan.yml` scans what production runs every Monday at
@@ -478,7 +545,10 @@ Every action in the workflows is pinned by commit, with its version in a comment
 other form. Dependabot (`.github/dependabot.yml`) opens PRs, labelled `dependencies`,
 for new versions of the Python packages (weekly, minor and patch together), the
 base images (daily, one PR per image across every Dockerfile), the compose images
-and the actions (weekly). Updates that are not security fixes wait 7 days. It
+and the actions (weekly). Its commits start with `deps:` for what Pulse ships, which makes
+a patch release, `build:` for development packages and `ci:` for actions, which make none
+([README, _Which number_](../README.md#which-number)). Updates that are not security fixes
+wait 7 days. It
 never offers Python 3.15 or a new Postgres or Redis major (each a deliberate move:
 CI and the type checker, the data directory, Redis 8's licence), nor a new
 `python-dateutil` major, nor `ruff`, whose

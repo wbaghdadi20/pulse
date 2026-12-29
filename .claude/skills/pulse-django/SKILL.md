@@ -87,9 +87,8 @@ one release before it goes. To deprecate, at any version:
 
 A break itself (README "Compatibility"): mark its commit `feat!:` (or `fix(api)!:`) with a `BREAKING CHANGE:` footer.
 `compat` fails what oasdiff reports under `.github/oasdiff.yaml`, warnings included, unless a commit since the
-last release is so marked while the version is still that release's, or the version is already on a new line. Once
-release-please cuts releases, the mark also sets the number; until then the number is set by hand (README "Cutting
-one").
+last release is so marked while the version is still that release's, or the version is already on a new line. The mark
+also sets the next release's number (README "Which number"); never set `VERSION` in a feature's pull request.
 
 ## Decisions the code does not show
 

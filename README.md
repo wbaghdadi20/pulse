@@ -3858,9 +3858,9 @@ period; why, and what would repair the lost alert better:
 
 ## Releases
 
-A release is a version tag on `main`. Pushing the tag runs
-`.github/workflows/release.yml`, one job after the other
-([ADR 0053](docs/adr/0053-deployment-artefact.md)):
+A release is a version tag on `main`. The tag is made by merging the release pull
+request (_Cutting one_), and runs `.github/workflows/release.yml`, one job after the
+other ([ADR 0053](docs/adr/0053-deployment-artefact.md)):
 
 | Job | Does |
 | --- | --- |
@@ -3881,8 +3881,10 @@ nothing is tagged. Started on another branch, it builds nothing. A tag builds
 the commit it names: from this release on, `version` refuses a commit that `main`
 does not contain. That catches a mistaken tag, not an admin of the repository, who
 can edit the check out on a branch or tag an older commit without it. Only tag a
-commit on `main` (_Cutting one_); only an admin can create a `v*` tag, and so start
-a release, by a ruleset that an admin can edit or delete. Once the tag exists, anyone
+commit on `main` (_Cutting one_). A ruleset, which an admin can edit or delete, says who
+can create a `v*` tag, and so start a release: the repository's admins, and the key that
+_Release tag_ gets once a release is approved ([docs/DEVELOPMENT.md, _The release
+approval_](docs/DEVELOPMENT.md#the-release-approval)). Once the tag exists, anyone
 with write access can publish or edit its release until `release.yml` has published it.
 
 Release runs never overlap: a run waits for the one before it. GitHub keeps one
@@ -3958,48 +3960,87 @@ always there.
 
 ### Cutting one
 
+The decision and its options: [ADR 0075](docs/adr/0075-release-pull-request.md). A version
+goes out after two acts: its pull request is merged, and then an approver of the
+environment `release` says yes ([docs/DEVELOPMENT.md, _The release
+approval_](docs/DEVELOPMENT.md#the-release-approval)).
+
 CI's `compat` job has compared every pull request with the last release: its API
 (oasdiff), its migrations, and its images running on the new schema (_Continuous
 integration_). A release whose API breaks needs the number _Which number_ gives.
 
-1. On a branch, set the version in `config/settings.py`, without the `v`:
-   `SPECTACULAR_SETTINGS["VERSION"] = "0.2.0"` (a pre-release too:
-   `"0.2.0-rc.1"`). In `orgs/releases.py`, set `PREVIOUS_RELEASE` to the release
-   this one follows, the last one not withdrawn, without the `v`
-   (`PREVIOUS_RELEASE = "0.1.0"` for v0.2.0): `migrate_all` refuses a database
-   that never ran it, and the `compat` job fails a version bump that names
-   another. Then write the schema again, which puts the version in
-   `info.version`:
+1. Read the release pull request, `chore(main): release 0.4.0`. A workflow
+   (`.github/workflows/release-pull-request.yml`) keeps it open while `main` holds
+   something to release, and rebuilds it at every push to `main`: the next number (_Which
+   number_), and the changelog from the commits since the last release. Check:
+   - that it is up to date: in the _Actions_ tab, _Release pull request_, _Run workflow_ on
+     `main`. When that run is green, it lists everything it releases. If it is red, its
+     message says when to try again. (After a merge it is updated only while GitHub's hourly
+     requests last, so not always);
+   - that it is one commit that changes four files, the number and nothing else. Anything
+     more is refused after the merge;
+   - the number, against _Which number_. To choose another, 1.0.0 for example, merge a
+     commit whose message ends with the line `Release-As: 1.0.0` and which changes a file
+     outside `docs/`, `tests/`, `.github/` and the demo folders: it is not read otherwise;
+   - the changelog, the commits' own words. It is there to decide by; the release page has
+     its own list (step 4);
+   - the upgrade notes (_When to release_).
 
-   ```bash
-   make openapi
-   make release-check TAG=v0.2.0
-   ```
+   Never push to its branch: the next update overwrites it. Undo: nothing to undo. Closed
+   by hand, it is opened again at the next push to `main`.
+2. Release it. Merge nothing else until the last point: each merge to `main` rebuilds the
+   pull request, and its checks start over.
+   - On the pull request, _Approve workflows to run_: GitHub holds back the checks of a pull
+     request a workflow opened until someone with write access starts them. They take about
+     17 minutes, and are red until the upgrade notes are complete.
+   - Merge it (_Rebase and merge_) when they are green. That starts _Release tag_
+     (`.github/workflows/release-tag.yml`), whose job `check` reads the number from the
+     merged files and refuses a commit that is more than a release. Undo: take the number
+     back (step 3).
+   - In the _Actions_ tab, open that run, and only then read what changed under `.github/`
+     since the last release, v0.3.0 here. Anyone with write access can have merged it, and it
+     decides what runs beside the key. In a checkout, with the last release's tag in both lines:
 
-   `make release-check` runs the release workflow's check early
-   (`.github/release_version.py`, in the `api` container): it prints
-   `v0.2.0 is the API version in docs/openapi.yaml.` Commit the three files and
-   open a pull request: its CI also checks the upgrade notes of the release this
-   one follows (_When to release_). Undo: close the pull request.
-2. After it is merged, tag `main` and push the tag:
+     ```bash
+     git fetch origin refs/heads/main:refs/remotes/origin/main refs/tags/v0.3.0:refs/tags/v0.3.0 &&
+     git log -p --format=%H --text --no-textconv --no-renames --ignore-submodules=none \
+       refs/tags/v0.3.0..refs/remotes/origin/main -- :/.github | cat -v | less
+     ```
 
-   ```bash
-   git switch main && git pull
-   git tag -a v0.2.0 -m "v0.2.0"
-   git push origin v0.2.0
-   ```
+     It shows each commit, newest first, by its 40 characters and with all it changed there: the
+     one that writes the number into `.github/release-please-manifest.json`, and any other. If
+     that one is missing, stop. _Reject_ if a change is one you do not know or do not
+     understand, above all in `.github/workflows/`, also when a later commit takes it back: its
+     run can still be waiting. Keep a copy of these commands outside the repository, since
+     whoever can merge can change this page. What remains: a harmful change that you read and
+     take for a harmless one, a new commit of a pinned action for example.
 
-   `git tag -a` makes an annotated tag (`-m` is its message), and pushing it
-   starts the release. Undo, before the push only: `git tag --delete v0.2.0`. A
-   pushed `v*` tag stays: GitHub refuses to move or delete it, for everyone (a
-   ruleset of the repository), and only its admins can create one.
+     Not from the run's summary, nor from GitHub's comparison page. The merged commit writes the
+     first, its links included. The second leaves out what is over 300 files, 250 commits or
+     1 MB (v0.3.0 was over all three), and what a `.gitattributes` tells it to.
+   - Now the run's summary can be believed: the version, the commit, and what was merged since
+     the last release.
+   - Then _Review deployments_, tick `release`, _Approve and
+     deploy_. **This releases the version**: the job `tag` tags that commit, and the tag
+     starts `release.yml`. Undo: none. A `v*` tag stays: GitHub refuses to move or delete it,
+     for everyone (a ruleset of the repository).
+
+   To say no, _Reject_ there, then take the number back (step 3). Without an answer the job
+   fails after 30 days. Until the number has its tag or is taken back, no other release pull
+   request is made.
+
+   Where the environment is not set up, the run is green and tags nothing, and an admin of the
+   repository tags the commit (_By hand_, below).
 3. If a job fails, read its message first:
 
    | What happened | Do |
    | --- | --- |
    | a job failed for a passing reason (the registry, a token, GitHub's API, a flaky test) | _Re-run failed jobs_ on the run's page. It keeps the digests `build` pushed, so `promote` adds the tags that are missing and `notes` publishes the page, however far the first attempt got |
-   | `version` fails: `The tag v0.2.0 is not v0.1.0, ...` (step 1 was skipped), or the commit is not on `main` | the number is spent (below) |
-   | `ci` fails because of the code | the number is spent: fix the cause in the pull request that sets the next one |
+   | _Release tag_, job `check`: `Nothing is released: ...`, the merged commit is more or other than a release | take the number back (below) |
+   | _Release tag_, job `tag` fails, and there is no tag | the message says why: the key is missing or was deleted, or the ruleset does not let deploy keys in ([docs/DEVELOPMENT.md, _The release approval_](docs/DEVELOPMENT.md#the-release-approval)). Correct it, _Re-run failed jobs_, approve again |
+   | _Release pull request_, run by hand, fails: `GitHub allows ... more requests until ...` | run it again after that time; `main` and the last release are not concerned |
+   | `version` fails: `The tag v0.2.0 is not v0.1.0, ...`, or the commit is not on `main` (a tag made by hand) | the number is spent (below) |
+   | `ci` fails because of the code | the number is spent (below): fix the cause before the next one is merged |
    | `promote` fails: `<image>:v0.2.0 names sha256:..., this run built sha256:...`: the version was built twice. Nothing was changed | the release page exists: the release stands, leave the red run. No page: the number is spent |
    | `promote` fails: `<image>:latest names sha256:..., whose version is ...`: someone moved `latest` by hand. Nothing was changed | point `latest` at the newest release (below), then _Re-run failed jobs_ |
    | `promote` fails: `... someone else wrote it during this run` | find who writes to the packages, then _Re-run failed jobs_: it judges every tag again and ends in one of the rows above, or completes |
@@ -4010,10 +4051,31 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
    release again (run 48690279953, possible until about 2027-01-10): its older workflow
    moves `v0.2.0` and `latest` without a check.
 
-   **A spent number.** On a branch of `main`, add the tag to
-   `.github/withdrawn_releases.txt` with the reason after a `#`, and open a pull
-   request; then release the next version from step 1, `PREVIOUS_RELEASE` still the
-   last release that was published. Until the tag is listed, `compat` is red on every
+   **Taking a number back.** In a checkout, for a v0.4.0 that was merged and has no tag:
+
+   ```bash
+   git fetch origin && git switch -c chore/take-back-v0.4.0 refs/remotes/origin/main
+   git revert --no-commit "$(git log -1 --format=%H -- .github/release-please-manifest.json)"
+   git commit -m "chore: v0.4.0 is taken back"
+   ```
+
+   Open a pull request with it. If the run of _Release tag_ still waits, _Reject_ it first:
+   approved later, it would release the old commit. Once merged, the release pull request
+   comes back with everything since the last release.
+
+   **A spent number** has its tag, which stays, and was never published. Take it back too,
+   list the tag, and name the next number:
+
+   ```bash
+   git fetch origin && git switch -c chore/v0.4.0-never-published refs/remotes/origin/main
+   git revert --no-commit "$(git log -1 --format=%H -- .github/release-please-manifest.json)"
+   echo "v0.4.0  # never published: <why>" >> .github/withdrawn_releases.txt
+   git add .github/withdrawn_releases.txt
+   git commit -m "chore: v0.4.0 was never published" -m "Release-As: 0.4.1"
+   ```
+
+   Once merged, the release pull request comes back as 0.4.1, `PREVIOUS_RELEASE` the last
+   release that was published. Until the tag is listed, `compat` is red on every
    branch that contains the tagged commit: it takes the tag for the last release and
    finds no images for it. (A pre-release's tag blocks nothing: `compat` skips those.)
 
@@ -4021,17 +4083,18 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
    token that may write the packages, for `pulse` and again for `pulse-backup`:
 
    ```bash
-   docker buildx imagetools create --tag ghcr.io/<owner>/pulse:latest ghcr.io/<owner>/pulse:v0.2.0
+   docker buildx imagetools create --tag ghcr.io/<owner>/pulse:latest ghcr.io/<owner>/pulse@sha256:<64 hex>
    ```
 
-   It copies nothing: `latest` names the digest `v0.2.0` does, the newest release here.
-   Undo: the same command with the digest the message showed
-   (`ghcr.io/<owner>/pulse@sha256:...`) in place of the version's tag.
+   The digest is the one `release-images.txt` gives, on the page of the newest release: that
+   file cannot change, an image's tag can. It copies nothing. Undo: the same command with the
+   digest the message showed.
 4. Read the release page. Once `promote` has tagged the images, the job `notes`
    publishes it, in this order: _Before upgrading_ and _Highlights_ from the
    upgrade notes at the tag, _Images_ (the two digests `promote` tagged, as in the
-   run's summary), _What is new since v<the last release>_ (the changelog GitHub
-   generates from the pull requests since that release) and _Deprecated_. The same
+   run's summary), _What is new since v<the last release>_ (the pull requests merged since
+   `PREVIOUS_RELEASE`, listed by GitHub by their titles, so complete after a withdrawn
+   release too) and _Deprecated_. The same
    digests are attached as the file `release-images.txt`:
 
    ```text
@@ -4052,9 +4115,44 @@ integration_). A release whose API breaks needs the number _Which number_ gives.
    [docs/DEPLOY.md](docs/DEPLOY.md), _Running one_, step 3), and refuse a release
    without it. Nothing to undo.
 
-Tag `main`, after the pull request is merged. "Rebase and merge" gives the
-commits new hashes, so a tag made on the branch names commits that never reach
-`main`. Never move or reuse a tag: a published version would change under whoever
+**A release candidate.** Merge a commit that ends with `Release-As: 0.4.0-rc.1` (step 1 says
+which commits are read), then steps 1 to 4 as for any release. Afterwards take its release
+commit back as for a spent number, without listing the tag, and with
+`Release-As: 0.4.0` (or `0.4.0-rc.2`): the final release then lists everything since the last
+full one.
+
+**By hand**, when the release pull request does not work. First read what changed under
+`.github/` (step 2; the new number is not there yet): the script below is in it, and runs with
+your rights. Then, on a branch of `main`, with the tags fetched and Python 3:
+
+```bash
+python .github/release_files.py 0.4.0
+git commit --all -m "chore(main): release 0.4.0"
+```
+
+It prints `0.4.0, after 0.3.0` and writes the four files that hold the number:
+`config/settings.py`, `docs/openapi.yaml`, `orgs/releases.py` (`PREVIOUS_RELEASE`, the last
+release not withdrawn: `migrate_all` refuses a database that never ran it) and
+`.github/release-please-manifest.json`. Open a pull request with this commit alone. Undo:
+close it. Once merged, _Release tag_ takes it like any other (step 2).
+
+If that workflow does not work either, or its environment is not set up, an admin of the
+repository tags the merged commit. Read what changed under `.github/` (step 2), and take
+`<commit>` from there: the 40 characters above the change that writes 0.4.0 into
+`.github/release-please-manifest.json`, whatever was merged after it. Fewer characters can be
+somebody's tag.
+
+```bash
+git tag -a v0.4.0 -m "v0.4.0" <commit>
+git push origin refs/tags/v0.4.0
+```
+
+Pushing the tag starts the release. Undo, before the push only: `git tag --delete v0.4.0`.
+"Rebase and merge" gives the commits new hashes, so tag the commit on `main` and never the
+branch's. Then close the release pull request if one is still open: it proposes what you just
+released, and its text may say that the workflow failed.
+
+Never move or reuse a tag: a published version would change under whoever
 runs it. A bad release is followed by the next release, numbered as _Which number_
 says.
 
@@ -4073,6 +4171,9 @@ previous version has to do:
 Pulse stays below 1.0 until it is released to its users or handed over; 1.0.0
 comes then. Until then, as semantic versioning allows for `0.` versions, a breaking
 change bumps MINOR (0.3.0 after 0.2.x) instead of MAJOR; from 1.0.0 on, only MAJOR.
+The release pull request reads the number from the commits' types: a marked break as above,
+`feat` MINOR, and `fix`, `perf`, `revert` and `deps` PATCH; the other types make no release.
+`deps` is an update of what Pulse ships: a runtime package, a base image or a Compose image.
 Mark every change of the MAJOR row in its commit, as Conventional Commits do: `!`
 after the type (`feat!:`, `fix(api)!:`) or a `BREAKING CHANGE:` footer saying what
 the operator or the client has to do. CI's `compat` job fails a breaking API change

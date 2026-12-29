@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/v17.13.1/schemas/config.json",
+  "release-type": "simple",
+  "include-component-in-tag": false,
+  "bump-minor-pre-major": true,
+  "always-update": true,
+  "ignore-pull-request-overrides": true,
+  "commit-search-depth": 5000,
+  "skip-changelog": true,
+  "pull-request-header": "Merging this pull request asks for the release of the version in its title: once that is approved, the tag and `release.yml` follow. What to check first: README, _Cutting one_.",
+  "changelog-sections": [
+    {"type": "feat", "section": "Features"},
+    {"type": "fix", "section": "Bug fixes"},
+    {"type": "perf", "section": "Performance"},
+    {"type": "revert", "section": "Reverts"},
+    {"type": "deps", "section": "Dependencies and base images"},
+    {"type": "build", "section": "Build", "hidden": true},
+    {"type": "chore", "section": "Chores", "hidden": true},
+    {"type": "ci", "section": "CI", "hidden": true},
+    {"type": "docs", "section": "Documentation", "hidden": true},
+    {"type": "refactor", "section": "Refactoring", "hidden": true},
+    {"type": "style", "section": "Style", "hidden": true},
+    {"type": "test", "section": "Tests", "hidden": true}
+  ],
+  "packages": {
+    ".": {
+      "exclude-paths": [".claude", ".github", "catcher", "docs", "flaky", "loadtest", "shop", "tests"]
+    }
+  }
+}

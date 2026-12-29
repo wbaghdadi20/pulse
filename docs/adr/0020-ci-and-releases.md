@@ -107,6 +107,7 @@ author's machine, and "the version of Pulse" meant whatever `main` was that day.
   the setting. `publish` needs `ci` and `version`, so nothing is pushed when it fails.
 - It compares with the committed file, not with the setting: CI on the same commit
   already fails when the file is not what the settings generate.
+  > Replaced on 2026-12-29 by [ADR 0075](0075-release-pull-request.md): the release pull request writes the version.
 - `tests/test_release_version.py` checks the script: equal passes, any difference
   fails naming both, and the committed file passes for its own version.
 

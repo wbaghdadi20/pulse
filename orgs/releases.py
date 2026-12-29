@@ -11,8 +11,8 @@ from packaging.version import Version
 
 # The code's own release: what /docs shows and what the release tag names.
 RELEASE = str(settings.SPECTACULAR_SETTINGS["VERSION"])
-# The release CI proved this code's migrations against: set with each version bump,
-# checked by the compat job (README, Releases, Cutting one).
+# The release CI proved this code's migrations against: written with each version by
+# .github/release_files.py, checked by the compat job (README, Releases, Cutting one).
 PREVIOUS_RELEASE = "0.2.0"
 TABLE = "public.schema_releases"
 TEMPLATE_SCHEMA: str = settings.TENANT_BASE_SCHEMA
