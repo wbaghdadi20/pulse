@@ -16,8 +16,8 @@ from django.utils.http import http_date
 from drf_spectacular.utils import extend_schema
 from rest_framework.request import Request
 
-# The least notice clients are promised (README, API, Compatibility); one release
-# must ship in between as well, which review checks.
+# The least notice a sunset gives, at any version (README, API, Compatibility); one
+# release must ship in between as well, which review checks.
 MIN_NOTICE = timedelta(days=90)
 ATTRIBUTE = "pulse_deprecation"
 # Each organization's URLs are built under its own slug: one route for all of them.
@@ -36,7 +36,7 @@ class Deprecation:
         if self.sunset is not None and self.sunset < self.since + MIN_NOTICE:
             raise ValueError(
                 f"sunset {self.sunset} is less than {MIN_NOTICE.days} days after "
-                f"{self.since}: clients are promised at least that much notice"
+                f"{self.since}: a sunset gives clients at least that much notice"
             )
 
     def headers(self) -> dict[str, str]:

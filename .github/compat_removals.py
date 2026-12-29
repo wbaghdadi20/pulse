@@ -1,8 +1,9 @@
 """Fails when an API operation of the last release is gone before its notice ran out
 (docs/adr/0041): it must have been deprecated, with an `x-sunset` date, and that
-date must have passed. Fails also when a field or a parameter gets a sunset less than
-90 days ahead. Whatever the version number: a new version line signals a break, it
-never replaces the notice. CI's compat job runs it:
+date must have passed. While this version is below 1.0.0, an operation that was given
+no sunset may go: it is printed as a warning (oasdiff reports it as a break).
+Fails also, at any version, when a field or a parameter gets a sunset less than 90
+days ahead. CI's compat job runs it:
 
     python .github/compat_removals.py <the last release's openapi.yaml> docs/openapi.yaml
 """
@@ -32,23 +33,48 @@ def operations(schema: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     }
 
 
+def is_beta(schema: dict[str, Any]) -> bool:
+    return str(schema["info"]["version"]).startswith("0.")
+
+
+def removed(
+    base: dict[str, Any], head: dict[str, Any]
+) -> Iterator[tuple[str, date | None]]:
+    """Each operation that is gone, with the sunset the last release announced."""
+    kept = operations(head)
+    for (path, method), operation in sorted(operations(base).items()):
+        if (path, method) not in kept:
+            sunset = operation.get("x-sunset") if operation.get("deprecated") else None
+            yield (
+                f"{method.upper()} {operation['path']}",
+                date.fromisoformat(str(sunset)) if sunset is not None else None,
+            )
+
+
 def too_early(base: dict[str, Any], head: dict[str, Any], today: date) -> list[str]:
     """One line per operation removed before its notice ran out."""
-    kept = operations(head)
     problems = []
-    for (path, method), operation in sorted(operations(base).items()):
-        if (path, method) in kept:
-            continue
-        sunset = operation.get("x-sunset")
-        where = f"{method.upper()} {operation['path']}"
-        if not operation.get("deprecated") or sunset is None:
+    for where, sunset in removed(base, head):
+        if sunset is None and not is_beta(head):
             problems.append(
                 f"{where} is removed, but the last release did not announce it: "
                 "deprecate it with a sunset first"
             )
-        elif date.fromisoformat(str(sunset)) > today:
+        elif sunset is not None and sunset > today:
             problems.append(f"{where} is removed before its sunset, {sunset}")
     return problems
+
+
+def unannounced(base: dict[str, Any], head: dict[str, Any]) -> list[str]:
+    """One line per operation a beta removes without notice."""
+    if not is_beta(head):
+        return []
+    return [
+        f"{where} is removed without notice, as a version below 1.0.0 may: "
+        "the upgrade notes must say what a client does"
+        for where, sunset in removed(base, head)
+        if sunset is None
+    ]
 
 
 def sunsets(node: Any, where: str = "") -> Iterator[tuple[str, date]]:
@@ -77,7 +103,7 @@ def short_notices(base: dict[str, Any], head: dict[str, Any], today: date) -> li
     given = dict(sunsets(base))
     earliest = today + MIN_NOTICE
     return [
-        f"{where} has a new sunset, {sunset}: clients are promised at least "
+        f"{where} has a new sunset, {sunset}: a sunset gives clients at least "
         f"{MIN_NOTICE.days} days, so {earliest} or later"
         for where, sunset in sunsets(head)
         if sunset < min(earliest, given.get(where, date.max))
@@ -89,11 +115,13 @@ def main(argv: list[str]) -> int:
     base = yaml.safe_load(Path(base_path).read_text())
     head = yaml.safe_load(Path(head_path).read_text())
     today = datetime.now(UTC).date()
+    for removal in unannounced(base, head):
+        print(f"::warning::{removal}")
     problems = too_early(base, head, today) + short_notices(base, head, today)
     for problem in problems:
         print(f"::error::{problem}")
     if not problems:
-        print("No notice was cut short.")
+        print("No announced sunset was cut short.")
     return 1 if problems else 0
 
 
