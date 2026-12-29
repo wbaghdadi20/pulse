@@ -18,9 +18,9 @@ def mismatch(tag: str, schema: str) -> str | None:
     if tag == f"v{version}":
         return None
     return (
-        f"The tag {tag} is not v{version}, the version in docs/openapi.yaml. Set "
-        f'SPECTACULAR_SETTINGS["VERSION"] in config/settings.py, run make openapi, '
-        f"merge, then tag (README, Releases, Cutting one)."
+        f"The tag {tag} is not v{version}, the version in docs/openapi.yaml: run "
+        f"python .github/release_files.py {tag.removeprefix('v')}, merge, then tag "
+        f"(README, Releases, Cutting one)."
     )
 
 

@@ -276,6 +276,9 @@ _To do at handover_, and it is a known limit until it is done.
   > Since 2026-12-28 both are the operator's proxy now (the last amendment below has its own signals).
 - **A second admin of the repository**: since 2026-12-25 a ruleset lets only admins create `v*` tags, and another lets
   nobody move or delete one.
+
+  > Replaced on 2026-12-29 by [ADR 0075](0075-release-pull-request.md): a deploy key creates them too, for a release that
+  > an approver said yes to. Who approves is then the question, not who is an admin.
 - **An arm64 host**: a multi-platform build in `build`, and `ci` on each platform.
 - **The registry moves**: nothing to change in the repository (the last amendment below); a mirror is
   `PULSE_REGISTRY` on the hosts.
@@ -385,6 +388,9 @@ Trade-offs:
 - Since 2026-12-25 a ruleset lets only admins create `v*` tags, so only an admin can start a release; an admin can edit
   or delete the ruleset. Once the tag exists, anyone with write access can publish or edit its release, with an asset of
   their own, until `release.yml` has published it.
+
+  > Replaced on 2026-12-29 by [ADR 0075](0075-release-pull-request.md): an approved release creates its tag too.
+
 - Images copied to another registry must keep their tags (`docker buildx imagetools create --tag` does): the tag
   check refuses a copy without them.
 - Every hand-typed Compose command in the docs is `deploy/release compose …`; an operator's own scripts that call

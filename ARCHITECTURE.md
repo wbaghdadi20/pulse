@@ -299,7 +299,9 @@ it is in docs/DEPLOY.md, _What must stand in front of Pulse_.
 
 `api`, `worker`, `deliveries`, `scheduler` and `beat` run one image, `pulse`; `backup` runs another,
 `pulse-backup`. A pull request is merged only once CI is green on its head: a
-ruleset on `main` enforces it (docs/HANDOVER.md). A version
+ruleset on `main` enforces it (docs/HANDOVER.md). release-please keeps a pull
+request open with the next number and changelog; once it is merged and the release
+approved, a workflow makes the version tag (ADR 0075). A version
 tag on `main` builds both images once, pushes them by digest, runs CI on those
 exact bytes, only then tags them, and publishes the release page with their digests
 and the upgrade notes written on `main` (ADR 0053); a host runs only those digests.
@@ -2788,7 +2790,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0017](docs/adr/0017-json-logs-and-request-ids.md) | JSON logs on stdout, and one id that follows a request into the worker | Accepted; replaced in part by 0033 |
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them | Accepted |
 | [0019](docs/adr/0019-image-stages-and-requirements.md) | One Dockerfile with a dev and a runtime target, and requirements split the same way | Accepted |
-| [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image | Accepted; replaced in part by 0043, 0053 |
+| [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image | Accepted; replaced in part by 0043, 0053, 0075 |
 | [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead | Accepted; replaced in part by 0054 |
 | [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index | Accepted; replaced in part by 0037 |
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code | Accepted |
@@ -2819,7 +2821,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0049](docs/adr/0049-closed-signup-and-operator-created-organizations.md) | Closed sign-up: the operator creates each organization and invites its first owner | Accepted; replaced in part by 0050 |
 | [0050](docs/adr/0050-mail-that-carries-a-token.md) | Mail that carries a token: password reset by email | Accepted |
 | [0052](docs/adr/0052-offsite-backups.md) | Off-site copies of the dumps, with restic | Accepted; replaced in part by 0043 |
-| [0053](docs/adr/0053-deployment-artefact.md) | Deployment artefact: images built once and promoted, and what Pulse ships and tests | Accepted |
+| [0053](docs/adr/0053-deployment-artefact.md) | Deployment artefact: images built once and promoted, and what Pulse ships and tests | Accepted; replaced in part by 0075 |
 | [0054](docs/adr/0054-delivery-per-destination.md) | Delivery per destination: one machine, a lease per attempt, retried on its own | Accepted |
 | [0055](docs/adr/0055-reliability-reporting.md) | Reliability reporting | Accepted; replaced in part by 0065 |
 | [0056](docs/adr/0056-mfa.md) | A second factor for owners and admins | Accepted |
@@ -2834,6 +2836,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0065](docs/adr/0065-reports-by-time.md) | Reports by time | Accepted |
 | [0071](docs/adr/0071-addresses-no-allow-list-opens.md) | Some addresses are refused whatever an allow list names | Accepted |
 | [0074](docs/adr/0074-standard-webhooks.md) | Webhooks signed as Standard Webhooks says | Accepted |
+| [0075](docs/adr/0075-release-pull-request.md) | A release is a pull request that release-please keeps open | Accepted |
 
 0031 and 0051 do not exist; 0031 was written on a parked branch, and 0035 replaces it.
 
@@ -2916,10 +2919,10 @@ replaced in part says so under the replaced sentence, starting with exactly
 | The release drill exercises what its smoke calls | a route or task it does not call could still break under the previous release | accepted: ADR 0041; the smoke grows when the floor release moves |
 | Postgres has no memory limit; the other containers are killed at theirs | a worker killed at its limit loses its running check; an attempt to send that it was making stays `sending` until the sweep takes it over ([ADR 0062](docs/adr/0062-unsent-deliveries.md)); Redis loses about a second of queue | accepted: ADR 0053; the defaults are twice a measured peak, `PULSE_*_MEMORY` raises them |
 | Two slow connections stop the API unless what stands in front of it takes requests and answers whole | each of `api`'s two processes waits for its client, sending or reading, for up to 60 s silent; checks and alerts go on; v0.2.0 has it too | accepted before v1.0.0 and to be settled for it: [docs/DEPLOY.md, _A known limit_](docs/DEPLOY.md#a-known-limit), ADR 0053 (D6 as amended 2026-12-28) |
-| A release tag outside `main` is refused only by the tagged commit's own workflow | it catches a mistaken tag, not an admin's on an older commit without the check | accepted: ADR 0053; the release procedure and the rulesets hold: only an admin can create a `v*` tag, and only an admin can edit or delete a ruleset |
+| A release tag outside `main` is refused only by the tagged commit's own workflow | it catches a mistaken tag, not an admin's on an older commit without the check | accepted: ADR 0053; the release procedure and the rulesets hold: only an admin, or the key an approved release gets (ADR 0075), can create a `v*` tag, and only an admin can edit or delete a ruleset |
 | Nobody has deployed Pulse from `docs/DEPLOY.md` alone on a fresh host | a gap in the document shows only then | at handover, on acksession's staging host (`docs/DEPLOY.md`, _To do at handover_) |
 | Upstream postgres and redis can carry fixable Highs Pulse cannot fix | the weekly `image-scan.yml` run is red and comments on the open `image-scan` issue until upstream ships a fix | accepted: ADR 0053; a digest pull request then |
-| A host trusts GitHub for the digests it runs | `deploy/release` reads them from the release's `release-images.txt` over HTTPS, locked by immutable releases; only an admin can start a release (create its `v*` tag), but once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it; the first run of a version needs GitHub | accepted: ADR 0053 (amended 2026-12-18); signing is acksession's |
+| A host trusts GitHub for the digests it runs | `deploy/release` reads them from the release's `release-images.txt` over HTTPS, locked by immutable releases; only an admin, or a release someone approved (ADR 0075), can create its `v*` tag, but once that tag exists, anyone with write access can publish or edit its release until `release.yml` has published it; the first run of a version needs GitHub | accepted: ADR 0053 (amended 2026-12-18); signing is acksession's |
 | Untagged candidates of failed releases stay in the registry | they take space until deleted by hand, never one a tag needs ([docs/DEPLOY.md, _The two images_](docs/DEPLOY.md#the-two-images)) | past about 20: a pruning job (ADR 0053) |
 | The image is built for linux/amd64 only | on an arm64 machine it runs emulated or not at all | not scheduled: a second platform in the release build |
 | Organizations are created one at a time | every clone holds Pulse's clone lock (the clone itself rewrites shared objects in `public`): about two signups a second at 100 organizations and one at 1,000, and one that waits more than `PULSE_SIGNUP_LOCK_TIMEOUT_MS` (2 s) answers 503 | not scheduled: ADR 0026, amended 2026-12-27 |

@@ -283,8 +283,8 @@ REST_FRAMEWORK = {
 # The OpenAPI schema (/schema, /docs and docs/openapi.yaml): docs/adr/0028.
 SPECTACULAR_SETTINGS = {
     "TITLE": "Pulse API",
-    # The next release, without its v. A tag that is not v + this fails the release
-    # workflow (README, Releases, Cutting one).
+    # The last release, or in a release pull request the next, without its v: written by
+    # .github/release_files.py. A tag that is not v + this fails the release workflow.
     "VERSION": "0.3.0",
     "DESCRIPTION": API_DESCRIPTION,
     "TAGS": [

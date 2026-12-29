@@ -302,8 +302,8 @@ def publish(
     gh: Gh,
     workdir: Path,
 ) -> str:
-    """Publishes the release of `tag`: release-please's draft, or a new release for a tag
-    pushed by hand. The asset is attached while the release is still a draft."""
+    """Publishes the release of `tag`: a new one, or a draft that exists, whose text is
+    then the changelog. The asset is attached while the release is still a draft."""
     asset = images_asset(tag, pulse, backup)
     release = _existing(gh, tag)
     if release is not None and not release.draft:
