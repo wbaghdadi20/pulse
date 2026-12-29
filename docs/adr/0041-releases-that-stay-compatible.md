@@ -139,6 +139,8 @@ the previous release's image runs on the newer schema. From v0.2.0 on:
    accepted for one release (new arguments optional, a removed task kept as a stub
    for a release). Review only.
 7. **Releases come from `main` only** (ADR 0020).
+   > Qualified on 2026-12-29: still true. The one exception planned, and what must
+   > be built first: docs/DEVELOPMENT.md, _Fixing a released version_.
 8. **A rollback is the previous image.** Its `migrate_all` applies nothing, and
    records the previous release as the one that ran. The rolled-back release is
    then withdrawn: added to `.github/withdrawn_releases.txt`, so the next release

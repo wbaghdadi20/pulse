@@ -111,8 +111,8 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
 - Small Conventional Commits, each one working on its own; stage files by name, never `git add -A` or `git add .`.
 - Mark a change that breaks a client or needs an operator's action with `!` (`feat!:`) and a `BREAKING CHANGE:` footer
   saying what to do: CI's `compat` job reads the mark to let a breaking API change through (ADR 0041).
-- Branches: `feat/ fix/ chore/ docs/ refactor/ test/ build/` plus a short plain name. No ticket ids in branch names,
-  PR titles or commit messages.
+- Branches: `feat/ fix/ chore/ docs/ refactor/ test/ build/` plus a short plain name; `experiment/` is never merged
+  (docs/DEVELOPMENT.md, "Branches"). No ticket ids in branch names, PR titles or commit messages.
 - The PR body follows `.github/pull_request_template.md`, with the tests' real numbers and no process narration.
 - Never rewrite `main` or a branch someone else builds on. `--force-with-lease` only on your own branch after a
   rebase. Never rename a PR's head branch: GitHub closes the PR.

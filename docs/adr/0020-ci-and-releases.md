@@ -227,6 +227,10 @@ planned stop has its own way back. Releases are still cut from `main` only: a
 patch built off an older tag with a migration of its own would split the history
 the drill compares.
 
+> Qualified on 2026-12-29: still true. A fix without a migration may one day be
+> released from a `release/X.Y` branch; what must be built first is in
+> docs/DEVELOPMENT.md, _Fixing a released version_.
+
 The merge rule of the 2026-12-07 amendment's chosen option now names both jobs: a
 pull request, Dependabot's included, is merged only when `ci` and `compat` are
 green on its head (AGENTS.md, _Git and pull requests_). Still a rule, not a branch
