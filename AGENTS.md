@@ -39,6 +39,8 @@ The authority for each kind of fact. Open the named section, not the whole file 
 
 ## Engineering judgment, evidence and client promises
 
+- Before any proposal, limit, default, design or question to the owner, load `pulse-decisions` and do its steps: one
+  problem with its evidence, decisions sorted by kind, a source for every number, promises to customers last.
 - Challenge the premise before solving the problem: check that the question asked is the right one. Tell a symptom
   from its root cause, a defect in the code from a defect in the design, and a technical limit from a product
   requirement.
@@ -47,13 +49,8 @@ The authority for each kind of fact. Open the named section, not the whole file 
 - Before recommending a change, explain the current behavior and the failure with a concrete example. Read the
   implementation and its contracts. Research relevant approaches and adjacent failure modes using primary sources.
   Compare what each approach gives and costs on Pulse's architecture, workloads and operating budget.
-- Compare equivalent concepts. A technical guarantee, a commercial commitment, an implementation mechanism and what
-  customers see are four different things: another system's answer about one proves nothing about the others.
-- Look for evidence against your own recommendation: its assumptions, counterexamples, boundary conditions, failure
-  modes and unintended consequences. Say what would make it wrong.
-- Support recommendations with relevant evidence or tests. Label code inspection, test results, simulations,
-  external guidance and assumptions separately. Give the commit, workload and limits of any measurement. When
-  evidence is missing, identify what would settle the question and test it before endorsing an implementation.
+- Label code inspection, test results, simulations, external guidance and assumptions separately. When evidence is
+  missing, identify what would settle the question and test it before endorsing an implementation.
 - Before building a change that can affect capacity, work out which resource or limit will bind first and what
   users will see when it does. Define success criteria before testing. Measure representative load, bursts,
   dependency failure and recovery, and effects on other organizations. Report per-organization results, queue age,
@@ -169,6 +166,7 @@ code, its comments, docs and test data, commit messages, branch and file names, 
 | `pulse-data` | Constraints, locks and their order, migrations across schemas, queries; migration-check script |
 | `pulse-celery` | Adding a task or periodic job, retries, Redis keys, locks and caches |
 | `pulse-testing` | Running the suite (from a worktree too), fixtures, test recipes, reading failures |
+| `pulse-decisions` | Before a proposal, limit, default, design or question to the owner: the problem taken apart, the question's template |
 | `pulse-workflow` | Process by risk, the independent design review, the implementation contract |
 | `pulse-review` | Code review method, finding classes, verdicts |
 | `pulse-security-review` | Security review mapped to SECURITY.md |
