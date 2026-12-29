@@ -872,7 +872,7 @@ lines come with it. Undo: `PULSE_LOG_LEVEL=INFO`, then `make up`.
 
 Docker keeps the newest 100 MB of each container's log and deletes the oldest lines first:
 the default of its `local` driver, which `compose.yaml` names for every service. That is
-0.9 GB at most for the 9 containers of a release host. A log also starts again whenever
+0.8 GB at most for the 8 containers of a release host. A log also starts again whenever
 its container is recreated, as an upgrade does.
 
 How many days that is depends on what is written. From the measured bytes a line, counting

@@ -169,7 +169,7 @@ From nothing to a running release, `v0.3.0` standing for it.
    `make up`. Undo: set it back and `make up` (a browser that saw the longer value
    keeps to HTTPS until it runs out).
 11. The first account and its organization: `POST /signup` at your host name over
-    HTTPS, as in README, _Quick start_, step 8.
+    HTTPS, as in README, _Quick start_, step 8. Once it has two monitors: check 2 of step 9.
 
 Never prune the images of the release that runs, nor those of the one before it,
 until the next upgrade has succeeded: a rollback reuses them when the registry
@@ -190,15 +190,16 @@ called the proxy below, whatever it is: a reverse proxy, a load balancer, what y
 | 2 | pass on the `Host` the client sent | Pulse answers `400`, or its links name another host |
 | 3 | set `X-Forwarded-Proto` to `https` itself, in place of any the client sent | Pulse redirects every request to itself, or believes the client |
 | 4 | put the address the client connects from last in `X-Forwarded-For`, whatever the client sent | all clients share one rate limit, or each invents addresses and has none |
-| 5 | be the only way to the api | whoever gets past it is believed on 3 and 4 |
+| 5 | be the only way to the api; of two proxies, the inner one takes connections from the outer one only | whoever gets past it is believed on 3 and 4 |
 | 6 | take each request whole, headers and body, before it passes it to Pulse, and take Pulse's answer whole, however slowly the client reads it | two slow connections stop the API: _A known limit_, below |
 | 7 | on the open internet, limit the connections it holds, in all and for one client address | the connections it takes in Pulse's place use up its own memory and disk |
 
 It reaches the api at `127.0.0.1:8100` from the host, or at `api:8000` from a container on `pulse_edge`, the network
-the release overlay gives the api for that and nothing else is on. The api is published on the host's loopback only.
+the release overlay gives the api for that and nothing else is on. The api is published on the host's loopback only: a
+load balancer on another machine needs a second proxy, on the host or on `pulse_edge`, to pass on to.
 
 nginx's defaults do 6 both ways (`proxy_request_buffering` and `proxy_buffering` are on); for anything else, look it
-up: many proxies pass a body on as it arrives.
+up: many proxies pass a body on as it arrives, or once a buffer smaller than the body is full.
 
 The checks, one for each, with your host name in place of `pulse.example.com`, from a machine that is not the host.
 They change nothing:
@@ -209,7 +210,8 @@ They change nothing:
 2. `curl --silent -H "Authorization: Bearer $TOKEN" 'https://pulse.example.com/t/acme/monitors/?limit=1' | python3 -c 'import json, sys; print(json.load(sys.stdin)["next"])'`,
    with the access token (`TOKEN`, from `/login`) of a member of an organization with two monitors or more, its slug
    in place of `acme`, prints a link that starts with `https://pulse.example.com/`. Before there is one, check 3's
-   `200` says that the name Pulse got is one of `DJANGO_ALLOWED_HOSTS`.
+   `200` says only that the name Pulse got is one of `DJANGO_ALLOWED_HOSTS`, and `localhost`, which a proxy may send by
+   itself, is one too: come back to this check.
 3. `curl --silent --show-error --head -H 'X-Forwarded-Proto: http' https://pulse.example.com/health` prints a `200`
    and a `strict-transport-security` line, with no certificate error. Without that line, the proxy sent no
    `X-Forwarded-Proto: https`, or left the client's in front of it.
@@ -223,18 +225,19 @@ They change nothing:
    minute to log in again.
 5. `curl --silent --output /dev/null --write-out '%{http_code}\n' --max-time 5 http://pulse.example.com:8100/health`,
    with the Pulse host's own address in place of the name if the proxy runs elsewhere, prints `000`: nothing answers
-   there. Any other number: the api is published to the outside.
-6. `(sleep 5; echo '{}') | curl --no-progress-meter --output /dev/null --write-out '%{http_code} %{time_starttransfer}\n' -X POST -T . -H 'Expect:' https://pulse.example.com/health`
-   sends a body that ends after 5 seconds to an address where Pulse answers `405` without reading it. `405` and about
-   `5`: the proxy waited for the whole request. About `0`: it passed the request on as it arrived. No command shows
-   the other half, the answer: networks hold enough of what Pulse has to offer here to hide the difference. Read
-   it in the proxy's configuration or its documentation.
+   there. Any other number: the api is published to the outside. With two proxies, also
+   `curl --silent --insecure --output /dev/null --write-out '%{http_code}\n' --max-time 5 --connect-to ::<the inner proxy's address>:<its port> https://pulse.example.com/health`
+   (`http://` if it takes plain HTTP) prints `000` or its refusal. `200`: it takes connections from anyone.
+6. `(head -c 65533 /dev/zero | tr '\0' ' '; sleep 5; echo '{}') | curl --no-progress-meter --output /dev/null --write-out '%{http_code} %{time_starttransfer}\n' -X POST -T . -H 'Expect:' -H 'Transfer-Encoding:' -H 'Content-Length: 65536' https://pulse.example.com/health`
+   sends a body as long as the longest Pulse reads, its end 5 seconds late, to an address where Pulse answers `405`
+   without reading it. `405` and `5` or a little more: the proxy waited for the whole request. Less: it did not, or only
+   until a buffer was full. No command shows the other half, the answer: networks hold enough of it to hide the
+   difference. Read it in the proxy's configuration or its documentation.
 7. `curl --no-progress-meter --http1.1 --parallel --parallel-immediate --parallel-max 60 --output /dev/null --write-out '%{http_code}\n' 'https://pulse.example.com/health?[1-60]' | sort | uniq -c`,
    with a number above your limit for one address in place of both `60` (`curl` takes up to 300), prints some answers
    that are your proxy's refusal, not `200`. All `200`: type it once more; then no limit holds at that number.
 
-Tried on 2026-12-28 (_Tried on_, below). Check 6 printed 5.0 on nginx 1.31 with its defaults, and about 0 on the same nginx
-with both kinds of buffering off and on HAProxy 3.2 with its defaults.
+Tried on 2026-12-28 and 29 (_Tried on_, below).
 
 ### A known limit
 
@@ -288,7 +291,8 @@ The first time, on the production host, in the repository's root folder:
 
 1. In `.env`: `PULSE_HTTPS=true`, `PULSE_HSTS_SECONDS=3600` (an hour, while you
    check), `PULSE_NUM_PROXIES=1` (`2` when two stand in front of Pulse and each adds an address to
-   `X-Forwarded-For`, such as a CDN before your proxy), and the host name in `DJANGO_ALLOWED_HOSTS`, next to `localhost`
+   `X-Forwarded-For`, such as a CDN before your proxy, which then takes connections from the CDN only),
+   and the host name in `DJANGO_ALLOWED_HOSTS`, next to `localhost`
    (`DJANGO_ALLOWED_HOSTS=pulse.example.com,localhost`).
    **Undo: `PULSE_HTTPS=false` in `.env`, then `make up`.**
 2. `make deploy-check`: prints `System check identified no issues (2 silenced).`
@@ -731,9 +735,10 @@ move keep pulling from the old account's packages and later ones from the new.
 
 | Date | Where | What | Times |
 |---|---|---|---|
-| 2026-12-14 | The developer's machine, Compose 5.6.1, a Compose project of its own, images built from the branch under the overlay's names, ports moved | _The proxy check_ steps 1 to 3 with `PULSE_PROXY_TLS=internal`, and step 4's first machine (the second machine not tried); `deploy-check`'s mode refusal; memory limits, worker concurrency and networks; the proxy reaching only `api`; the stack migrated and started from the overlay, healthy; the `sed` and `echo` edits of `.env` on a copy (mode kept); `git clone --branch` on a tag | not timed |
+| 2026-12-14 | The developer's machine, Compose 5.6.1, a Compose project of its own, images built from the branch under the overlay's names, ports moved | _The proxy check_ (of the proxy shipped then) steps 1 to 3 with `PULSE_PROXY_TLS=internal`, and step 4's first machine (the second machine not tried); `deploy-check`'s mode refusal; memory limits, worker concurrency and networks; the proxy reaching only `api`; the stack migrated and started from the overlay, healthy; the `sed` and `echo` edits of `.env` on a copy (mode kept); `git clone --branch` on a tag | not timed |
 | 2026-12-15 | GitHub Actions, the release workflow started by hand on `main` at 5e8a79f (run 49432583367) | A rehearsal (README, _Releases_): `version`, `build` and every `ci` job green on the two candidate images, `promote` and the weekly scan skipped; tags, release pages and `pulse:latest` unchanged; both packages readable without a login; five of the six candidate versions deleted, GitHub refusing the last `pulse-backup` one | not timed |
 | 2026-12-18 | The developer's machine, Docker 29.9.2 (containerd image store), Compose 5.6.1, a Compose project of its own with its api and Postgres ports moved; `registry:2` on `localhost:5055` holding `pulse` and `pulse-backup` built from the branch as v0.3.0 and the real v0.2.0 copied in by digest (`imagetools create --tag`); `release-images.txt` written by `.github/release_notes.py` and served through a `curl` shim; `PULSE_REGISTRY=localhost:5055` | Refused before any Compose call, nothing created or recorded: no asset, a wrong digest in it, the registry's tag moved to another image; a bare `docker compose -f compose.yaml -f compose.release.yaml` refused at interpolation. Then _Running one_ steps 3 to 8 (`verify-release`, `deploy-check`, `preflight`, `up`, `deployed` naming the verified digests, `releases`); `make up` again with the asset unreachable (no request: recorded); the images removed, then pulled again by digest; the hand commands of DEBUGGING.md and RESTORE.md, the latter's `config \| jq` check on a host with no record (the `verified` lines on stderr, `jq` reading Compose's output alone); _Rolling back_ steps 1 to 4 to v0.2.0 (its committed digest, `pulse-backup` v0.3.0's; schemas `0.2.0, ready, newest 0.3.0`), which needed `PULSE_WEBHOOK_URL` and `PULSE_WEBHOOK_SECRET` in `.env`, as _Running one_, step 2 says to keep, and its undo | `verify-release` 5 s, `deploy-check` 2 s, `preflight` 7 s, `up` 17 s, the rollback's `up` 13 s |
-| 2026-12-28 | The developer's machine, Docker 29.9.2, a Compose project of its own, the real v0.2.0 and images built from the branch; `docker compose` typed in place of `make` and `deploy/release` | How long an upgrade from v0.2.0 and a rollback to it stop things. Checks: 10 monitors every 10 s, 2 every 30 s, the longest time between two checks of a 10 s one. API: `/health` asked every 0.1 s, the longest time between two answers. The steps of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) with the shipped proxy, and `make backup` during a dump, which it waited for | Checks: 17 to 20 s with no slow check (2 upgrades, 3 rollbacks), 34 to 36 s with two of 20 s under way (2 and 2). API: 3.8 to 6.4 s with no slow request (2 upgrades, 1 rollback), 26.7 to 27.8 s with a "check now" of 25 s under way (1 upgrade, 2 rollbacks) |
-| 2026-12-28 | The same machine, a Compose project of its own with its ports moved, the real v0.2.0 and an image built from the branch; nginx 1.31 of its own on `pulse_edge` as the proxy | The checks of _What must stand in front of Pulse_, from the same machine; not 4's second machine, and 2 only on an organization without monitors, where it prints `None`. Check 7 with a limit of 20 connections for one address: 7 and 29 of 60 refused. The refusals of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away), placed on the running new version, checked, then the switch to v0.2.0 and back: `/signup` asked every 0.2 s during the switch answered 403 all 77 times; on v0.2.0 the two spellings of each address were refused, and `/health` and another organization's status page answered 200; with the refusals taken away, 405 on the new version. HAProxy 3.2 with a rule on the address as sent refused `/signup` and let `/%73ignup` through. With the proxy stopped, 000 from outside and 200 on the loopback | not timed |
-| 2026-12-28 | The same machine, a Compose project of its own with its ports moved, the real v0.2.0 and images built from the branch as v0.3.0 in a `registry:2`; `deploy/release compose` as printed, its record of verified digests written by hand | The steps of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) typed in one go, 1 to 4, then _Rolling back_ steps 1, 3 and 4 (the commands behind `make`), their undo and step 5: an active and a deleted organization, each with a monitor on Azure's address and one whose host does not resolve. All four were listed and deleted, the second organization restored by its owner for it; v0.2.0 checked none of them; sign-up, logins and the deleted organization answered 403, 403 and an empty 404, and as before after step 5; a deleted monitor was restored | not timed |
+| 2026-12-28 | The developer's machine, Docker 29.9.2, a Compose project of its own, the real v0.2.0 and images built from the branch; `docker compose` typed in place of `make` and `deploy/release` | How long an upgrade from v0.2.0 and a rollback to it stop things. Checks: 10 monitors every 10 s, 2 every 30 s, the longest time between two checks of a 10 s one. API: `/health` asked every 0.1 s, the longest time between two answers. The steps of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) with the proxy shipped then, and `make backup` during a dump, which it waited for | Checks: 17 to 20 s with no slow check (2 upgrades, 3 rollbacks), 34 to 36 s with two of 20 s under way (2 and 2). API: 3.8 to 6.4 s with no slow request (2 upgrades, 1 rollback), 26.7 to 27.8 s with a "check now" of 25 s under way (1 upgrade, 2 rollbacks) |
+| 2026-12-28 | The same machine, a Compose project of its own with its ports moved, the real v0.2.0 and an image built from the branch; nginx 1.31 of its own on `pulse_edge` as the proxy | The checks of _What must stand in front of Pulse_, from the same machine; not 4's second machine, and 2 only on an organization without monitors, where it prints `None`. Check 7 with a limit of 20 connections for one address: 7 and 29 of 60 refused. The refusals of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away), by name as they were then, placed on the running new version, checked, then the switch to v0.2.0 and back: `/signup` asked every 0.2 s during the switch answered 403 all 77 times; on v0.2.0 the two spellings of each address were refused, and `/health` and another organization's status page answered 200; with the refusals taken away, 405 on the new version. HAProxy 3.2 with a rule on the address as sent refused `/signup` and let `/%73ignup` through. With the proxy stopped, 000 from outside and 200 on the loopback | not timed |
+| 2026-12-28 | The same machine, a Compose project of its own with its ports moved, the real v0.2.0 and images built from the branch as v0.3.0 in a `registry:2`; `deploy/release compose` as printed, its record of verified digests written by hand | The steps of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away) as they were with the proxy shipped then, typed in one go, 1 to 4, then _Rolling back_ steps 1, 3 and 4 (the commands behind `make`), their undo and step 5: an active and a deleted organization, each with a monitor on Azure's address and one whose host does not resolve. All four were listed and deleted, the second organization restored by its owner for it; v0.2.0 checked none of them; sign-up, logins and the deleted organization answered 403, 403 and an empty 404, and as before after step 5; a deleted monitor was restored | not timed |
+| 2026-12-29 | The same machine, the real v0.2.0 and an image built from the branch, each as `api` alone with its own Postgres and Redis; nginx 1.28 and 1.31 and HAProxy 3.2 in front, over TLS | Check 6, by HTTP/1.1 and HTTP/2 with curl 8.11.1 and 8.24.0: 5 s or more on nginx with its defaults and on HAProxy with `http-buffer-request` and a buffer of 128 KB; under 0.1 s on nginx with buffering off (1.28 waits only for a body without a length), on HAProxy with its defaults, and with `http-buffer-request` and its usual 16 KB. Check 2 on two monitors printed its link; check 5's second command 200 where the inner proxy was open and 000 where nothing listened. Step 2 of [from-v0.2.0.md](upgrade/from-v0.2.0.md#rolling-back-to-v020-takes-protections-away): the list with and without a deleted organization; then 1,131 spellings of `/signup`, `/login` and a deleted organization's status page against v0.2.0, passing on named addresses only, compared as sent, half decoded and decoded: none got through. Refusing the three by name let 33 through compared as sent and 6 half decoded. A proxy that tidies the address after judging it let 18 through, and the check printed 405 for it. During the switch to v0.2.0 `/signup` and the deleted organization, asked 240 times, answered 403 each time. A proxy moved from `pulse_default`'s place to `pulse_edge`'s and restarted reached the api and no longer Postgres | not timed |
