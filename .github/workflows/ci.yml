@@ -574,7 +574,7 @@ jobs:
           $oasdiff --format text
           # A warning is a change oasdiff cannot judge: it fails too. A commit marked
           # breaking or a new version line lets a break through;
-          # the notice below holds anyway.
+          # a sunset that was announced holds anyway.
           if [ "$BREAKING_ALLOWED" = true ]; then
             $oasdiff --format githubactions
           else
