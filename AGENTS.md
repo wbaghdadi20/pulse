@@ -55,7 +55,9 @@ The authority for each kind of fact. Open the named section, not the whole file 
 - Before building a change that can affect capacity, work out which resource or limit will bind first and what
   users will see when it does. Define success criteria before testing. Measure representative load, bursts,
   dependency failure and recovery, and effects on other organizations. Report per-organization results, queue age,
-  missed or failed work and recovery time where relevant. Keep capacity claims within the tested conditions.
+  missed or failed work and recovery time where relevant. Keep capacity claims within the tested conditions. Give each
+  threshold its reason from the customer's side. A miss stays a miss in the report, its cause unknown until a test that
+  could have refuted the explanation has passed.
 - Keep client promises explicit and consistent across the README, API docs, upgrade notes and operating docs.
   Tie each guarantee to a test and state its conditions, limits and failure outcomes. For notifications, distinguish
   a durable record, an attempt, acceptance by the receiver or mail relay, and receipt by a person. Retries may
