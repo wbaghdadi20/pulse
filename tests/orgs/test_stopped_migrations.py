@@ -61,7 +61,10 @@ def migrate_all() -> None:
 
 @pytest.mark.parametrize(
     ("app", "before"),
-    [("monitors", "0045_coverage_line")],
+    [
+        ("monitors", "0045_coverage_line"),
+        ("notifications", "0009_no_url_fingerprint"),
+    ],
 )
 def test_a_run_stopped_after_any_statement_is_finished_by_the_next(
     autocommit, app, before
