@@ -1837,8 +1837,9 @@ A leaked signing secret is answered with an `immediate` rotation
 ([ADR 0068](docs/adr/0068-secret-rotation.md)): the old one is erased from the row, and
 no attempt claimed after that commits is signed with it. One already claimed is sent and
 logged (`signed_with_destroyed_secret`). A `planned` rotation keeps the old one, sealed,
-to sign beside the new one for 24 hours; its end is judged at every attempt, and the
-sweep erases it. A URL change made beside a rotation keeps the secret it finds under the
+to sign beside the new one for 24 hours, or until someone ends it once the receiver has
+switched; its end is judged at every attempt, and the
+sweep erases it. A second planned one is refused meanwhile, an immediate one never. A URL change made beside a rotation keeps the secret it finds under the
 row's lock, so it never brings a destroyed one back. Pulse only stops signing: a
 receiver that still accepts the old secret can still be fooled with it.
 `tests/notifications/test_rotation.py`, `test_rotation_races.py`.

@@ -173,7 +173,7 @@ class Use(StrEnum):
 # The actions that need a password typed in the last 5 minutes, and for which uses
 # (docs/adr/0035, amended 2026-12-26). What needs none has no Use and is never asked
 # about: revoking an admin's invite, or renaming, pinging or switching off a
-# destination. An action left out needs none either, and tests/orgs/test_policy.py
+# destination, or ending a replaced secret early. An action left out needs none either, and tests/orgs/test_policy.py
 # fails until it is marked so.
 RECENT_PASSWORD: dict[Action, frozenset[Use]] = {
     Action.INVITE_ADMIN: frozenset({Use.CREATE, Use.RESEND}),

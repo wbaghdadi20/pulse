@@ -163,6 +163,18 @@ class DestinationRotateView(ActionsByMethod):
         return Response(RotatedSerializer(rotated).data, headers=NO_STORE)
 
 
+class DestinationPreviousSecretView(ActionsByMethod):
+    """/t/<slug>/destinations/<pk>/previous-secret/ : the receiver has the new
+    secret, so a planned rotation ends early."""
+
+    actions = {"DELETE": MANAGE}
+
+    @openapi.destinations_previous_secret_destroy
+    def delete(self, request: Request, pk: int) -> Response:
+        services.end_overlap(current_actor(request), pk)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class DestinationRestoreView(ActionsByMethod):
     """/t/<slug>/destinations/<pk>/restore/ : back, as it was when deleted. Needs a
     recent password, asked before the lookup."""

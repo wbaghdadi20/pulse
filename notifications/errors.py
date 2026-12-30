@@ -51,8 +51,9 @@ class RotationInProgress(ConflictError):
     def __init__(self, until: datetime) -> None:
         super().__init__(
             "A planned rotation is under way until "
-            f"{until.astimezone(UTC):%Y-%m-%d %H:%M} UTC. Another can begin after it. "
-            "After a leak, rotate with mode immediate.",
+            f"{until.astimezone(UTC):%Y-%m-%d %H:%M} UTC. Another can begin after it, "
+            "or once you end the old secret (DELETE .../previous-secret/). After a "
+            "leak, rotate with mode immediate.",
             code="rotation_in_progress",
             previous_valid_until=until,
         )

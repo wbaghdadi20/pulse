@@ -12393,11 +12393,12 @@ paths:
         by hand, except an incident''s opening whose ending was already sent (409
         `superseded`). Pulse only stops signing with the old secret: remove it from
         the receiver too. One planned rotation at a time: another answers 409 `rotation_in_progress`
-        until the 24 hours are over, since the receiver may still hold only the old
-        secret. `immediate` is always possible. A Slack URL is replaced by changing
-        `url`. Needs a recent password. Order of answers: 403 `reauth_required`, then
-        404, then 400, then 409. For the owner and admins; the role is checked before
-        any lookup or body. An API key gets 403 `key_not_allowed`.'
+        until the 24 hours are over or the old secret is ended (`DELETE .../previous-secret/`),
+        since the receiver may still hold only that one. `immediate` is always possible.
+        A Slack URL is replaced by changing `url`. Needs a recent password. Order
+        of answers: 403 `reauth_required`, then 404, then 400, then 409. For the owner
+        and admins; the role is checked before any lookup or body. An API key gets
+        403 `key_not_allowed`.'
       summary: Replace a webhook's signing secret
       parameters:
       - in: path
@@ -12578,7 +12579,8 @@ paths:
                 RotationInProgress:
                   value:
                     detail: A planned rotation is under way until 2026-12-27 09:00
-                      UTC. Another can begin after it. After a leak, rotate with mode
+                      UTC. Another can begin after it, or once you end the old secret
+                      (DELETE .../previous-secret/). After a leak, rotate with mode
                       immediate.
                     code: rotation_in_progress
                     previous_valid_until: '2026-12-27T09:00:00Z'
@@ -12592,6 +12594,150 @@ paths:
           description: '`rotation_in_progress`: a planned rotation was asked for while
             another is under way. Without a `code`: no configured key opens the webhook''s
             sealed URL, so delete it and create it again.'
+        '429':
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait before trying again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Throttled'
+              examples:
+                Throttled:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                  summary: throttled
+                KeyOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: api_key_requests_per_minute
+                  summary: key over its limit
+                OrganizationOverItsLimit:
+                  value:
+                    detail: Request was throttled. Expected available in 42 seconds.
+                    limit: organization_requests_per_minute
+                  summary: organization over its limit
+          description: Over a rate limit. `Retry-After` says in how many seconds to
+            try again. A person is counted per address. An API key is counted per
+            key and per organization, and `limit` names the one reached; an address
+            that sent more than 10 wrong keys this minute gets this answer without
+            `limit` for any key.
+  /t/{slug}/destinations/{id}/previous-secret/:
+    delete:
+      operationId: destinations_previous_secret_destroy
+      description: 'For when the receiver has the new secret before the 24 hours are
+        over: requests are signed with the new one only from now on, and another planned
+        rotation can begin. A receiver that still has the old secret refuses from
+        then on. The old one cannot be brought back. With no old secret signing, 204
+        too, and nothing changes. The role is checked before the lookup; no recent
+        password is needed. No body. For the owner and admins; the role is checked
+        before any lookup or body. An API key gets 403 `key_not_allowed`.'
+      summary: End the old secret of a planned rotation
+      parameters:
+      - in: path
+        name: slug
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 40
+          pattern: ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+        description: 'The organization''s slug, its short name: 3 to 40 lowercase
+          letters, digits and single hyphens, starting with a letter. An organization
+          that does not exist and one the caller is not a member of answer the same
+          404.'
+        required: true
+        examples:
+          Acme:
+            value: acme
+            summary: acme
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: The destination's `id`, from `GET /t/<slug>/destinations/`.
+        required: true
+        examples:
+          '6':
+            value: 6
+      tags:
+      - destinations
+      security:
+      - bearerAuth: []
+      - apiKeyAuth: []
+      responses:
+        '204':
+          description: No old secret signs. No body.
+        '401':
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+              description: '`Bearer`: the scheme a token is sent with.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoToken:
+                  value:
+                    detail: Authentication credentials were not provided.
+                  summary: no token
+                BadToken:
+                  value:
+                    detail: Invalid or expired token.
+                  summary: bad token
+          description: 'No token, an invalid or expired one, or one whose session
+            has ended; or an API key that is unknown here, revoked, expired or mistyped:
+            each answers the same.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CodedError'
+              examples:
+                RoleNotAllowed:
+                  value:
+                    detail: Your role does not allow this.
+                    code: role_not_allowed
+                  summary: role not allowed
+                KeyNotAllowed:
+                  value:
+                    detail: An API key cannot do this.
+                    code: key_not_allowed
+                  summary: key not allowed
+                MfaRequired:
+                  value:
+                    detail: 'Confirm with a code: POST /reauth.'
+                    code: mfa_required
+                  summary: mfa required
+                MfaEnrollmentRequired:
+                  value:
+                    detail: 'Set up a second factor first: POST /me/mfa.'
+                    code: mfa_enrollment_required
+                  summary: mfa enrollment required
+          description: '`role_not_allowed`: for the owner and admins. `key_not_allowed`:
+            an API key never does this. An owner or admin acts only from a session
+            that proved their second factor: `mfa_required` until it does (`POST /reauth`
+            with a code), `mfa_enrollment_required` while they have none (`POST /me/mfa`).'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                NoOrganization:
+                  value:
+                    detail: Not found.
+                  summary: no organization
+                NoDestination:
+                  value:
+                    detail: Destination 6 not found.
+                  summary: no destination
+          description: 'No such organization, or the caller is not a member of it:
+            both answer the same status, body and headers. Or no destination of this
+            organization has this id.'
         '429':
           headers:
             Retry-After:
@@ -17551,7 +17697,7 @@ components:
           type: string
           format: date-time
           description: 'Until when requests are signed with the old secret too: another
-            planned rotation can begin then.'
+            planned rotation can begin then, or once that one is ended.'
       required:
       - code
       - detail

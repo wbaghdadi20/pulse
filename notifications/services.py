@@ -73,6 +73,11 @@ class RotationMode(StrEnum):
 
 # How long a planned rotation signs with the replaced secret too (docs/adr/0068).
 OVERLAP = timedelta(hours=24)
+PREVIOUS_SECRET = (
+    "previous_secret_ciphertext",
+    "previous_key_id",
+    "previous_secret_valid_until",
+)
 
 
 @dataclass(frozen=True)
@@ -277,9 +282,7 @@ def rotate_secret(actor: Actor, pk: int, mode: RotationMode) -> Rotated:
                 "credentials_ciphertext",
                 "key_id",
                 "secret_created_at",
-                "previous_secret_ciphertext",
-                "previous_key_id",
-                "previous_secret_valid_until",
+                *PREVIOUS_SECRET,
             ]
         )
         audit.record(
@@ -293,6 +296,27 @@ def rotate_secret(actor: Actor, pk: int, mode: RotationMode) -> Rotated:
         )
         _log_after_commit("destination_rotated", row, mode=mode)
     return Rotated(secret, row.previous_secret_valid_until)
+
+
+def end_overlap(actor: Actor, pk: int) -> None:
+    """The receiver has the new secret: the one a planned rotation replaced stops
+    signing now, not at its end. With none that signs, nothing changes."""
+    policy.require(actor, Action.MANAGE_DESTINATIONS)
+    with transaction.atomic():
+        row = _locked(_alive(), pk)
+        until = row.previous_secret_valid_until
+        if until is None or until <= database_clock():
+            return
+        destination_secrets.clear_previous(row)
+        row.save(update_fields=PREVIOUS_SECRET)
+        audit.record(
+            actor,
+            Audited.DESTINATION_ROTATION_COMPLETED,
+            Target.destination(row),
+            before={"previous_valid_until": until},
+            after={"previous_valid_until": None},
+        )
+        _log_after_commit("destination_rotation_completed", row)
 
 
 def delete_destination(actor: Actor, pk: int, *, confirm: bool = False) -> None:

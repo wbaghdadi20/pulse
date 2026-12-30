@@ -169,6 +169,7 @@ NOT_ASKED_BY_THE_ROUTE = {
     "member-detail delete": "the service asks, after the lookup and an admin's role",
     "destination-detail patch": "the service asks, for a new target or switching on",
     "destination-ping post": "sends a test to a destination that exists",
+    "destination-previous-secret delete": "stops a signature, and gives nothing away",
     "delivery-retry post": "sends again to a destination that exists",
 }
 

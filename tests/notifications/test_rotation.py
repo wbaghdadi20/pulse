@@ -327,7 +327,8 @@ def test_a_second_planned_rotation_waits_for_the_first_to_end(
     assert answer.status_code == 409
     assert answer.json() == {
         "detail": "A planned rotation is under way until 2026-12-15 10:00 UTC. Another "
-        "can begin after it. After a leak, rotate with mode immediate.",
+        "can begin after it, or once you end the old secret (DELETE "
+        ".../previous-secret/). After a leak, rotate with mode immediate.",
         "code": "rotation_in_progress",
         "previous_valid_until": "2026-12-15T10:00:00Z",
     }
@@ -396,6 +397,80 @@ def test_a_previous_secret_no_key_opens_is_left_out_and_the_alert_goes(
     ]
     assert line.levelno == logging.ERROR
     assert line.destination_id == hook.pk
+
+
+# --- the receiver has switched ---------------------------------------------------------
+
+
+def end_overlap(client: TenantClient, pk: int):
+    return client.delete(f"/destinations/{pk}/previous-secret/")
+
+
+def test_a_receiver_that_switched_early_ends_the_old_secret(
+    admin, hook, receiver, clock, send
+):
+    old = secret_of(hook)
+    new = rotate(admin, hook.pk, mode="planned").json()["secret"]
+    AuditEvent.objects.all().delete()
+
+    answer = end_overlap(admin, hook.pk)
+
+    assert (answer.status_code, answer.content) == (204, b"")
+    hook.refresh_from_db()
+    assert (
+        hook.previous_secret_ciphertext,
+        hook.previous_key_id,
+        hook.previous_secret_valid_until,
+    ) == (None, "", None)
+    request = sent_to(hook, receiver, send, "report:1")
+    assert signatures(request) == 1
+    assert verifies(request, new) and not verifies(request, old)
+    (entry,) = AuditEvent.objects.all()
+    assert entry.action == "destination.rotation_completed"
+    assert entry.changes == {
+        "previous_valid_until": {"before": "2026-12-15T10:00:00Z", "after": None}
+    }
+
+
+def test_a_planned_rotation_may_follow_one_that_was_completed(admin, hook, clock):
+    rotate(admin, hook.pk, mode="planned")
+    end_overlap(admin, hook.pk)
+    clock.advance(hours=1)
+
+    answer = rotate(admin, hook.pk, mode="planned")
+
+    assert answer.json()["previous_valid_until"] == "2026-12-15T11:00:00Z"
+
+
+@pytest.mark.parametrize("state", ["never rotated", "completed", "over"])
+def test_with_no_old_secret_signing_there_is_nothing_to_end(admin, hook, clock, state):
+    if state != "never rotated":
+        rotate(admin, hook.pk, mode="planned")
+    if state == "completed":
+        end_overlap(admin, hook.pk)
+    if state == "over":
+        clock.advance(hours=24)
+    AuditEvent.objects.all().delete()
+
+    assert end_overlap(admin, hook.pk).status_code == 204
+
+    assert AuditEvent.objects.count() == 0
+
+
+def test_ending_the_old_secret_of_a_deleted_destination_is_not_found(admin, hook):
+    assert admin.delete(f"/destinations/{hook.pk}/").status_code == 204
+
+    assert end_overlap(admin, hook.pk).status_code == 404
+
+
+def test_ending_the_old_secret_needs_no_key_that_opens_it(admin, hook, settings):
+    rotate(admin, hook.pk, mode="planned")
+    settings.PULSE_SECRETS_KEY = Fernet.generate_key().decode()
+
+    assert end_overlap(admin, hook.pk).status_code == 204
+
+    hook.refresh_from_db()
+    assert hook.previous_secret_ciphertext is None
 
 
 # --- a leak --------------------------------------------------------------------------

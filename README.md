@@ -1369,8 +1369,12 @@ alerted.
 
   One planned rotation at a time: another one, while requests still have both
   signatures, answers `409` with the time it can begin,
-  `{"detail": "A planned rotation is under way until 2026-12-30 09:00 UTC. Another can begin after it. After a leak, rotate with mode immediate.", "code": "rotation_in_progress", "previous_valid_until": "2026-12-30T09:00:00Z"}`.
-  An `immediate` one is always possible, and destroys both older secrets. A Slack or webhook
+  `{"detail": "A planned rotation is under way until 2026-12-30 09:00 UTC. Another can begin after it, or once you end the old secret (DELETE .../previous-secret/). After a leak, rotate with mode immediate.", "code": "rotation_in_progress", "previous_valid_until": "2026-12-30T09:00:00Z"}`.
+  When the receiver has the new secret, `DELETE /t/<slug>/destinations/<id>/previous-secret/`
+  ends the old one before its time: `204`, one signature from then on, and another planned
+  rotation can begin. Only do it once the receiver has switched: the old secret cannot be
+  brought back. It needs no recent password.
+  An `immediate` rotation is always possible, and destroys both older secrets. A Slack or webhook
   URL that leaked is replaced with a new `url`; revoke a Slack one in Slack too. To
   send nothing until the receiver is fixed, set `status` to `inactive`.
 - **Deleting and restoring.** `DELETE /t/<slug>/destinations/<id>/`, with
@@ -1418,6 +1422,7 @@ and when an alert arrives is _Sending to a destination_'s subject, not this tabl
 | The secret is shown once; the URL's credential part never, in answers, logs or the audit log | `test_a_webhook_secret_is_answered_once_and_the_url_never_again`, `test_a_slack_url_shows_its_team_and_channel_never_its_token` (`test_destinations.py`), `test_no_log_line_or_answer_holds_the_url_or_its_secret` (`test_ping.py`), `test_no_later_answer_log_line_or_entry_holds_a_secret` (`test_rotation.py`) | what a proxy or the receiver logs |
 | Only an address Pulse may call | `test_a_private_or_odd_address_is_refused_on_create_and_on_change`, `test_catcher_is_accepted_only_through_the_destination_allow_list`, `test_a_slack_url_off_the_base_is_refused` (`test_destinations.py`), `test_a_url_of_2048_characters_is_taken_and_one_more_is_not` (`test_strategies.py`) | the address is judged as it resolves then; it is judged again at each send (`test_a_name_that_now_resolves_privately_is_blocked_and_never_called`, `test_deliveries.py`; `test_a_ping_to_a_blocked_address_sends_nothing`, `test_ping.py`) |
 | No alert refused for its signature while a planned replacement signs with both secrets | `test_a_planned_rotation_never_has_an_alert_refused`, `test_during_the_overlap_a_receiver_with_either_secret_takes_the_alert` (`test_rotation.py`) | that a receiver switches within the 24 hours |
+| The old secret ended early signs nothing more | `test_a_receiver_that_switched_early_ends_the_old_secret` (`test_rotation.py`) | that the receiver has the new one |
 | One planned replacement at a time, an immediate one always | `test_a_second_planned_rotation_waits_for_the_first_to_end`, `test_another_planned_rotation_begins_once_the_24_hours_are_over` (`test_rotation.py`), `test_rotation_races.py` | - |
 | After an immediate replacement nothing is claimed and signed with the old secret | `test_after_an_immediate_rotation_a_refused_alert_is_sent_once_the_receiver_switches` (`test_rotation.py`), `test_rotation_races.py` | an attempt already claimed can still go out with it |
 | `409` `open_incidents` before a new address or a deletion | `test_open_incidents.py` | - |
@@ -2204,7 +2209,8 @@ An API key's requests, a `GET` too, move its `last_used_at`.
 | `PATCH /destinations/<id>/`, `?confirm=true` too | yes          | it sets fields; the same values again write nothing, and `?confirm=true` only lets a new address through while incidents are open |
 | `DELETE /destinations/<id>/`, `?confirm=true` too | yes         | after the first call it is deleted; a second answers 404 and changes nothing: `purge_after` keeps the first deletion's time |
 | `POST /destinations/<id>/restore/`            | yes            | after the first call it is live; a second answers 404 and changes nothing |
-| `POST /destinations/<id>/rotate/`             | no             | each call makes another secret and answers it once. After a lost answer, rotate with `immediate`: the old secret then stops signing at once. A second `planned` is a 409 and changes nothing until the 24 hours are over |
+| `POST /destinations/<id>/rotate/`             | no             | each call makes another secret and answers it once. After a lost answer, rotate with `immediate`: the old secret then stops signing at once. A second `planned` is a 409 and changes nothing until the 24 hours are over or the old secret is ended |
+| `DELETE /destinations/<id>/previous-secret/`  | yes            | after the first call no old secret signs; a second answers 204 and changes nothing |
 | `POST /destinations/<id>/ping/`               | no             | each call sends a new test, with a new `delivery_id`; at most one a clock minute and ten a clock hour |
 | `POST /deliveries/<id>/retry/`                | no             | the first call starts a new cycle of attempts; a second answers 409 while that cycle runs (`in_progress`) or once it was sent (`already_sent`), but starts another after it failed again. The same `webhook-id` lets a receiver drop a repeat |
 | `DELETE /teams/<id>/members/<membership id>/` | yes            | after the first call they are out of the team; a second answers 404 and changes nothing                                                                                    |
@@ -2868,7 +2874,7 @@ destination_, _Answers_.
 **Changing the secret.** An owner or admin of the organization makes the new one
 (_Alert destinations_, _Replacing a webhook's secret_). In a planned change each
 request has a signature with each secret for 24 hours: replace yours at any time in
-that day. The library accepts a request if one signature matches the secret it has, so
+that day, then tell them, so they can end the old one's signature early. The library accepts a request if one signature matches the secret it has, so
 the receiver never needs both. After a leak, stop accepting the old secret at once and
 install the new one: answer 401 meanwhile, never 400, which ends the delivery at once.
 How long Pulse retries is in _Replacing a webhook's secret_; what ended `failed` before you

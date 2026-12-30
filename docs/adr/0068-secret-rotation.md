@@ -30,7 +30,7 @@ stateDiagram-v2
     [*] --> one
     one --> two: planned
     two --> two: planned, refused (409)
-    two --> one: immediate, or 24 hours later
+    two --> one: completed, immediate, or 24 hours later
     one --> one: immediate
 ```
 
@@ -67,7 +67,7 @@ that destroyed it would refuse the alerts a planned one exists to protect. So it
 
 | Option | Gives | Costs |
 |---|---|---|
-| **Refused until the overlap ends (chosen)** | A planned rotation never has an alert refused, whoever asks again; at most two secrets | A planned rotation whose answer was lost needs an immediate one, or a day |
+| **Refused until the overlap ends or is completed (chosen)** | A planned rotation never has an alert refused, whoever asks again; at most two secrets | A planned rotation whose answer was lost needs an immediate one, or a day |
 | The older secret destroyed | Always possible | The second planned rotation is an immediate one for the receiver, without saying so |
 | Several previous secrets | Always possible, nothing refused | Each is one more secret that can forge, and one more signature; it needs a limit all the same |
 | A limit on rotations per hour or day | Bounds a script | A number nobody can justify, and two rotations under it still destroy a secret in use |
@@ -83,8 +83,28 @@ refuses too.
 all or none (`ck_destination_previous_secret`). "Not before its end" compares a row with what
 it was, which a constraint cannot do. It is judged under the row's lock, on the database's
 clock read once the lock is held, by `rotate_secret`, the only code that writes a previous
-secret; the sweep only erases one. A trigger could hold it as well. It would guard against no
+secret; the sweep and a completed rotation only erase one. A trigger could hold it as well. It would guard against no
 writer that exists, and be a second copy of the rule in every organization's schema.
+
+### Completing a planned rotation
+
+`DELETE /t/<slug>/destinations/<id>/previous-secret/` says that the receiver has the new
+secret: the old one is erased now, not at its end, and another planned rotation can begin.
+It answers `204`, also when no old secret signs. An immediate rotation is not the same: it
+changes the secret again, and the receiver with it.
+
+| Option | Gives | Costs |
+|---|---|---|
+| **A call that ends the old secret (chosen)** | A team that switched in an hour does not leave the old secret able to forge for 23 more | One more route and audit action; called too early, the receiver refuses |
+| Only the 24 hours | Nothing to build | "Completed" does not exist, and the old secret always signs for the whole day |
+| Pulse completes it when the receiver accepts | No call | It cannot know: a request carries both signatures, and the answer does not say which one matched |
+| A third `mode` of `rotate` | No route | The one answer of `rotate` that makes no secret |
+
+Kit has the same call beside its 409,
+[`revoke_previous_secret`](https://developers.kit.com/api-reference/webhooks/revoke-the-previous-webhook-endpoint-secret).
+It is a `DELETE`, as a monitor's contact is cleared. It needs no recent password
+(ADR 0035): it adds no receiver and answers no secret, and whoever may call it can already
+switch the destination off without one. It is audited as `destination.rotation_completed`.
 
 ### An immediate rotation, after a leak
 
@@ -132,6 +152,7 @@ under that lock, so two rotations run one after the other and each keeps the new
 | planned | immediate | the immediate one's secret alone |
 | immediate | planned | both are made: the immediate one left no previous secret |
 | anything that holds the row past the overlap's end | planned | it begins: the end is judged once the row is held |
+| the end of the old secret | planned | it begins |
 | the sweep, erasing the ended secret | planned | it begins, and keeps its own previous secret |
 | planned, after the end | the sweep | the sweep passes the row over, and later finds nothing ended |
 
@@ -191,8 +212,8 @@ be one more secret that can forge. The cost is not the reason: a second signatur
 and 48 bytes (ADR 0074), opening the previous secret 3 µs, beside a request that takes
 milliseconds.
 
-**No limit on how often.** A destination's planned rotations are a day apart, because of the
-overlap; immediate ones have no limit. A rotation overwrites the row's columns, so its only
+**No limit on how often.** One planned rotation at a time is a rule about its life, not its
+frequency: once it is completed the next can begin. A rotation overwrites the row's columns, so its only
 growth is one audit entry, 224 bytes, as for any change of a destination.
 
 | Use | Entries a year | Size |
@@ -237,6 +258,8 @@ costs 1.2 ms a run over 1,500 destinations: no index is needed.
   nobody has: rotate with `immediate` before that and install what it answers.
 - The sweep runs in active organizations: a deleted organization's previous secret stays
   sealed on its row until the organization is restored or purged. It signs nothing.
+- A dump taken during a planned rotation that was completed since brings its old secret back,
+  to sign until its first end, at most 24 hours after that rotation.
 - Dumps taken before a rotation hold the old secret, sealed, until they are deleted.
   Restoring one signs with it again, and brings back a URL changed and a destination
   switched off or deleted since: docs/RESTORE.md (A7, B7) has each done again. The calls

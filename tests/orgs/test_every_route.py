@@ -54,6 +54,7 @@ from notifications.models import (
     Reason,
     Scope,
 )
+from notifications.secrets import seal_previous
 from orgs import invites, middleware
 from orgs.limits import Limits
 from orgs.models import Invite, Membership, Organization
@@ -252,6 +253,8 @@ TENANT_CASES: dict[tuple[str, str], Case] = {
     ("destination-restore", "options"): Case(200),
     ("destination-rotate", "post"): Case(200, {"mode": "immediate"}),
     ("destination-rotate", "options"): Case(200),
+    ("destination-previous-secret", "delete"): Case(204),
+    ("destination-previous-secret", "options"): Case(200),
     ("destination-ping", "post"): Case(202),
     ("destination-ping", "options"): Case(200),
     ("delivery-list", "get"): Case(200),
@@ -394,6 +397,7 @@ FILLERS: dict[str, Callable[[Rows], Any]] = {
     "destination-detail pk": lambda rows: rows.destination.pk,
     "destination-restore pk": lambda rows: rows.deleted_destination.pk,
     "destination-rotate pk": lambda rows: rows.destination.pk,
+    "destination-previous-secret pk": lambda rows: rows.destination.pk,
     "destination-ping pk": lambda rows: rows.destination.pk,
     "delivery-detail pk": lambda rows: rows.delivery.pk,
     "delivery-retry pk": lambda rows: rows.failed.pk,
@@ -488,6 +492,9 @@ def rows(callers, acme, globex, fake_check, monkeypatch) -> Rows:
     )
     key, _ = create_api_key("member", name="acme-deploy", created_by=member)
     destination = create_destination("acme-hook")
+    # In a planned rotation: what the previous-secret route ends.
+    seal_previous(destination, "whsec_old", timezone.now() + timedelta(days=1))
+    destination.save()
     deleted_destination = create_destination("acme-old-hook", deleted=True)
     (delivery,) = notifications.notify(
         kind="incident.opened",
@@ -1278,6 +1285,7 @@ IDEMPOTENT = {
     ("destination-detail", "patch"),
     ("destination-detail", "delete"),
     ("destination-restore", "post"),
+    ("destination-previous-secret", "delete"),
 }
 NOT_IDEMPOTENT = {
     ("invite-list", "post"),

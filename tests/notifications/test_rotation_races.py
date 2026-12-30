@@ -105,6 +105,22 @@ def test_a_planned_rotation_that_waited_past_the_end_of_the_last_one_begins(
     assert signed_with(hook) == [second.secret, begun.secret]
 
 
+def test_a_planned_rotation_beside_the_end_of_the_last_one_begins(
+    committed, actor, hook
+):
+    begun = services.rotate_secret(actor, hook.pk, RotationMode.PLANNED)
+
+    second = while_the_first_holds(
+        lambda: services.end_overlap(actor, hook.pk),
+        inside(
+            committed,
+            lambda: services.rotate_secret(actor, hook.pk, RotationMode.PLANNED),
+        ),
+    )
+
+    assert signed_with(hook) == [second.secret, begun.secret]
+
+
 def test_a_planned_rotation_beside_the_sweep_keeps_what_it_wrote(
     committed, actor, hook
 ):

@@ -138,6 +138,7 @@ AUDITED: dict[str, set[Action | OperatorAction]] = {
     "notifications.services.create_destination": {Action.DESTINATION_CREATED},
     "notifications.services.change_destination": {Action.DESTINATION_UPDATED},
     "notifications.services.rotate_secret": {Action.DESTINATION_ROTATED},
+    "notifications.services.end_overlap": {Action.DESTINATION_ROTATION_COMPLETED},
     "notifications.services.delete_destination": {Action.DESTINATION_DELETED},
     "notifications.services.restore_destination": {Action.DESTINATION_RESTORED},
     "notifications.purge.purge": {Action.DESTINATION_PURGED},

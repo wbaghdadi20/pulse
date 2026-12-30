@@ -496,6 +496,13 @@ ORGANIZATION_USES = [
         path=lambda rows: {"pk": rows.destination},
     ),
     OrganizationUse(
+        "destination-previous-secret",
+        "delete",
+        frozenset({C.MANAGE_DESTINATIONS}),
+        204,
+        path=lambda rows: {"pk": rows.destination},
+    ),
+    OrganizationUse(
         "destination-ping",
         "post",
         frozenset({C.MANAGE_DESTINATIONS}),

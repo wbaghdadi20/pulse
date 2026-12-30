@@ -417,8 +417,9 @@ destinations_rotate = extend_schema(
         "hand, except an incident's opening whose ending was already sent (409 "
         "`superseded`). Pulse only stops signing with the old secret: "
         "remove it from the receiver too. One planned rotation at a time: another "
-        "answers 409 `rotation_in_progress` until the 24 hours are over, since the "
-        "receiver may still hold only the old secret. `immediate` is always "
+        "answers 409 `rotation_in_progress` until the 24 hours are over or the old "
+        "secret is ended (`DELETE .../previous-secret/`), since the "
+        "receiver may still hold only that one. `immediate` is always "
         "possible. A Slack URL is replaced by changing "
         "`url`. Needs a recent password. Order of answers: 403 `reauth_required`, "
         f"then 404, then 400, then 409. {FOR_OWNER_AND_ADMINS}"
@@ -476,6 +477,27 @@ destinations_rotate = extend_schema(
             },
         ),
     ],
+)
+
+destinations_previous_secret_destroy = extend_schema(
+    operation_id="destinations_previous_secret_destroy",
+    summary="End the old secret of a planned rotation",
+    description=(
+        "For when the receiver has the new secret before the 24 hours are over: "
+        "requests are signed with the new one only from now on, and another planned "
+        "rotation can begin. A receiver that still has the old secret refuses from "
+        "then on. The old one cannot be brought back. With no old secret signing, "
+        "204 too, and nothing changes. The role is checked before the lookup; no "
+        f"recent password is needed. No body. {FOR_OWNER_AND_ADMINS}"
+    ),
+    tags=TAGS,
+    parameters=[*TENANT_PARAMETERS, ID],
+    responses={
+        204: OpenApiResponse(description="No old secret signs. No body."),
+        403: ROLE_OR_KEY,
+        **openapi.TENANT_TOKEN_ERRORS,
+        404: NOT_FOUND,
+    },
 )
 
 destinations_restore = extend_schema(

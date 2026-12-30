@@ -265,6 +265,7 @@ def test_no_secret_is_ever_recorded(anon, acme, globex, settings):
     for mode in ("planned", "immediate"):
         rotated = ok(owner.post(f"{place}rotate/", {"mode": mode}, format="json"))
         run.seen.add(rotated["secret"])
+        ok(owner.delete(f"{place}previous-secret/"))
     with Organization.objects.get(slug=SLUG):
         refused = notifications.notify(
             kind="report.ready",

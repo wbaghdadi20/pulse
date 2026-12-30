@@ -308,7 +308,7 @@ class RotationInProgressSerializer(serializers.Serializer[Any]):
     code = serializers.CharField(help_text="`rotation_in_progress`.")
     previous_valid_until = serializers.DateTimeField(
         help_text="Until when requests are signed with the old secret too: another "
-        "planned rotation can begin then."
+        "planned rotation can begin then, or once that one is ended."
     )
 
 

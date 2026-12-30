@@ -946,7 +946,8 @@ queued) and `notification_created` are in the log of the container that made the
 notification. No line holds a URL, a secret or a body.
 
 About a webhook's secret (ADR 0068), each with `destination_id`:
-`destination_rotated` in the api's log (with `mode`), and in this container's
+`destination_rotated` (with `mode`) and `destination_rotation_completed` (the replaced
+secret was ended early) in the api's log, and in this container's
 `signed_with_destroyed_secret` (an attempt or test was in flight while a rotation
 destroyed its secret), `previous_secret_unreadable` (no key opens the replaced secret;
 the request went with the new one's signature only) and `secret_overlap_ended` (with

@@ -40,6 +40,7 @@ class Action(StrEnum):
     DESTINATION_CREATED = "destination.created"
     DESTINATION_UPDATED = "destination.updated"
     DESTINATION_ROTATED = "destination.rotated"
+    DESTINATION_ROTATION_COMPLETED = "destination.rotation_completed"
     DESTINATION_DELETED = "destination.deleted"
     DESTINATION_RESTORED = "destination.restored"
     DESTINATION_PURGED = "destination.purged"

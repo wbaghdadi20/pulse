@@ -748,7 +748,7 @@ API keys' list. It is now `RECENT_PASSWORD` in `orgs/policy.py`:
 | `REMOVE_MEMBER`, `REMOVE_ADMIN` | remove | leaving, which is no action |
 | `TRANSFER_OWNERSHIP` | transfer | |
 | `DELETE_ORGANIZATION` | delete, by its owner leaving it alone too; restore | |
-| `MANAGE_DESTINATIONS` | create, change the target, switch on, delete, restore, replace the secret ([ADR 0068](0068-secret-rotation.md)) | read, rename, switch off, ping, retry a delivery |
+| `MANAGE_DESTINATIONS` | create, change the target, switch on, delete, restore, replace the secret ([ADR 0068](0068-secret-rotation.md)) | read, rename, switch off, ping, end a replaced secret early, retry a delivery |
 
 A view names its use of the action (`ActionsByMethod.uses`); a service that learns it
 from the body or a lookup calls `policy.require_recent_password`. An API key never

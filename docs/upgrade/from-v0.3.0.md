@@ -33,7 +33,7 @@ The API is backward-compatible with v0.3.0.
 ## Highlights
 
 - An owner or admin replaces a webhook's signing secret without deleting the destination: planned, with both secrets
-  signing for 24 hours and one at a time, or immediate, after a leak
+  signing for 24 hours and one at a time, or immediate, after a leak. Once the receiver has switched, the old secret can be ended early
   ([README → Alert destinations](../../README.md#alert-destinations)).
 
 ## Deprecated
