@@ -9,8 +9,9 @@ import hmac
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+from enum import Enum, auto
 from time import monotonic
 
 import redis
@@ -35,7 +36,7 @@ from core.db import (
 
 log = logging.getLogger(__name__)
 
-# Fixed by what they follow from (ADR 0058, "Thresholds"): the 10 s tick, a check's
+# Fixed by what they follow from (ADR 0058, "Thresholds"): the 5 s tick, a check's
 # time limit (75 s) plus margin, and the first retries of a delivery (ADR 0054).
 SCHEDULER_LATE = timedelta(seconds=60)
 CHECKS_WAITING_S = 120
@@ -61,17 +62,43 @@ OK = Verdict(True)
 
 
 def scheduler() -> Verdict:
-    """Due monitors are claimed: none is due since more than 60 s."""
-    late = [slug for slug, is_late in _in_each_organization(_late_here) if is_late]
+    """Due monitors are claimed: none is due since more than 60 s while its
+    organization has a free slot. One that waits behind its organization's own checks
+    is late too, but not the scheduler's doing: no organization turns this signal.
+    Unless no tick comes: those checks then go on by themselves, each that ends
+    claiming the next, and only a tick gives an organization more than the cap."""
+    from monitors import progress
+
+    seen = _in_each_organization(_late_here)
+    late = [slug for slug, how in seen if how is Late.UNCLAIMED]
     if late:
         return Verdict(False, f"a monitor due more than 60 s ago in {_named(late)}")
+    behind = [slug for slug, how in seen if how is Late.BEHIND_ITS_OWN]
+    if behind:
+        ticked_s = progress.read().ticked_s
+        if ticked_s is None or ticked_s > SCHEDULER_LATE.total_seconds():
+            ago = "a day" if ticked_s is None else f"{ticked_s} s"
+            return Verdict(
+                False, f"no tick for {ago}, and monitors wait in {_named(behind)}"
+            )
     return OK
 
 
-def _late_here(now: datetime) -> bool:
-    from monitors.models import Monitor
+class Late(Enum):
+    NO = auto()
+    UNCLAIMED = auto()
+    BEHIND_ITS_OWN = auto()
 
-    return Monitor.objects.filter(next_check_at__lt=now - SCHEDULER_LATE).exists()
+
+def _late_here(now: datetime) -> Late:
+    from monitors import claims
+
+    due = claims.oldest_left_due(now)
+    if due is None or due >= now - SCHEDULER_LATE:
+        return Late.NO
+    if claims.used_its_share(now, since=SCHEDULER_LATE):
+        return Late.BEHIND_ITS_OWN
+    return Late.UNCLAIMED
 
 
 def checking() -> Verdict:
@@ -120,7 +147,7 @@ def _counted_and_stale_here(now: datetime) -> tuple[int, int]:
     totals = (
         Monitor.objects.filter(
             Q(maintenance_until__isnull=True) | Q(maintenance_until__lte=now),
-            next_check_at__gte=now - SCHEDULER_LATE,
+            Q(next_check_at__gte=now - SCHEDULER_LATE) | Q(check_held_until__gt=now),
         )
         .alias(started=Coalesce("restored_at", "created_at"))
         .filter(started__lte=fresh_since)
@@ -388,6 +415,21 @@ def forget() -> None:
     global _kept
     _kept = None
     _last.clear()
+
+
+# --- told beside the signals ---------------------------------------------------------
+
+
+def held_back() -> dict[str, int] | None:
+    """What waits behind its own organization's checks (docs/adr/0069). Never a signal:
+    one organization's targets would turn it. None: not known."""
+    from monitors import shares
+
+    try:
+        found = shares.held_back()
+    except redis.RedisError:
+        return None
+    return None if found is None else asdict(found)
 
 
 # --- who sees the signals -----------------------------------------------------------

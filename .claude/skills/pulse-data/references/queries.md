@@ -46,7 +46,7 @@ large tables, in every organization's schema. Everything else is small.
 6. **Idempotent upserts** use `INSERT ... ON CONFLICT (...) DO UPDATE` on a unique constraint (`retention.roll_up`);
    a row stored once and never changed uses `ON CONFLICT ON CONSTRAINT <name> DO NOTHING` (`daily.roll_up_days`).
 7. **Many rows at once**: `core.db.delete_at_once(qs)` (one DELETE, database cascades, no signals), `QuerySet.update`
-   with `F`/`Case` (no signals, no `save()`). Never `delete_at_once` on monitors.
+   with `F`/`Case` (no signals, no `save()`). Never `delete_at_once` on monitors. Rows whose number has no bound, from a task: `core.db.delete_in_parts(qs)`.
 8. **A foreign key already led by a composite index** gets `db_index=False` (`Check.monitor`, `TeamMember.team`).
 9. **Lookups by slug or public id** only in `orgs/lookup.py` (`tests/orgs/test_lookup.py` fails on any other).
 

@@ -175,7 +175,8 @@ than a bound. Simulated with the scheduler's own rule, the share of time covered
 | `2 i` | 100% | 98.7% | **99.9%** |
 | the freshness limit, max(`3 i`, 180 s) | 100% | 99.9% | **100%** |
 
-The scheduler ticks every 10 s, so a healthy check can be that late: `i` alone
+The scheduler ticks every 10 s (5 s since
+[ADR 0069](0069-fairness-between-organizations.md)), so a healthy check can be that late: `i` alone
 punishes it. `2 i` and the freshness limit hide lost checks, and a bound in proportion
 to `i` forgives a daily monitor 12 hours.
 
@@ -448,7 +449,9 @@ million), on a shared development machine:
 ### Known limits
 
 - Intervals of 11 to 13 s lose up to 3.3% of their time on a healthy Pulse: the
-  scheduler's 10 s tick does skip them.
+  scheduler's 10 s tick does skip them. (With the 5 s tick of
+  [ADR 0069](0069-fairness-between-organizations.md) their checks are 10 or 15 s apart,
+  within the bound of 16.5 to 19.5 s.)
 - The bounds of a maintenance window are those of the checks made in it. A daily
   monitor whose one check falls in a window has its whole slot in maintenance.
 - In an overload, late checks leave unknown time, so an outage at that moment weighs a

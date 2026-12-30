@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from audit.models import AuditEvent
-from monitors import services
+from monitors import claims, services
 from monitors.models import Monitor
 from tests.conftest import create_monitor
 
@@ -48,7 +48,7 @@ def test_a_shorter_interval_is_checked_at_the_next_tick(api, fake_check):
 
     assert body["state"] == "unknown"
     assert at(body["next_check_at"]) <= timezone.now()
-    assert (shop.pk, 60) in services.claim_due_monitors()
+    assert [slot.monitor_id for slot in claims.claim_due().slots] == [shop.pk]
     fake_check(ok=True)
     services.check_monitor(Monitor.objects.get(pk=shop.pk))
     assert api.get(f"/monitors/{shop.pk}/").json()["state"] == "up"

@@ -380,6 +380,97 @@ and 2 are done by whoever owns the sending domain and the relay account.
 In development nothing needs setting: `.env.example` points Pulse at Mailpit, whose
 page is http://127.0.0.1:8025 ([DEVELOPMENT.md](DEVELOPMENT.md)).
 
+## How many worker processes
+
+A check keeps one process of `worker` until its target answers, or until the monitor's
+timeout. While others are active, one organization gets at most 2 of them
+(`PULSE_CHECKS_PER_ORGANIZATION`), and never more than half, so the rest stay free for
+everyone else when its targets hang. An organization that is alone gets them all: nobody
+else has a check running or due within the next 90 s
+([ADR 0069](adr/0069-fairness-between-organizations.md)).
+
+_Processes = checks per second / 13 + 2 for each organization that may hang at the same
+time_, rounded up. Checks per second: add up 1 / interval over the monitors; 100 monitors
+every 30 s are 3.3. 13 is what one process does with targets that answer in 50 ms: with
+slower ones, count 1 / (their answer in seconds + 0.03).
+
+| `PULSE_WORKER_CONCURRENCY` | One organization's share | Checks per second for the others while one hangs | Monitors at 30 s | With 25 checks per second, how many may hang | `PULSE_WORKER_MEMORY` |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 1 | 13 | 390 | none | `960m` |
+| 4, the default | 2 | 26 | 780 | 1 | `960m` |
+| 8 | 2 | 78 | 2,340 | 3 | `960m` |
+| 12 | 2 | 130 | 3,900 | 5 | `1280m` |
+
+4 processes with 25 checks a second, and 12 with 67 and three organizations hanging, were
+measured; the others are the rule. Each process takes about 75 MiB (361 MiB for 4, 665 for
+8, 965 for 12), measured in the first minutes after a start: look at `docker stats` after a day.
+
+**On a host with too few processes for its checks, one organization that hangs costs the
+others more than it did before organizations had a share.** Checks are no longer dropped when they are late, so the
+others' wait longer: with 67 checks a second on 4 processes, 57 s late at p95 instead of
+37, and 34 a second served instead of 50 (measured). Add processes before that happens.
+
+To see whether a host is there, on the host, in Pulse's folder (2 minutes, changes
+nothing):
+
+```bash
+docker compose exec -T redis redis-cli -n 0 -r 60 -i 2 llen celery | sort -n | head -1
+```
+
+It reads how many tasks wait for `worker`, 60 times, and prints the lowest number.
+
+- `0`: the worker caught up at least once, so it has enough processes for now. Not on an
+  installation of 10 organizations or fewer: the number leaves out what `worker` has
+  already fetched, up to 4 messages for each process, and all of so few organizations'
+  checks fit in there. Go by the rule above.
+- More than `0`: it never caught up, so checks run late or soon will. Set the processes
+  by the rule above. If they already follow it, more organizations may be hanging than it
+  counts, or `worker` is stopped: `docker compose ps worker`.
+
+The limit of 2 minutes is simulated, not measured: with the processes of the rule the
+queue was empty at least every 80 s, with one organization hanging too; with too few it
+was never empty in 10 minutes. `/ready/pipeline` does not show it: its `checking` stays
+`ok` while checks end, however late.
+
+- **A small host** keeps 4. Two organizations whose targets hang at the same time fill
+  it: the others' checks then start late (simulated: more than 40 s), and none is
+  skipped for good. More processes are the cure.
+- **A big, healthy organization with slow targets is the one that pays for the limit.**
+  100 monitors every 30 s whose targets take 2 s need 7 processes. While others are active
+  they get 2, so each is checked about every 100 s instead of every 30 s.
+
+**Who is held back.** An organization is held back when it uses its whole share and one of
+its checks has waited more than 10 s behind the others of its own. `scheduler` logs it, at
+most every 5 minutes for each organization. On the host, in Pulse's folder (changes nothing):
+
+```bash
+docker compose logs --since 1h scheduler | grep 'wait behind'
+```
+
+Each line names the organization and says how many of its checks have waited more than
+10 s, behind how many of its own, and for how long the first has waited. The total of all
+organizations is `held_back` in [`/ready/pipeline`](../README.md#health-and-readiness),
+with the metrics token; `null` means that no tick has said so for 15 s. Either none comes
+(look at `scheduler` and `beat`), or the queue is full, or one organization's visit fails:
+`scheduler`'s log names the last two.
+
+- **Many organizations at the same time: it is the worker, not their targets.** Checks that
+  wait for a process use the share too, so a `worker` that is stopped or has too few
+  processes holds back everyone with more monitors due than its share. Look at
+  `docker compose ps worker` and at the number of waiting tasks (above), and add processes
+  by the rule. A higher share would make the others later.
+- **Its targets hang**: the limit does its work, nothing to do.
+- **Its targets answer, slowly**: raise `PULSE_CHECKS_PER_ORGANIZATION`, and the processes
+  with it, by the rule above with the new number in the place of 2. More than half of the
+  processes counts as half. It holds for every organization.
+
+To change them, in `.env`: `PULSE_WORKER_CONCURRENCY` with `PULSE_WORKER_MEMORY`, and
+`PULSE_CHECKS_PER_ORGANIZATION`, then `make up`. Undo: the old values, then `make up`. All containers must read the same
+value: set it nowhere else. A `worker` started with fewer processes than it says logs
+the error `This worker has fewer processes` and works on, with less or no protection. The value is one
+`worker` container's. Raise it rather than run several: an organization that is alone gets
+the processes of one container only.
+
 ## Data retention
 
 A check is kept as its own row for a week. Before it goes, its hour is summed up
@@ -852,12 +943,12 @@ hourly and daily figures (_Data retention_). `worker` writes a line, naming the 
 | --- | --- | --- |
 | `monitor 5 outcome=down error=timeout in 10.0 s`, or `outcome=degraded` | `INFO` | the check was not `up` |
 | `monitor 5 outcome=up error=None in 31.4 s` | `INFO` | the target answered well, but the task took longer than the monitor's `timeout_s`, from the moment a process took it: the rest was spent in Pulse, on a lock, a slow database, or a second check after the worker stood still (below) |
-| `monitor 5 outcome=up error=None in 0.2 s, after its next check was due` | `INFO` | it ended after the monitor's next check was due. Usually it waited in the queue, because more checks are queued than `worker` runs; a lock, or a target nearly as slow as the interval, does it too |
+| `monitor 5 outcome=up error=None in 0.2 s, after its next check was due` | `INFO` | it ended after the monitor's next check was due. Usually it waited: behind its organization's own checks, or for a process ([_How many worker processes_](#how-many-worker-processes)); a lock, or a target nearly as slow as the interval, does it too |
 | `monitor 5 is already being checked, skipping` | `INFO` | the check before it still runs, or was killed less than 90 s ago |
 | `monitor 5 was deleted before its check ran` | `INFO` | nothing was checked |
 | `monitor 5: the lock expired before the check finished` | `WARNING` | the check outlived its 90 s lock, so another may have run beside it |
 | `monitor 5: the worker stood still for 1503 ms during its check (timeout), checking again` | `WARNING` | the worker's process was held up (a frozen host, a paused container), so the target was checked again and the second result counts. In place of `checking again` it can say why not: [DEBUGGING.md, _A healthy target's checks fail now and then_](../DEBUGGING.md#a-healthy-targets-checks-fail-now-and-then) |
-| `monitor 5: its check waited in the queue for a whole interval and was not run` | `WARNING` | more checks are queued than `worker` runs: raise `PULSE_WORKER_CONCURRENCY`, or look for slow targets |
+| `monitor 5: the message for its check waited too long in the queue and was dropped` | `WARNING` | it waited 10 minutes: `worker` was stopped, or has too few processes ([_How many worker processes_](#how-many-worker-processes)). The monitor stays due and is checked by a later message |
 | `monitor 5: its check ended without a result: <error>` | `ERROR` | it raised (the traceback is in Celery's line beside it), was killed at 75 s (`TimeLimitExceeded`), or its process died (`WorkerLostError`, often for memory) |
 
 The last two, except for a check that raised, name no organization: Celery's main process writes them.
@@ -882,7 +973,7 @@ How many days that is depends on what is written. From the measured bytes a line
 | --- | --- | --- |
 | `worker`, 1 check in 100 not `up` (an assumption) | 85 days | 17 days |
 | `worker`, every check failing | 20 hours | 4 hours |
-| `scheduler`, one tick every 10 s | 9 days | 9 days |
+| `scheduler`, one tick every 5 s | 4 days | 4 days |
 | `api`, one request a second (an assumption) | 3 days | 3 days |
 
 What must outlast that is in Postgres, not in the log: audit entries, operator events,

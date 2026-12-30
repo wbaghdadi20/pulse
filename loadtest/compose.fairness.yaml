@@ -1,0 +1,84 @@
+# The fairness load test (LOADTEST.md, Fairness between organizations): the whole
+# pipeline of one commit, in a project of its own, run by loadtest/fairness.py.
+# Nothing is shared with the development stack: no .env, and a volume of its own.
+x-pulse: &pulse
+  image: ${FAIRNESS_IMAGE:?the image of one commit, built by loadtest/fairness.py}
+  environment: &settings
+    DJANGO_SECRET_KEY: loadtest-only-not-a-secret
+    DJANGO_DEBUG: "false"
+    DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+    WEB_CONCURRENCY: 4
+    PULSE_LOG_LEVEL: INFO
+    POSTGRES_DB: ${FAIRNESS_DB:-pulse_fairness}
+    POSTGRES_USER: pulse
+    POSTGRES_PASSWORD: loadtest-only-not-a-secret
+    POSTGRES_HOST: postgres
+    PULSE_JWT_SECRET: loadtest-only-not-a-secret-but-32-characters-long
+    PULSE_SECRETS_KEY: ${PULSE_SECRETS_KEY:?a key of the run's own, made by loadtest/fairness.py}
+    CELERY_BROKER_URL: redis://redis:6379/0
+    PULSE_REDIS_URL: redis://redis:6379/1
+    # An organization's share (docs/adr/0069): at most half of the processes.
+    PULSE_WORKER_CONCURRENCY: ${FAIRNESS_WORKERS:-8}
+    PULSE_CHECKS_PER_ORGANIZATION: ${PULSE_CHECKS_PER_ORGANIZATION:-2}
+    PULSE_RATE_LIMIT_PER_MINUTE: "6000"
+    PULSE_ALLOWED_PRIVATE_HOSTS: targets
+    PULSE_ALLOWED_PRIVATE_DESTINATION_HOSTS: targets
+
+services:
+  api:
+    <<: *pulse
+    ports:
+      - "127.0.0.1:${FAIRNESS_PORT:?the port api is published on}:8000"
+  # The commands of compose.yaml; its worker has one process for each CPU.
+  worker:
+    <<: *pulse
+    command: celery -A config --quiet worker --concurrency ${FAIRNESS_WORKERS:-8}
+  deliveries:
+    <<: *pulse
+    command: celery -A config --quiet worker -Q deliveries --concurrency 4
+  scheduler:
+    <<: *pulse
+    command: celery -A config --quiet worker -Q scheduler --concurrency 1
+  beat:
+    <<: *pulse
+    command: celery -A config --quiet beat --schedule /tmp/celerybeat-schedule
+
+  targets:
+    image: python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
+    init: true
+    command: python /targets.py
+    volumes:
+      - ./targets.py:/targets.py:ro
+
+  redis:
+    image: redis:7@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669
+    command: ["redis-server", "--appendonly", "yes"]
+    # Empty at each run: fairness.py starts a new container for it.
+    tmpfs: /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  postgres:
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+    # As in compose.yaml.
+    command: postgres -c max_locks_per_transaction=512
+    # Postgres keeps every table's statistics here, and each run leaves its database.
+    shm_size: 1g
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: pulse_fairness
+      POSTGRES_USER: pulse
+      POSTGRES_PASSWORD: loadtest-only-not-a-secret
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulse -d postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+# One database for each run: make loadtest-fairness-down removes it.
+volumes:
+  pgdata:

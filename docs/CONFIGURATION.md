@@ -82,6 +82,8 @@ Read by Pulse, and not set by you in `.env`:
 | Variable | Description |
 | --- | --- |
 | `PULSE_OPERATOR`, `PULSE_RAN_BY` | Set by `make` for one command: `OPERATOR=<your name>` becomes `PULSE_OPERATOR`, and your host login `PULSE_RAN_BY`. The operator commands and `backup.py` write them to the operator log; without them, the login the command runs as. |
+| `PULSE_WORKER_CONCURRENCY` | The processes of one `worker` container: checks (and periodic jobs) it runs at once; `deliveries` runs 4 at once whatever it says. 1–50, default `4` (`pulse.E047`). A worker started with fewer than this logs an error and works on, less fairly. How many: [OPERATIONS.md, _How many worker processes_](OPERATIONS.md#how-many-worker-processes). Raise `PULSE_WORKER_MEMORY` with it. |
+| `PULSE_CHECKS_PER_ORGANIZATION` | The checks one organization runs at once while others are active; alone, it gets every process. 1–50, default `2` (`pulse.E048`); more than half of `PULSE_WORKER_CONCURRENCY` counts as half. It protects every other organization, so it is one number for the installation. When to raise it: [OPERATIONS.md, _How many worker processes_](OPERATIONS.md#how-many-worker-processes). |
 | `PULSE_WEBHOOK_URL`, `PULSE_WEBHOOK_TIMEOUT_S`, `PULSE_ALERT_MAX_ATTEMPTS` | Retired: no longer read, only noticed. Pulse starts and names each at every start (`pulse.I001`, `pulse.W002`, `pulse.W003`, [README, _Troubleshooting_](../README.md#troubleshooting)); remove them from `.env` once the release before is no longer needed for a rollback. |
 
 Read by Docker Compose on a production host only (`compose.release.yaml`), never by Pulse: `.env.production.example` has them, `.env.example` does not.
@@ -95,7 +97,6 @@ What each one does on the host: [docs/DEPLOY.md](DEPLOY.md),
 | `PULSE_BACKUP_VERSION` | The `pulse-backup` tag, when it must differ from `PULSE_VERSION`: only to roll back to v0.2.0, which published none. Unset by default. |
 | `PULSE_IMAGE`, `PULSE_DIGEST`, `PULSE_BACKUP_IMAGE`, `PULSE_BACKUP_DIGEST` | Never in `.env`: `deploy/release compose` sets them to the image names and digests recorded in `.release-images`, and its value wins over any other. Without them `compose.release.yaml` refuses to start. |
 | `PULSE_API_MEMORY`, `PULSE_WORKER_MEMORY`, `PULSE_DELIVERIES_MEMORY`, `PULSE_SCHEDULER_MEMORY`, `PULSE_BEAT_MEMORY`, `PULSE_REDIS_MEMORY`, `PULSE_BACKUP_MEMORY` | The memory a container may use before it is killed and restarted, in Docker's units (`512m`, `1g`). Defaults `512m`, `960m`, `768m`, `256m`, `192m`, `128m`, `128m`. Postgres has none. |
-| `PULSE_WORKER_CONCURRENCY` | Checks (and periodic jobs) the worker runs at once, on a release host; `deliveries` runs 4 at once whatever it says. Default `4`. Raise `PULSE_WORKER_MEMORY` with it. |
 
 A production host starts from `.env.production.example` instead
 (`cp .env.production.example .env`): the same variables, with `DEBUG` off, an empty

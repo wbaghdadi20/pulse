@@ -297,7 +297,7 @@ monitors_create = extend_schema(
     operation_id="monitors_create",
     summary="Create a monitor",
     description=(
-        "Pulse checks it within about 10 seconds, then every `interval_s`. You are "
+        "Pulse checks it within about 5 seconds, then every `interval_s`. You are "
         "its contact unless `contact_id` names another active member, or `null` "
         "nobody: that is for whoever may set its contact, the lead of its team, an "
         "admin or the owner. Another member's id is for an admin or the owner only: "

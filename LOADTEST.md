@@ -840,3 +840,174 @@ database a statement it did not ask before, which breaks the ticket's "0 for a
 cached status page"; and the variant leans on django-tenants internals that any
 release could change. The cache's cost is that a process routes a slug on what it
 read at most 300 s ago, which ADR 0033 bounds against the shortest hold of a slug.
+
+## Fairness between organizations
+
+What one organization's bad targets cost everyone else's checks and alerts
+([ADR 0069](docs/adr/0069-fairness-between-organizations.md)): the whole pipeline of
+two commits, one after the other, on one machine.
+
+```bash
+make loadtest-fairness BASE=main HEAD=HEAD PROCESSES=8     # on the host, in the checkout; undo below
+make loadtest-fairness-down                                # removes its containers, databases, images and keys
+```
+
+It is a Compose project of its own, `pulse-fairness`
+(`loadtest/compose.fairness.yaml`), with its own Postgres, Redis and targets, and
+shares nothing with the development stack. `api` answers on `127.0.0.1:18110`.
+
+- **The data:** 100 organizations of 20 monitors, one webhook each, and `noisy`, with
+  up to 200 monitors and two webhooks. Every interval is 30 s and every `timeout_s`
+  10 s: 67 checks a second for the 100. Seeding takes 4 to 7 minutes for each commit,
+  once: later runs of the same commit copy its database.
+- **A run** starts one commit's stack on a fresh copy and an empty Redis, spreads the
+  due times over one interval, warms up, then measures (`--warm-up`, `--measure`). It first
+  waits for a 1-minute load average under 4, and gives up after 30 minutes: on a busy
+  machine the same commit gave numbers that said nothing about Pulse.
+- **How late a check started** is `checked_at` minus the due time its monitor had, which
+  a trigger notes whenever `next_check_at` moves on. That works for a commit that moves
+  it at the claim and for one that moves it at the start.
+
+| Scenario | The 100 organizations' targets | `noisy` |
+| --- | --- | --- |
+| `alone` | answer in 50 ms | no monitor runs |
+| `hanging` | answer in 50 ms | 50 monitors on a target that never answers |
+| `three-hanging` | answer in 50 ms, 98 organizations | as `hanging`, and two of the others hang too, counted with it |
+| `three-hanging-30-s` | answer in 50 ms, 98 organizations | the same, every 60 s with a timeout of 30 s |
+| `default-install` | answer in 50 ms, 75 organizations of 10 monitors: 25 checks a second | as `hanging` |
+| `one-organization` | there is no other | 20 monitors that hang, and 180 that answer in 50 ms, counted as the others are |
+| `refusing` | answer in 50 ms | 50 monitors on a port that refuses |
+| `worker-killed` | answer in 50 ms | no monitor runs; 15 s into the measuring, `worker` is killed for 60 s. Measure 180 s |
+| `flapping` | two minutes down, two up, out of step | 50 monitors that hang |
+| `storm` | as `flapping` | 200 monitors on one target, which goes down as the warm-up starts, so that every incident opens 60 to 90 s later; healthy receivers |
+| `storm-hanging-receivers` | as `flapping` | the same, and its receivers never answer: 400 deliveries wait |
+| `storm-hanging-receivers-1000` | as `flapping` | the same with five receivers: 1,000 deliveries wait |
+
+One scenario or several process counts:
+
+```bash
+python3 loadtest/fairness.py --commits main,HEAD --scenarios hanging,storm --workers 8,12 --results loadtest/results/fairness.jsonl
+```
+
+Each run is one line of JSON in the results file. One organization's share is the default;
+another one: `PULSE_CHECKS_PER_ORGANIZATION=3 python3 loadtest/fairness.py ...`.
+
+### Results, 2026-12-27: a share of 2, every process when alone
+
+Every run: `loadtest/results/fairness-2026-12-27.jsonl`. The same machine and targets as
+below; 1-minute load 1 to 10, the test itself included. During the first run (6.7 s) another
+test ran on the machine, and one or two test processes ran beside runs 2 to 9 too. Main is
+c842aed7. "This change" is 93fbeffc, before the rebase on v0.3.0; it was not measured
+again since (ADR 0069, _The number_).
+
+| Scenario | `worker` | Commit | p95 | Max | Checks/s | Gaps over 60 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| `default-install`, four runs | 4 | this change | 6.7, 6.0, 6.3, 6.2 s | 9.3, 8.0, 10.3, 9.5 s | 25 of 25 | 0 |
+| `three-hanging`, twice | 12 | this change | 5.3, 5.4 s | 7.4, 7.8 s | 66 of 65 | 0 |
+| `three-hanging-30-s`, twice | 12 | this change | 5.2, 5.2 s | 7.5, 7.7 s | 65 of 65 | 0 |
+| `one-organization`, twice: its 180 healthy monitors | 10 | this change | 4.4, 4.0 s | 5.3, 4.4 s | 6 of 6 | 0 |
+| `storm`, twice | 8 | this change | 4.9, 4.7 s | 7.1, 6.1 s | 67 of 67 | 0 |
+| `worker-killed`, twice | 8 | main | **31.3, 31.4 s** | **39.7, 39.9 s** | | **all** |
+| | 8 | this change | **65.5, 65.8 s** | **72.7, 70.7 s** | | **all** |
+| | 8 | the same, 1 message fetched ahead for each process, not 4 | **65.2, 66.1 s** | **71.5, 99.9 s** | | **all** |
+
+- **The storm's alerts**: the others' first attempt came 2.0 s after the incident at p95 in both
+  runs, 2.1 and 4.1 s at most; all 400 deliveries of `noisy` were sent.
+- **The other targets were met in every run**: the monitor list's p95 was 19 to 27 ms (31 in
+  the disturbed run), no statement and no lock wait took over 0.01 s, and no error line was logged.
+- **`worker-killed` compares two ways of counting**: after the restart checks are on time again
+  within 20 s with this change (45 s in one run with the variant), and after 101 s on main.
+  Why, and what a kill costs: ADR 0069, _A killed worker_.
+
+30 s of warm-up and 90 s measured; 60 and 120 for the timeouts of 30 s, 75 and 120 for the
+storm, 30 and 180 for the killed worker.
+
+### Results, 2026-12-26: a share of 5, at most half
+
+Measured before the share became 2 (`PULSE_CHECKS_PER_ORGANIZATION`).
+
+Every run: `loadtest/results/fairness-2026-12-26.jsonl`.
+
+AMD Ryzen 7 9700X (16 threads), 24 GB, WSL2, Postgres 16, 1-minute load 2 to 7 (the test
+itself included). `main` is 361286e5. "As built" is that change: at most 5 checks at once per
+organization, and at most half of the processes. "Cap 5" and "cap 3" are the same change
+with that number whatever the processes, measured before it was rebased on newer work on
+reports and "check now", none of it in a check's path. The second run of each pair "as
+built" has the last changes to how a check starts and is saved; the runs with 4 processes and
+the storm "as built" don't. 90 s measured for each run after
+30 s of warm-up; 120 s after 75 s for the storms. `deliveries` ran 4 processes.
+
+How late the 100 organizations' checks started. Target: 10 s at p95, 30 s at most, and a
+result for every monitor each interval + 30 s, so no gap over 60 s.
+
+| Scenario | `worker` | Commit | p95 | Max | Checks/s, of 67 | Gaps over 60 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| `alone` | 8 | main | 12.8 s | 15.0 s | 67 | 0 |
+| | 8 | cap 5 | 4.7 s | 6.5 s | 67 | 0 |
+| `hanging` | 4 | main | **37.1 s** | **39.8 s** | 50 | **270** |
+| | 4 | as built (2) | **56.8 s** | **61.1 s** | 34 | **457** |
+| | 4 | cap 5 | **75.0 s** | **78.6 s** | 24 | **1,312** |
+| | 4 | cap 3 | **67.1 s** | **74.9 s** | 27 | **1,194** |
+| | 8 | main, twice | **36.5, 36.9 s** | **39.7, 40.0 s** | 48, 43 | **531, 162** |
+| | 8 | as built (4), twice | 9.5, 8.2 s | 14.2, 12.2 s | 66, 66 | 0, 0 |
+| | 8 | cap 5, twice | **14.7, 16.9 s** | 21.8, 25.2 s | 63, 60 | 0, 0 |
+| | 8 | cap 3, twice | 5.6, 5.6 s | 7.6, 7.7 s | 67, 67 | 0, 0 |
+| | 10 | main | **36.1 s** | **39.8 s** | 41 | **331** |
+| | 10 | as built (5), twice | 5.9, 5.6 s | 8.5, 7.8 s | 67, 67 | 0, 0 |
+| | 10 | cap 5, twice | 5.6, 5.7 s | 8.3, 7.7 s | 67, 66 | 0, 0 |
+| | 12 | main | **36.4 s** | **40.0 s** | 55 | **75** |
+| | 12 | cap 5 | 4.8 s | 7.0 s | 66 | 0 |
+| `refusing` | 8 | main | **12.8 s** | 15.4 s | 67 | 0 |
+| | 8 | cap 5 | 4.8 s | 6.6 s | 66 | 0 |
+| `flapping` | 8 | main | **36.8 s** | **39.9 s** | 44 | **323** |
+| | 8 | cap 5 | **18.0 s** | 25.9 s | 60 | 0 |
+| | 12 | cap 5 | 5.3 s | 7.7 s | 67 | 0 |
+| `storm` | 8 | main | **12.7 s** | 15.2 s | 67 | 0 |
+| | 8 | as built (4) | 4.7 s | 6.4 s | 67 | 0 |
+| | 8 | cap 5 | 4.9 s | 7.0 s | 67 | 0 |
+| | 12 | cap 5 | 4.6 s | 5.9 s | 67 | 0 |
+
+**Bold**: a missed target. How soon the others were told of an incident, from its opening
+to the first attempt (target: 15 s at p95; an alert with no attempt yet counts at its age):
+
+| Scenario, 8 processes | Commit | p95 | Max | No attempt yet at the end | `noisy`'s deliveries |
+| --- | --- | --- | --- | --- | --- |
+| `storm` | main | 4.1 s | 8.3 s | 0 of 1,218 | 400 of 400 sent |
+| | as built (4) | 2.1 s | 6.1 s | 0 of 1,155 | 400 of 400 sent |
+| | cap 5 | 2.1 s | 4.2 s | 0 of 1,108 | 400 of 400 sent |
+| `storm-hanging-receivers` | main | 10.9 s | 17.2 s | 31 of 1,203 | 398 pending, 2 being sent |
+| | cap 5 | 9.2 s | 18.2 s | 42 of 1,154 | 398 pending, 2 being sent |
+| `storm-hanging-receivers-1000` | cap 5 | **22.3 s** | 36.8 s | 103 of 1,114 | 998 pending, 2 being sent |
+
+The other targets were met in every run: the monitor list's p95 was 19 to 27 ms,
+within 20% of the 23 ms of `alone`; no lock wait and no statement took over 0.06 s; no error
+line was logged.
+
+What the misses mean:
+
+- **One organization hanging needs more processes than the healthy ones' load plus its
+  share**: 67 checks a second take 5 processes, so a share of 5 needs 10 in all. As
+  built, 8 meet the target with little margin. How many to run: [OPERATIONS.md](docs/OPERATIONS.md#how-many-worker-processes). Hence also the
+  share of at most half, for hosts with fewer ([ADR 0069](docs/adr/0069-fairness-between-organizations.md)).
+- **4 processes are too few for this load, with or without a hanging organization.** With
+  one, main served more checks (50 a second against 34), because it dropped the messages that
+  waited longer than their interval, the hanging organization's among them; now they wait
+  up to 10 minutes.
+- **On main the checks start 13 s late with nobody hanging**: a tick every 10 s. It is
+  now every 5 s.
+- **Checks don't wait behind hanging receivers**: with 400 and 1,000 deliveries waiting they
+  started 4.9 and 4.8 s late at p95, against 4.9 s with healthy receivers ("cap 5", 8
+  processes, one run each). Deliveries have processes of their own.
+- **Alerts wait behind another organization's hanging receivers, longer with more of its
+  deliveries waiting.** Each waiting delivery is tried again every 2 s, only to learn that
+  its organization has 2 on their way already. Main does the same; it is not fixed here.
+  The cure: an attempt that ends queues the next delivery, and the waiting ones queue
+  nothing.
+
+What one check costs, with 3 processes always busy (`alone`, twice each): main 44.1 and
+44.2 checks a second, this change 40.0 and 39.9, 9.5% fewer. (39.4 and 39.2 before the last
+changes to how a check starts and is saved.)
+
+One case crashed Postgres. Each run leaves its database, and after 19 of them their table
+statistics had filled the 64 MB of `/dev/shm` that Docker gives a container. The load
+test's Postgres has 1 GB since; the 9 cases that failed were run again.

@@ -10,9 +10,10 @@ from datetime import datetime
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
+from core.db import timed_out
 from core.mail import (
     MAIL_TIMEOUT_S,
     MailOff,
@@ -49,8 +50,17 @@ class Minted:
 
 def attempt(invite_id: int, mail_round: int, tries: int = 0) -> float | None:
     """One attempt at the invite's mail for round `mail_round`. Seconds until the next
-    attempt, which is for round `mail_round + 1`, or None when there is none to make."""
-    minted = _mint(invite_id, mail_round)
+    attempt, which is for round `mail_round + 1`, or None when there is none to make.
+    A statement timeout before the round moved is raised, unless this was the last try."""
+    lines = {"invite_id": invite_id, "mail_round": mail_round}
+    try:
+        minted = _mint(invite_id, mail_round)
+    except DatabaseError as exc:
+        if not timed_out(exc) or retry_delay(tries, INVITE_MAIL_DELAYS_S) is not None:
+            raise
+        _record(invite_id, mail_round, InviteMailStatus.NOT_SENT)
+        log.error("invite mail not sent", extra=lines)
+        return None
     if minted is None:
         return None
     mail_round += 1

@@ -545,6 +545,11 @@ ready_pipeline = extend_schema(
                     "redis": "ok",
                     "delivering": "ok",
                 },
+                "held_back": {
+                    "organizations": 1,
+                    "checks": 37,
+                    "longest_wait_s": 112,
+                },
             },
         ),
         OpenApiExample(
@@ -565,6 +570,7 @@ ready_pipeline = extend_schema(
                     "redis": "ok",
                     "delivering": "ok",
                 },
+                "held_back": None,
             },
         ),
     ],

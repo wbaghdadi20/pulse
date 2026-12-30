@@ -137,10 +137,10 @@ flowchart TB
 
     subgraph pulse ["Pulse"]
         api["<b>api</b><br/>[Container: Django + DRF on gunicorn, django-tenants]<br/>REST API: signup with an invitation, login, token refresh,<br/>reauth, logout, your sessions and activity;<br/>under /t/{slug}/, in that organization's schema:<br/>the organization, monitors, check now, uptime,<br/>incidents, status page, API keys"]
-        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 10 s, sweep_deliveries every minute,<br/>roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10,<br/>delete_ended_keys at 03:15,<br/>delete_old_outgoing_mail at 03:20<br/>and purge_deleted at 03:30"]
+        beat["<b>beat</b><br/>[Container: Celery beat]<br/>The clock. Queues enqueue_due_checks<br/>every 5 s, sweep_deliveries every minute,<br/>roll_up_checks every hour,<br/>delete_ended_sessions at 03:00 UTC,<br/>delete_old_account_events at 03:05,<br/>delete_old_recovery_proofs at 03:10,<br/>delete_ended_keys at 03:15,<br/>delete_old_outgoing_mail at 03:20<br/>and purge_deleted at 03:30"]
         worker["<b>worker</b><br/>[Container: Celery worker, tenant-schemas-celery]<br/>Runs each task in the schema of the<br/>organization that queued it: checks,<br/>availability and latency incidents, alerts.<br/>The session cleanup runs in public"]
         deliveries["<b>deliveries</b><br/>[Container: Celery worker, queue deliveries]<br/>Sends each delivery to its destination,<br/>one attempt under a lease, retried on<br/>its own (ADR 0054)"]
-        scheduler["<b>scheduler</b><br/>[Container: Celery worker, queue scheduler, one process]<br/>Runs the tick alone: visits every<br/>organization, claims its due monitors<br/>and queues one run_check each"]
+        scheduler["<b>scheduler</b><br/>[Container: Celery worker, queue scheduler, one process]<br/>Runs the tick alone: visits every<br/>organization, claims its due monitors,<br/>2 at once in each, or all<br/>when it is alone, and queues one<br/>run_check each"]
         redis[("<b>redis</b><br/>[Container: Redis 7]<br/>db 0: Celery broker, the task queue<br/>db 1: status page cache and check locks,<br/>keyed by schema; rate limit counters")]
         postgres[("<b>postgres</b><br/>[Container: PostgreSQL 16]<br/>public: users, organizations, memberships,<br/>outgoing_mail<br/>tenant_template, and one schema per<br/>organization: monitors, teams, API keys,<br/>checks, incidents, alerts, destinations,<br/>notifications, deliveries")]
         backup["<b>backup</b><br/>[Container: Python, pg_dump 16]<br/>Dumps the whole database at 02:00 UTC,<br/>keeps a week of dumps in its own volume,<br/>copies each off-site with restic;<br/>the restores run in it"]
@@ -187,7 +187,7 @@ operator's `make send-test-email` sends one from the `api` container.
 | Container  | Scales how                                   | State                         |
 | ---------- | -------------------------------------------- | ----------------------------- |
 | `api`      | more replicas behind a load balancer         | none                          |
-| `worker`   | `--scale worker=N`                           | none                          |
+| `worker`   | a higher `PULSE_WORKER_CONCURRENCY`, up to 50; `--scale worker=N` too, but an organization that is alone then uses one container's processes only (ADR 0069) | none |
 | `deliveries` | `--scale deliveries=N`: pacing and order are decided in Postgres | none |
 | `scheduler` | exactly one process is enough: the tick claims with `SKIP LOCKED`, so a second would only share the work | none |
 | `beat`     | exactly one, two would queue everything twice | schedule file in `/tmp`       |
@@ -231,7 +231,7 @@ flowchart LR
         shopredis[("<b>shop-redis</b>")]
     end
 
-    beat -- "queues the 10 s tick, the hourly<br/>roll-up and the daily session cleanup" --> redis
+    beat -- "queues the 5 s tick, the hourly<br/>roll-up and the daily session cleanup" --> redis
     api -- "reads and writes" --> postgres
     api -- "status page cache, rate limit counters,<br/>queues alerts" --> redis
     worker -- "reads and writes" --> postgres
@@ -463,7 +463,7 @@ flowchart TB
         ratelimit["<b>core/ratelimit.py</b><br/>[Strategy]<br/>fixed_window: count one request;<br/>give_back: take one back;<br/>peek: read without counting"]
         readiness["<b>core/readiness.py</b><br/>SELECT 1 on Postgres, PING on Redis,<br/>each with a timeout"]
         pipeline["<b>core/pipeline.py</b><br/>[Registry]<br/>SIGNALS: scheduler, checking, redis,<br/>delivering;<br/>checking from the worker's record in Redis,<br/>scheduler over every organization, each within<br/>PULSE_DEPENDENCY_TIMEOUT_S, kept 10 s<br/>per process, changes logged"]
-        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor, claim_due_monitors,<br/>check_monitor (the scheduled check),<br/>check_monitor_now (a diagnostic, not recorded),<br/>open_incident_by_hand, uptime, the breakdown"]
+        services["<b>monitors/services.py</b><br/>Business rules: every monitor read through<br/>_monitors(caller); each change checks its<br/>own action first; a team or none on create,<br/>the team filter, move_monitor,<br/>check_monitor (the scheduled check),<br/>check_monitor_now (a diagnostic, not recorded),<br/>open_incident_by_hand, uptime, the breakdown"]
         incidentrules["<b>monitors/incident_rules.py</b><br/>The incident rules' I/O: the window and the<br/>open incidents read again, the latest checks,<br/>decide once per kind (around maintenance<br/>windows too), then open or resolve"]
         teamservices["<b>teams/services.py</b><br/>list_teams, get_team (each with its size,<br/>leads and roster in a fixed number of<br/>queries); given_team: a team named in a<br/>body or a query; teams_of a person;<br/>create_team, change_team; under the<br/>organization's lock, then the team's row:<br/>delete_team, add_team_member,<br/>change_team_member, remove_team_member"]
         lookups["<b>core/lookups.py, core/places.py</b><br/>a URL's host judged during a request:<br/>a deadline, a place past half a second,<br/>an organization's time each minute"]
@@ -1010,6 +1010,8 @@ erDiagram
         timestamptz created_at
         timestamptz last_checked_at "nullable"
         timestamptz next_check_at "indexed, the scheduler cursor"
+        timestamptz check_held_until "nullable: its check holds a slot until then"
+        interval check_lateness "nullable: how late its last check started"
         timestamptz maintenance_until "nullable"
         timestamptz maintenance_started_at "nullable: start of the last window"
         timestamptz deleted_at "null while live"
@@ -1166,7 +1168,7 @@ erDiagram
 | `api_keys`  | `uq_api_key_hash` unique `(key_hash)`; `uq_api_key_prefix` unique `(prefix)`; `ck_api_key_hash_format` 64 hex characters; `ck_api_key_prefix_format` 8 base62 characters | a request finds its key by hash through the index; two keys never share a hash or the characters shown (a collision is made again, up to three times) |
 | `api_keys`  | `ck_api_key_role` check an organization key `admin` or `member`, a team key `lead` or `member`; `ck_api_key_name_trimmed`; `ck_api_key_expiry_after_creation` check null or after `created_at` | no writer stores a role its scope has not, or a key that ends before it begins; the serializer answers 400 first |
 | `api_keys`  | foreign key `api_keys_team_id_29e42555_fk_teams_id`, deferred, checked at each statement by `create_key` and `delete_team`; Django's indexes on `(team_id)` and `(created_by_id)`, which has no foreign key | a key's team is one of this organization's, and a key written into a team being deleted fails as a 400 on `team_id` or a 409 |
-| `monitors`  | index on `(next_check_at)`                                                   | "which monitors are due" every 10 s            |
+| `monitors`  | index on `(next_check_at)`                                                   | "which monitors are due" every 5 s             |
 | `checks`    | `checks_monitor_checked_outcome` on `(monitor_id, checked_at)`, carrying `outcome`, `latency_ms` and `during_maintenance` | the uptime query (answered from the index alone), "last N checks", the status page |
 | `checks`    | `ck_check_outcome` check `up`, `degraded`, `down` or `invalid`; `ck_check_status_code` check null or 100 to 999 | no writer stores another outcome, or a code no answer can carry |
 | `check_hours` | `uq_check_hour_monitor_hour` unique `(monitor_id, hour)`                   | summing an hour up twice replaces its row; also the index behind a monitor's hours |
@@ -1663,48 +1665,65 @@ sequenceDiagram
     participant R1 as Redis db 1, locks
     participant T as Target
 
-    loop every 10 s
-        B->>R0: enqueue_due_checks on queue scheduler, expires after 10 s
+    loop every 5 s
+        B->>R0: enqueue_due_checks on queue scheduler, expires after 5 s
     end
     R0->>S: enqueue_due_checks, in public
     S->>DB: SELECT the organizations
     loop each organization
         S->>DB: SET search_path to its schema, BEGIN, lock_timeout 1 s
         Note over S,DB: a lock not obtained in 1 s: this organization fails, logged, and the loop goes on
-        S->>DB: SELECT id, interval_s WHERE next_check_at has passed FOR UPDATE SKIP LOCKED
-        S->>DB: UPDATE next_check_at = now + interval_s for those rows
+        S->>DB: COUNT those due, held, or due within 90 s. One is due? The organization's claim lock, COUNT the held ones
+        S->>DB: SELECT the ones due longest, at most its share less those held, FOR UPDATE SKIP LOCKED
+        S->>DB: UPDATE check_held_until = now + 90 s for those rows
         S->>DB: COMMIT
-        Note over S,DB: claimed. No other caller gets these monitors before their next slot
+        Note over S,DB: claimed. No other claim gets these monitors while they are held
         loop each claimed monitor
-            S->>R0: run_check(monitor_id) on the default queue, the schema in a header, expires after interval_s
+            S->>R0: run_check(monitor_id) on the default queue, the schema in a header, expires after 10 minutes
         end
     end
     R0->>W: run_check(monitor_id), in the header's schema
+    opt its slot is beyond the share (header lent_until)
+        W->>R1: GET pipeline:checks:alone
+        Note over W: no longer alone: free the slot, claim within the share, stop here
+    end
     W->>R1: SET lock:schema:monitor:id token NX EX 90
     alt key already there
         Note over W: another worker is checking this monitor, skip
     else lock taken
+        W->>DB: lock the monitor, read the clock, UPDATE next_check_at = its next slot,<br/>check_held_until = now + 90 s, check_lateness, WHERE it is due and held
+        Note over W: no row: another message checked it, or its slot ran out. Stop here
         W->>DB: SELECT monitor
         W->>DB: SELECT clock_timestamp(): checked_at, before the probe
         W->>T: probe: resolve and judge the host, then request that address
         T-->>W: result, or blocked without a request
         W->>W: verdict.judge: up, degraded or down, and the cause
+        W->>DB: BEGIN, UPDATE last_checked_at = GREATEST(it, checked_at): locks the monitor
         W->>DB: SELECT the monitor's window and interval again,<br/>with each kind's open incident and the end of its latest one
         Note over W: verdict.during_maintenance: in a window, and no availability<br/>incident open since before it, the check is marked
-        W->>DB: INSERT check with its outcome and mark,<br/>UPDATE last_checked_at = GREATEST(it, checked_at)
+        W->>DB: INSERT check with its outcome and mark
         alt in a window, and no incident of either kind open since before it
             Note over W: nothing opens or resolves
         else otherwise
             W->>DB: SELECT the window's checks (30, fewer on a slow monitor)
             Note over W: once per kind (latency: with a threshold or one open, down checks left out).<br/>One open: incidents.decide, on the passes it was opened with.<br/>None open: incidents.opening, on the checks since the previous one ended<br/>and since the newest marked one: outage, repeat, intermittent or nothing
             opt an incident opens
-                W->>DB: BEGIN, INSERT incident with its evidence, alert, notification, a delivery per destination, COMMIT
-                W->>R0: after commit, queue send_delivery(delivery_id) for each
+                W->>DB: INSERT incident with its evidence, alert, notification, a delivery per destination
             end
         end
+        W->>DB: COMMIT: the result and what it decided, or neither
+        W->>R0: after commit, queue send_delivery(delivery_id) for each new delivery
         W->>R1: delete the key if it still holds our token
+        W->>DB: claim lock, free this slot, claim the organization's next due monitor
+        W->>R0: run_check(the next one)
     end
 ```
+
+While others are active, an organization's checks hold at most 2 of the worker's processes,
+and never more than half; alone, it gets them all
+([ADR 0069](docs/adr/0069-fairness-between-organizations.md)). `monitors/shares.py` says how
+many: the tick, which visits everyone, notes in Redis who is alone, for 15 s. `monitors/claims.py` holds
+the claim, the start and the slots.
 
 The probe and the verdict are the ones "check now" uses (`services._probe_and_judge`);
 only this path records the result.
@@ -2631,7 +2650,7 @@ table after them lists every record.
 - **Context.** Every monitor has to be checked every `interval_s` seconds with
   nobody asking, and monitors are created, changed and deleted at runtime
   through the API.
-- **Decision.** `beat` queues one task every 10 s, on the queue `scheduler`, which
+- **Decision.** `beat` queues one task every 5 s, on the queue `scheduler`, which
   only the `scheduler` container takes. That task asks Postgres which monitors are
   due and queues one `run_check` for each; `worker` processes run them. The schedule
   is the `monitors` table.
@@ -2644,7 +2663,7 @@ table after them lists every record.
 - **Consequences.** Better: checks never run in a request worker, workers scale
   with `--scale worker=N`, and a monitor created through the API is checked
   within one tick with no redeploy. Worse: three more processes and Redis to
-  run; an interval is rounded to the 10 s tick; `beat` is a single instance, and
+  run; an interval is rounded to the 5 s tick; `beat` is a single instance, and
   if it stops, checks stop with nothing inside Pulse to notice.
 - Full records: [0005](docs/adr/0005-scheduling.md),
   [0021](docs/adr/0021-early-ack-and-grace-period.md),
@@ -2736,8 +2755,9 @@ table after them lists every record.
   interval, and by two workers at once: six checks in one second after the
   workers had been stopped for 38 s.
 - **Decision.** Two mechanisms for two problems. The scheduler *claims* due
-  monitors with `SELECT ... FOR UPDATE SKIP LOCKED` and moves `next_check_at` to
-  the next slot in the same transaction, so an interval is queued once.
+  monitors with `SELECT ... FOR UPDATE SKIP LOCKED`, a few at once in an
+  organization, and holds them for 90 s; the check moves `next_check_at` to the next
+  slot as it starts, so an interval is checked once (ADR 0069).
   `run_check` takes a Redis lock (`SET NX EX` with a random token, released by a
   Lua script that checks the token), so two checks of one monitor never run
   together. A check is killed at 75 s; the lock lives 90 s.
@@ -2750,7 +2770,7 @@ table after them lists every record.
 - **Consequences.** Better: measured with three workers for ten minutes, no
   duplicate and no overlap, and a 10 s monitor is checked every 10.0 s. Worse:
   checks are at most once per interval, so a crash between claiming and queueing
-  loses that one; a worker that dies mid-check leaves its lock for up to 90 s;
+  delays that one by up to 90 s; a worker that dies mid-check leaves its lock for up to 90 s;
   the lock is a bet on time, and a process paused for longer than the TTL would
   still write. Acceptable for a check row, not for a payment.
 - Full record: [0008](docs/adr/0008-one-check-per-interval.md).
@@ -2773,10 +2793,10 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0002](docs/adr/0002-layering.md) | Thin views and tasks over a service layer, the ORM as the repository | Accepted |
 | [0003](docs/adr/0003-database-enforced-rules.md) | Rules that can race are enforced by Postgres constraints | Accepted; replaced in part by 0026 |
 | [0004](docs/adr/0004-incident-detection.md) | Incident detection is a pure function over the last checks | Accepted |
-| [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due | Accepted; replaced in part by 0008 |
+| [0005](docs/adr/0005-scheduling.md) | Celery with Redis, one beat tick that queues what is due | Accepted; replaced in part by 0008, 0069 |
 | [0006](docs/adr/0006-alert-delivery.md) | Alerts: row first, queue on commit, at-least-once delivery | Accepted; replaced in part by 0033, 0054, 0074 |
 | [0007](docs/adr/0007-targets-as-separate-services.md) | Targets and the receiver are separate services | Accepted |
-| [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis | Accepted; replaced in part by 0026 |
+| [0008](docs/adr/0008-one-check-per-interval.md) | One check per interval: claim in Postgres, lock in Redis | Accepted; replaced in part by 0026, 0069 |
 | [0009](docs/adr/0009-status-page-cache.md) | The status page is cached by key and dropped when an incident changes | Accepted; replaced in part by 0026, 0048 |
 | [0010](docs/adr/0010-check-deadline.md) | A check has a total deadline, not only a timeout per wait | Accepted |
 | [0011](docs/adr/0011-keyset-pagination.md) | Keyset pagination next to limit/offset | Accepted |
@@ -2789,7 +2809,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0018](docs/adr/0018-health-and-readiness.md) | `/health` asks nothing of the dependencies, `/ready` asks them | Accepted |
 | [0019](docs/adr/0019-image-stages-and-requirements.md) | One Dockerfile with a dev and a runtime target, and requirements split the same way | Accepted |
 | [0020](docs/adr/0020-ci-and-releases.md) | Every pull request passes CI; a version tag publishes the image | Accepted; replaced in part by 0043, 0053 |
-| [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead | Accepted; replaced in part by 0054 |
+| [0021](docs/adr/0021-early-ack-and-grace-period.md) | Tasks are acknowledged when taken; stopping waits for them instead | Accepted; replaced in part by 0054, 0069 |
 | [0022](docs/adr/0022-uptime-covering-index.md) | The uptime aggregate is answered from a covering index | Accepted; replaced in part by 0037 |
 | [0023](docs/adr/0023-json-assertions.md) | A deep health check is judged by the keys asked for, not by its status code | Accepted |
 | [0024](docs/adr/0024-check-retention.md) | Raw checks are kept a week; older ones survive as hourly sums with latency buckets | Accepted; replaced in part by 0065 |
@@ -2832,6 +2852,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | [0063](docs/adr/0063-ping-delivery-log-and-manual-retry.md) | Ping, delivery log and manual retry: the delivery log is the dead-letter record | Accepted |
 | [0064](docs/adr/0064-documentation-by-audience.md) | Documentation by audience: a short README and one file per reader's task | Accepted |
 | [0065](docs/adr/0065-reports-by-time.md) | Reports by time | Accepted |
+| [0069](docs/adr/0069-fairness-between-organizations.md) | Fairness between organizations: a few checks at once each | Accepted |
 | [0071](docs/adr/0071-addresses-no-allow-list-opens.md) | Some addresses are refused whatever an allow list names | Accepted |
 | [0074](docs/adr/0074-standard-webhooks.md) | Webhooks signed as Standard Webhooks says | Accepted |
 
@@ -2844,11 +2865,11 @@ replaced in part says so under the replaced sentence, starting with exactly
 | Nobody can close an incident by hand | it ends when enough scheduled checks pass in a row (`time_to_resolve_s`: 2 minutes at 60 s, 2 days on a daily monitor; for an intermittent fault or a repeat 10 minutes and 3 days); "check now" closes none | deferred ([ADR 0002](docs/adr/0002-layering.md), amended 2026-12-25): a shorter `interval_s` makes a slow monitor due at once |
 | `/ready/pipeline`'s verdicts and their log lines are each API process's own, made only when someone asks | with nobody polling nothing is logged; two processes can answer from verdicts up to 10 s apart, and a change can be logged once per process | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)) |
 | `checking` sees check tasks end, not results recorded | a worker whose database writes fail, or that lets messages expire unrun, stays `ok`; monitors turn `unknown` on the status pages | accepted ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)): a backlog signal from the broker if it happens |
-| A slot waits for the next 10 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (15 s: 20 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 10 s, or a `timeout_s` more than 10 s below `interval_s` |
+| A slot waits for the next 5 s tick, and the tick for a free worker process | two slots can be queued closer together than `interval_s` (12 s: 15 and 10 in turn), so a check slower than that gap still skips one (ADR 0008) | accepted: a multiple of 5 s, or a `timeout_s` more than 5 s below `interval_s` |
 | The check deadline is only looked at between reads | a connect and a first read can add up to twice `timeout_s`, and trickled headers run to the 75 s kill, which records no check; either can skip slots (ADR 0010) | not scheduled: an async client under one deadline |
 | A worker that stands still in both probes of one check, or in one with a `timeout_s` of 20 s or more | a healthy target's check is saved as `down`, and counts towards an incident like any other | accepted: ADR 0010, amended 2026-12-27 |
 | A worker that crashes mid-check leaves its lock for up to 90 s | that monitor is not checked until the lock expires | accepted: the price of a TTL that never expires under a live check |
-| A crash between claiming a monitor and queueing its check | that interval's check is lost, the next one runs | accepted: at most once per interval |
+| A crash between claiming a monitor and queueing its check | that check starts up to 100 s late: the monitor stays due and is claimed again once its slot ends | accepted (ADR 0069) |
 | Every request that misses the status cache rebuilds the page | a burst right after an invalidation runs the heavy query many times at once | not scheduled: a lock around the rebuild, or rebuild in a worker |
 | p95 over 30 and 90 days is read from latency buckets | within 5% of the nearest rank of the checks themselves, which shorter windows give, and the window starts at the top of an hour | accepted: ADR 0024 |
 | The previous release does not know deleted organizations | while a release rolls, and after a rollback to a release before ADR 0061, its processes serve, check and alert for a deleted organization | accepted: README, _Releases_ |
@@ -2914,7 +2935,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | A failed `migrate_all` is seen in its output, its ERROR line and `make releases` only | `/ready` does not change, and nothing pages | not scheduled here: metrics and paging are a separate piece of work, ADR 0041 |
 | A deprecated response field cannot be measured | Pulse cannot tell whether a client reads a field; its removal rests on the notice alone | accepted: ADR 0041 |
 | The release drill exercises what its smoke calls | a route or task it does not call could still break under the previous release | accepted: ADR 0041; the smoke grows when the floor release moves |
-| Postgres has no memory limit; the other containers are killed at theirs | a worker killed at its limit loses its running check; an attempt to send that it was making stays `sending` until the sweep takes it over ([ADR 0062](docs/adr/0062-unsent-deliveries.md)); Redis loses about a second of queue | accepted: ADR 0053; the defaults are twice a measured peak, `PULSE_*_MEMORY` raises them |
+| Postgres has no memory limit; the other containers are killed at theirs | a worker killed at its limit stops its running check, made again within about 95 s (ADR 0069); an attempt to send that it was making stays `sending` until the sweep takes it over ([ADR 0062](docs/adr/0062-unsent-deliveries.md)); Redis loses about a second of queue | accepted: ADR 0053; the defaults are twice a measured peak, `PULSE_*_MEMORY` raises them |
 | Two slow connections stop the API unless what stands in front of it takes requests and answers whole | each of `api`'s two processes waits for its client, sending or reading, for up to 60 s silent; checks and alerts go on; v0.2.0 has it too | accepted before v1.0.0 and to be settled for it: [docs/DEPLOY.md, _A known limit_](docs/DEPLOY.md#a-known-limit), ADR 0053 (D6 as amended 2026-12-28) |
 | A release tag outside `main` is refused only by the tagged commit's own workflow | it catches a mistaken tag, not an admin's on an older commit without the check | accepted: ADR 0053; the release procedure and the rulesets hold: only an admin can create a `v*` tag, and only an admin can edit or delete a ruleset |
 | Nobody has deployed Pulse from `docs/DEPLOY.md` alone on a fresh host | a gap in the document shows only then | at handover, on acksession's staging host (`docs/DEPLOY.md`, _To do at handover_) |
@@ -2927,7 +2948,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | An organization's existence can be told without a token | its status API answers 200 by design; a path without its trailing slash is redirected (301) only under an existing slug, and a malformed `csrftoken` cookie is replaced only there | accepted: the status API shows it anyway |
 | A non-member's 404 and a request without a valid token are answered before the rate limit | DRF checks permissions before throttles, so these answers are never counted: a 401 costs no statement, a non-member's 404 three (the `SET search_path`, the membership, the user). Counting them before permissions would answer a non-member 429 where an unknown slug gets 404 | "Rate limits per person and limits on new organizations" (the Limits task) |
 | A well-formed unknown slug is looked up on every request, before the rate limit | one query per such request: unknown slugs are not remembered, so made-up ones cannot fill memory | later: a rate limit on unknown slugs |
-| Beat's tick visits every organization in turn | about 1.35 ms per idle organization: the 10 s tick's 1 s budget is reached near 750 | not scheduled: one claim task per organization, ADR 0026 |
+| Beat's tick visits every organization in turn | about 1.35 ms per idle organization on an idle machine: a tick takes 1 s near 750. One that takes longer than the 5 s between two is followed at once by the next, and checks start later | not scheduled: one claim task per organization, ADR 0026 |
 | A monitor's contact and a team's people have no database constraint on their membership | a membership id is only as valid as the services that write it | accepted: `require_active_member` and its tests, `contact_problems()` and `team_member_problems()`, ADR 0026; the end of a membership clears both in its transaction |
 | No API call deletes or deactivates an account | an operator deactivates one (`make deactivate-user`), with no undo; its email stays taken. One deleted from the shell leaves it the contact of its monitors, which are still checked, and in its teams, with a membership with no account | accepted: ADR 0014 (amended 2026-12-26). Deleting an account: later |
 | The previous release cannot end a membership | while a release rolls, and after a rollback to a release before ADR 0014's amendment of 2026-12-26, it gives an ended one no access, but nobody can be removed or leave through it; in the roll it can also store, as a monitor's contact, someone whose membership ends in the same moment: no access, and nothing is sent to a contact | the next release's roll no longer has it; such a contact is cleared or set again on the monitor |
@@ -2940,7 +2961,8 @@ replaced in part says so under the replaced sentence, starting with exactly
 | A monitor moved to another team brings its past hours | a report per team over 90 days would count them for the new team | later, with per-team targets: the team written into each hourly row (ADR 0034) |
 | A deleted team cannot be brought back | its roster goes with it; only a restore of the whole organization returns it | accepted: only the owner and admins delete, and never a team with monitors; ADR 0034 has the signal for a soft delete |
 | An invite's token is the only proof that the invitee is who the inviter meant | whoever holds the token and controls an account with its email joins; nothing verifies the email | accepted: Pulse sends no email (ADR 0040, SECURITY.md); an email system is the signal to verify it |
-| `run_check` and requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's claim gives up after 1 s, `migrate_all` after 5 s and the roll-up after 1 s (ADR 0029), but checks of that organization stuck on the lock can fill every worker process, and ticks then expire behind them in the queue (ADR 0026) | the Reliability task: a lock timeout on the worker's connections, or the tick on its own queue |
+| Requests have no `lock_timeout` | a lock held on one organization's table (a migration's `LOCK TABLE`) makes them wait; the tick's claim gives up after 1 s, `migrate_all` after 5 s, the roll-up after 1 s (ADR 0029) and every statement of a check after 10 s, in the organization's share of the processes (ADR 0069) | not scheduled: a lock timeout on `api`'s connections |
+| Several organizations with hanging targets can together fill the worker, and one alone where the processes are too few for the checks | each holds 2 processes (`PULSE_CHECKS_PER_ORGANIZATION`), so two are enough on the default 4, and four on 8. Everyone's checks then start late and miss intervals; no monitor is left out for good | accepted: more processes (docs/OPERATIONS.md, _How many worker processes_), ADR 0069 |
 | Audit entries and operator events can be changed or deleted by anyone with database access, and are kept without end | the log is evidence only as far as the database's access is | Audit reading (ticket 60): an append-only trigger and retention; ADR 0044 |
 | Nobody reads audit entries through the API | owners and admins ask an operator, who reads them with `make psql`; operator events with `make operator-log` | Audit reading (ticket 60) |
 | An entry's `request_id` may be chosen by the caller (`X-Request-ID`) | grouping entries by it is a hint, not proof | accepted: ADR 0044 |
@@ -2957,7 +2979,7 @@ replaced in part says so under the replaced sentence, starting with exactly
 | An upload is stopped at the next dump's slot | a copy that takes longer than the interval never finishes; health turns false once no copy was checked for the interval and 2 hours | when an upload passes a tenth of the interval (ADR 0052, _When to revisit_) |
 | A dump is told from another stack's by its name only | its prefix is `POSTGRES_DB`, `pulse` everywhere: a development dump imported on the production host would be restored there | until a second environment's dumps can reach the host (ADR 0029, amended 2026-12-01); `make restore-check` names every organization in the dump first |
 | A message's timeout bounds each read from the relay, not the conversation | a relay, or anyone on the path before STARTTLS, that sends reply lines just inside the timeout holds a sending task until its hard time limit (ADR 0045) | accepted: the calling task's hard time limit is the bound; a task that sends sizes it as a whole-attempt deadline |
-| A message the relay accepted is sent again if recording that fails and its caller retries | a mailbox can get the same mail twice when Postgres fails at that moment | accepted: at least once (ADR 0045) |
+| A message the relay accepted is sent again if recording that fails, other than by a statement timeout, and its caller retries | a mailbox can get the same mail twice when Postgres fails at that moment | accepted: at least once (ADR 0045) |
 | A worker killed between reserving a message and recording its outcome leaves a `sending` row | it counts like a sent message inside each window (a minute, an hour), and reads as unknown until it is deleted, 30 days on | accepted (ADR 0045); DEBUGGING.md, _Mail is not arriving_, finds them |
 | One organization can fill the installation's mail minute | its 100 an hour is above the installation's 60 a minute, so its burst of alert mail holds back every organization's mail for up to a minute | accepted: ADR 0054; `delivery_rate_limited` lines for the mailboxes of several organizations in one minute: a share per organization |
 | `sent` means the relay accepted the message | bounces and complaints after that stay in the relay's dashboards | until bounces must reach Pulse: a provider's HTTP API (ADR 0045, _When to revisit_) |

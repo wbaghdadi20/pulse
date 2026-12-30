@@ -160,7 +160,6 @@ PINGS = "a test sent to a destination changes no setting: its result is logged"
 EXEMPT: dict[str, str] = {
     "monitors.services.check_monitor": MONITORING,
     "monitors.services.check_monitor_now": "probes the URL and writes nothing",
-    "monitors.services.claim_due_monitors": MONITORING,
     "monitors.services.get_breakdown": READS,
     "monitors.services.alerts_of": READS,
     "monitors.services.get_monitor": READS,

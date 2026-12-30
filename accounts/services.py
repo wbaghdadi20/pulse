@@ -21,7 +21,7 @@ from audit import recording as audit
 from audit.actions import Action as Audited
 from audit.recording import Target
 from core import logs, ratelimit
-from core.db import delete_at_once, violated_constraint
+from core.db import delete_in_parts, violated_constraint
 from core.errors import TooManyAttemptsError
 from orgs import invites, members, operator_log
 from orgs import services as orgs
@@ -608,7 +608,7 @@ def log_out_everywhere(
 def delete_ended_sessions(now: datetime | None = None) -> int:
     now = now or timezone.now()
     before = now - ENDED_SESSION_KEPT
-    deleted = delete_at_once(
+    deleted = delete_in_parts(
         Session.objects.filter(Q(revoked_at__lt=before) | Q(expires_at__lt=before))
     )
     log.info("deleted %d ended sessions", deleted)
@@ -617,7 +617,7 @@ def delete_ended_sessions(now: datetime | None = None) -> int:
 
 def delete_old_account_events(now: datetime | None = None) -> int:
     now = now or timezone.now()
-    deleted = delete_at_once(
+    deleted = delete_in_parts(
         AccountEvent.objects.filter(at__lt=now - ACCOUNT_EVENT_KEPT)
     )
     log.info("deleted %d account events", deleted)

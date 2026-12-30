@@ -15,7 +15,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from config.celery import app
-from monitors import tasks
+from monitors import claims, tasks
 from monitors.models import MAX_TIMEOUT_S, NEVER_DUE, Check, Incident, Monitor
 from orgs.tenancy import in_schema
 from tests.conftest import Published, create_monitor, schema_of
@@ -61,12 +61,13 @@ def test_enqueue_with_nothing_due_queues_nothing(published):
 
 
 @pytest.mark.starts_in_public
-def test_a_queued_check_expires_after_its_interval(published):
+def test_a_queued_check_expires_after_ten_minutes_whatever_its_interval(published):
     make_monitor("m", interval_s=45)
+    make_monitor("daily", interval_s=86_400)
 
     tasks.enqueue_due_checks()
 
-    assert [message.options["expires"] for message in published] == [45]
+    assert [message.options["expires"] for message in published] == [600, 600]
 
 
 @pytest.mark.starts_in_public
@@ -178,7 +179,7 @@ def test_run_check_leaves_a_lock_it_no_longer_owns(
 ):
     key = tasks.lock_key(monitor.pk)
 
-    def lock_expires_and_is_retaken(monitor_id):
+    def lock_expires_and_is_retaken(monitor_id, slot):
         redis_db.set(key, "the next worker's token")
 
     monkeypatch.setattr(tasks, "_check", lock_expires_and_is_retaken)
@@ -193,6 +194,11 @@ def test_run_check_leaves_a_lock_it_no_longer_owns(
 def test_the_lock_outlives_the_longest_a_check_can_run():
     assert tasks.run_check.time_limit == tasks.CHECK_TIME_LIMIT_S
     assert tasks.CHECK_LOCK_TTL_S > tasks.CHECK_TIME_LIMIT_S > 2 * MAX_TIMEOUT_S
+
+
+def test_a_killed_check_s_slot_and_lock_end_together():
+    """A monitor claimed sooner would find its lock still held."""
+    assert claims.HELD_FOR == timedelta(seconds=tasks.CHECK_LOCK_TTL_S)
 
 
 def test_beat_schedule_names_registered_tasks():

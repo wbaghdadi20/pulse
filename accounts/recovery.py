@@ -13,7 +13,7 @@ from datetime import datetime
 from django.db import connection, transaction
 from django.utils import timezone
 
-from core.db import delete_at_once
+from core.db import delete_in_parts
 from orgs import operator_log
 from orgs.operator_log import OperatorAction
 
@@ -200,7 +200,7 @@ def delete_old(now: datetime | None = None) -> int:
     """Proofs whose end passed RECOVERY_PROOF_KEPT ago: every proof is used or ended
     by its expiry, or expires."""
     now = now or timezone.now()
-    deleted = delete_at_once(
+    deleted = delete_in_parts(
         RecoveryProof.objects.filter(expires_at__lt=now - RECOVERY_PROOF_KEPT)
     )
     log.info("deleted %d recovery proofs", deleted)

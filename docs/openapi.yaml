@@ -326,6 +326,10 @@ paths:
                       checking: ok
                       redis: ok
                       delivering: ok
+                    held_back:
+                      organizations: 1
+                      checks: 37
+                      longest_wait_s: 112
                   summary: with the metrics token
           description: ''
         '503':
@@ -346,6 +350,7 @@ paths:
                       checking: failed
                       redis: ok
                       delivering: ok
+                    held_back: null
                   summary: worker stopped, with the metrics token
           description: A signal failed.
   /signup:
@@ -4618,7 +4623,7 @@ paths:
             `limit` for any key.
     post:
       operationId: monitors_create
-      description: 'Pulse checks it within about 10 seconds, then every `interval_s`.
+      description: 'Pulse checks it within about 5 seconds, then every `interval_s`.
         You are its contact unless `contact_id` names another active member, or `null`
         nobody: that is for whoever may set its contact, the lead of its team, an
         admin or the owner. Another member''s id is for an admin or the owner only:
@@ -14976,6 +14981,24 @@ components:
       enum:
       - ok
       type: string
+    HeldBack:
+      type: object
+      description: |-
+        Due checks that have waited more than 10 s behind their own organization's, at
+        the last tick.
+      properties:
+        organizations:
+          type: integer
+          description: How many have such checks.
+        checks:
+          type: integer
+          description: How many such checks, in all of them.
+        longest_wait_s:
+          type: integer
+      required:
+      - checks
+      - longest_wait_s
+      - organizations
     Incident:
       type: object
       description: 'An incident: a time the monitor was down or slow, by `kind`.'
@@ -16510,8 +16533,9 @@ components:
       - scheduler
     PipelineSignalsAnswer:
       type: object
-      description: 'The same, and which signal failed: for the metrics token''s holder
-        only.'
+      description: |-
+        The same, which signal failed and what is held back: for the metrics token's
+        holder only.
       properties:
         status:
           allOf:
@@ -16520,7 +16544,15 @@ components:
             with 503.'
         signals:
           $ref: '#/components/schemas/PipelineSignals'
+        held_back:
+          allOf:
+          - $ref: '#/components/schemas/HeldBack'
+          nullable: true
+          description: 'Never makes the answer `degraded`: an organization''s own
+            share of the worker is in use. `null` when the scheduler has not said
+            so for 15 s.'
       required:
+      - held_back
       - signals
       - status
     PipelineStatusEnum:

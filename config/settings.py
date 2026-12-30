@@ -427,6 +427,13 @@ PULSE_SLACK_WEBHOOK_BASE = env_str(
 # Celery
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html
 CELERY_BROKER_URL = env_str("CELERY_BROKER_URL")
+# The worker's processes. monitors/shares.py divides them, so the worker takes the same
+# number, and logs an error if started with fewer (config/celery.py).
+PULSE_WORKER_CONCURRENCY = env_int("PULSE_WORKER_CONCURRENCY", default=4)
+# Checks one organization runs at once while others are active: half of the processes at
+# most, whatever it says (monitors/shares.py, docs/adr/0069).
+PULSE_CHECKS_PER_ORGANIZATION = env_int("PULSE_CHECKS_PER_ORGANIZATION", default=2)
+CELERY_WORKER_CONCURRENCY = PULSE_WORKER_CONCURRENCY
 CELERY_TASK_IGNORE_RESULT = True
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_TIMEZONE = TIME_ZONE
@@ -528,9 +535,10 @@ PULSE_STATUS_CACHE_SECONDS = env_int("PULSE_STATUS_CACHE_SECONDS", default=15)
 CELERY_BEAT_SCHEDULE = {
     "enqueue-due-checks": {
         "task": "monitors.tasks.enqueue_due_checks",
-        "schedule": 10.0,
+        # A check waits for a tick first: half of this on average (docs/adr/0069).
+        "schedule": 5.0,
         # A tick still queued when the next is sent would only repeat it.
-        "options": {"expires": 10.0},
+        "options": {"expires": 5.0},
     },
     "sweep-deliveries": {
         "task": "notifications.tasks.sweep_deliveries",

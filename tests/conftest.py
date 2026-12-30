@@ -489,12 +489,11 @@ def as_the_worker(
     schema: str,
     *args: Any,
     time_limit: int | None = None,
-    expires: datetime | None = None,
+    headers: dict[str, Any] | None = None,
 ) -> Any:
     """Run one message for `schema` the way the worker does, not in place: with
-    Redis, the message's headers arrive merged into the task's request. `time_limit`
-    is the hard limit the message carries, as `apply_async(time_limit=...)` sets, and
-    `expires` when it expires."""
+    Redis, the message's `headers` arrive merged into the task's request. `time_limit`
+    is the hard limit the message carries, as `apply_async(time_limit=...)` sets."""
     from celery.app.trace import build_tracer
 
     run = build_tracer(task.name, task, eager=False, app=task.app)
@@ -503,11 +502,9 @@ def as_the_worker(
         "id": task_id,
         "_schema_name": schema,
         "delivery_info": {},
-    }
+    } | (headers or {})
     if time_limit is not None:
         request["timelimit"] = (time_limit, None)
-    if expires is not None:
-        request["expires"] = expires.isoformat()
     return run(task_id, list(args), {}, request)
 
 

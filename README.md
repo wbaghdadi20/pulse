@@ -109,7 +109,7 @@ target: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 | `worker`   | Celery worker: runs the checks, the periodic jobs (the hourly roll-up, the nightly clean-ups and the purge) and the mail that is not an alert (invitations, password resets, password and second-factor notices) | no port |
 | `deliveries` | Celery worker on the queue `deliveries`: sends each delivery to its destination (_Alert destinations_) | no port |
 | `scheduler` | Celery worker on the queue `scheduler`: runs the tick, which queues the checks that are due | no port |
-| `beat`     | Celery beat: the clock; sends the tick every 10 s, the delivery sweep every minute and the periodic jobs at their times | no port |
+| `beat`     | Celery beat: the clock; sends the tick every 5 s, the delivery sweep every minute and the periodic jobs at their times | no port |
 | `catcher`  | alert inbox (FastAPI); profile `demo`, development only | http://localhost:8400 |
 | `mailpit`  | catches every mail Pulse sends ([docs/OPERATIONS.md, _Sending mail_](docs/OPERATIONS.md#sending-mail)); profile `demo`, development only | http://127.0.0.1:8025 (bound to 127.0.0.1 only); its SMTP port, 1025, not published |
 | `backup`   | dumps the database at 02:00 UTC into the `backups` volume; unhealthy while dumps fail (_Backups_) | no port |
@@ -2581,19 +2581,20 @@ is `/t/<slug>/monitors/5/incidents/`) returned one 201 and nineteen 409s, and no
 Pulse checks on its own, with Celery:
 
 ```
-beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), in each organization's schema in turn
-                                  │  claim: SELECT id FROM monitors WHERE next_check_at <= now()
-                                  │         FOR UPDATE SKIP LOCKED, then next_check_at = its slot + interval_s
-                                  │         (now() + interval_s once a whole slot was missed)
+beat ──every 5 s───▶ redis ──▶ scheduler: enqueue_due_checks(), in each organization's schema in turn
+                                  │  claim: the monitors due longest, FOR UPDATE SKIP LOCKED, into the
+                                  │         organization's free slots, 2 or all (check_held_until = now() + 90 s)
                                   └─▶ redis ──▶ worker: run_check(monitor_id)  (one message per claimed monitor)
                                                    │  lock:<schema>:monitor:<id> in redis, skip if another worker holds it
+                                                   │  start: next_check_at = its due time + interval_s
+                                                   │         (now() + interval_s once a whole interval was missed)
                                                    └─▶ services.check_monitor()
-                                                         saves the check, stamps last_checked_at,
-                                                         opens / resolves incidents
+                                                         in one transaction: saves the check, stamps
+                                                         last_checked_at, opens / resolves incidents
 ```
 
 - **beat** is the clock. It never runs tasks; it puts one message on the queue
-  every 10 seconds. Run exactly one: two beats queue everything twice.
+  every 5 seconds. Run exactly one: two beats queue everything twice.
 - **scheduler** runs the tick alone, on the queue `scheduler`, one at a time: a
   stopped `scheduler` and a stopped `worker` fail different signals
   ([ADR 0058](docs/adr/0058-readiness-and-pipeline-health.md)). Its log has the
@@ -2603,9 +2604,33 @@ beat ──every 10 s──▶ redis ──▶ scheduler: enqueue_due_checks(), 
   skipped, not an error.
 - `monitors/tasks.py` holds the tasks; they are thin wrappers around
   `monitors/services.py`, so the API and the scheduler share one code path.
-- Beat looks every 10 s, so a monitor is checked at the first tick after its slot.
+- Beat looks every 5 s, so a monitor is checked at the first tick after its slot.
   Slots stay on a fixed grid (previous slot + `interval_s`), so a 10 s monitor is
   checked every 10 s, not "10 s after the scheduler last got to it".
+
+### A few checks at once per organization
+
+While others are active, an organization runs at most 2 checks at once
+(`PULSE_CHECKS_PER_ORGANIZATION`), and never more than half of the worker's processes. Its
+other due monitors wait behind its own checks, stay due, and run as those end: a server
+that hangs until its timeout delays the monitors of the organization that watches it, not
+everyone's. A check that ends hands its slot to the next due monitor at once. An
+organization that is alone, with nobody else's check running or due within the next
+90 s, gets every process.
+
+The price: an organization with many monitors on slow, healthy targets is checked less
+often while others are active. 100 monitors every 30 s whose targets take 2 s are each
+checked about every 100 s. The scheduler's log names who is held back, and
+`/ready/pipeline` counts them for the metrics token's holder.
+
+A slot is held from the claim until the check ends, and for at most 90 s when its
+process is killed; the next tick then checks that monitor again. How late each monitor's last check started is in
+`monitors.check_lateness`. While 5,000 checks wait in the queue (the worker is down, or
+far too slow) none is added, and the scheduler's log says so at every tick: monitors stay
+due. Several organizations with hanging targets, two on the default 4 processes, can
+together still fill the worker: how many processes to run is in
+[OPERATIONS.md](docs/OPERATIONS.md#how-many-worker-processes)
+([ADR 0069](docs/adr/0069-fairness-between-organizations.md)).
 
 ### Alerts
 
@@ -2919,10 +2944,9 @@ curl -X POST localhost:8200/mode -H 'Content-Type: application/json' -d '{"mode"
 curl -X PATCH localhost:8100/t/my-team/monitors/<id>/ -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"interval_s": 16, "timeout_s": 15}'
 ```
 
-A check now takes 14 s and, because the scheduler looks every 10 s, some slots come
-10 s after the last. (The figures below were measured with `interval_s` 10, which is
-now refused with a `timeout_s` of 15, ADR 0008; with 16, today's code checks the
-monitor 20 or 30 s apart.) Two queries show the damage. The first finds checks
+A check now takes 14 s and, because the scheduler looks every 5 s, some slots come
+15 s after the last. (The figures below were measured with a tick every 10 s and
+`interval_s` 10, which is now refused with a `timeout_s` of 15, ADR 0008.) Two queries show the damage. The first finds checks
 that *finished* within 5 s of each other; the second finds checks that were *in
 flight together*: a check's start is `checked_at` minus its `latency_ms`.
 
@@ -2973,9 +2997,11 @@ A slow check, or workers that were away, left the monitor due at the next tick.
 
 Two mechanisms, each for one problem:
 
-- **Claim in Postgres** so an interval is queued once. `enqueue_due_checks`
-  selects due monitors `FOR UPDATE SKIP LOCKED` and moves `next_check_at` to the
-  next slot in the same transaction.
+- **Claim in Postgres** so an interval is checked once. `enqueue_due_checks`
+  selects due monitors `FOR UPDATE SKIP LOCKED` and holds each for 90 s, so the next
+  tick leaves it alone; the check moves `next_check_at` to the next slot as it starts,
+  and starts only while the monitor is still due
+  ([ADR 0069](docs/adr/0069-fairness-between-organizations.md)).
 - **Lock in Redis** so a monitor is checked by one worker at a time. `run_check`
   starts with `SET lock:<schema>:monitor:<id> <token> NX EX 90` (`lock:org_17:monitor:5`)
   and skips if the key exists. Ids repeat across organizations, so the key names
@@ -2990,9 +3016,8 @@ Two mechanisms, each for one problem:
 
 Both are kept because they stop different things. The claim cannot prevent a
 check that outlasts its interval from overlapping the next; the lock cannot
-prevent the duplicate message from being queued in the first place. Together, the
-slow monitor above was checked every 20 s at `interval_s` 10, one check at a time;
-at 16 it is checked 20 or 30 s apart.
+prevent a second check of the same interval once the first has ended. Together, the
+slow monitor above was checked every 20 s at `interval_s` 10, one check at a time.
 
 ```bash
 docker compose exec redis redis-cli -n 1 keys 'lock:*'       # held locks
@@ -3081,7 +3106,7 @@ incident rules.
 result, or at its current time if that is sooner (now if it was never checked), and
 never before the change unless it was already due. Shortening 3,600 s to 60 s on a
 monitor last checked 30 minutes ago makes it `unknown` at once and due at once (its
-`next_check_at` reads the time of the change): the next 10 s tick checks it. Lengthening 60 s
+`next_check_at` reads the time of the change): the next 5 s tick checks it. Lengthening 60 s
 to 3,600 s keeps its next slot; the freshness limit always uses the current
 interval, so a monitor `unknown` under the old interval can be `up` again under
 the new one without a new check.
@@ -3260,25 +3285,26 @@ outside Pulse and alert on 503.
 
 | Signal | Fails when | Usually means |
 | --- | --- | --- |
-| `scheduler` | a monitor has been due for more than 60 s, in any organization | `scheduler` or `beat` stopped: nothing claims due monitors |
+| `scheduler` | a monitor has been due for more than 60 s, in any organization, and not because its organization's own checks use all of its slots; or they do, and no tick has ended for 60 s | `scheduler` or `beat` stopped: nothing claims due monitors |
 | `checking` | checks were queued more than 120 s ago and none has ended since | `worker` stopped or stuck: checks are queued and not run |
 | `redis` | the broker's or the cache's Redis (`CELERY_BROKER_URL`, `PULSE_REDIS_URL`) does not answer a `PING` within `PULSE_DEPENDENCY_TIMEOUT_S` | Redis is down or unreachable |
 | `delivering` | a delivery has been due for 5 minutes in an organization where no attempt started in those 5 minutes (a webhook's only while no attempt holds it); or, in 15 minutes, 5 attempts of one type failed for a cause no organization produces and none of that type was sent: the email relay unreachable or refusing before it has the recipient (its greeting, Pulse's login or sender), Slack unreachable, webhook receivers unreachable in 3 organizations | `deliveries` stopped or stuck; or the relay, Slack or the network is down. A receiver's own refusal (a 500, a revoked Slack token, an address the relay refuses) never counts |
 
-The thresholds are constants: each follows from the 10 s tick or a check's 75 s time
+The thresholds are constants: each follows from the 5 s tick or a check's 75 s time
 limit. `checking` reads the worker's own record (two Redis keys, below), never the
 monitors: a check that ends with a result, an error or killed at its time limit is
 progress, so no organization's targets or settings can fail it. How many monitors are
 past their freshness limit is in the logged reason. With no monitor, both are `ok`.
 The record, in the cache's Redis (`PULSE_REDIS_URL`), each key kept a day:
 `pipeline:checks:waiting` (when checks were queued with none ended since) and
-`pipeline:checks:finished` (when one last ended).
+`pipeline:checks:finished` (when one last ended). `scheduler` reads a third,
+`pipeline:checks:ticked` (when the last tick ended).
 
 ```bash
 $ curl -s -w ' [%{http_code}]\n' localhost:8100/ready/pipeline
 {"status":"ok"} [200]
 $ grep '^PULSE_METRICS_TOKEN=' .env | sed 's/^PULSE_METRICS_TOKEN=/Authorization: Bearer /' | curl -s -H @- localhost:8100/ready/pipeline
-{"status":"ok","signals":{"scheduler":"ok","checking":"ok","redis":"ok","delivering":"ok"}}
+{"status":"ok","signals":{"scheduler":"ok","checking":"ok","redis":"ok","delivering":"ok"},"held_back":{"organizations":1,"checks":37,"longest_wait_s":112}}
 ```
 
 - **Without the token** the body is only `{"status": "ok"}` or
@@ -3286,7 +3312,10 @@ $ grep '^PULSE_METRICS_TOKEN=' .env | sed 's/^PULSE_METRICS_TOKEN=/Authorization
   401: a poller must not read "unauthorized" as "down".
 - **With `Authorization: Bearer <PULSE_METRICS_TOKEN>`** the body adds `signals`,
   each `ok` or `failed`. Blank (the default), nobody sees them. The reason of a
-  failure is only in the API's log.
+  failure is only in the API's log. It adds `held_back` too: the due checks that have
+  waited more than 10 s behind their own organization's
+  ([above](#a-few-checks-at-once-per-organization)). It never makes the answer
+  `degraded`, and is `null` when the scheduler has not said so for 15 s.
 - Every answer is `Cache-Control: no-store`. It is public and never rate limited, like
   `/ready`.
 - Each API process computes the signals at most every 10 s and answers from them in
@@ -3336,8 +3365,7 @@ No process keeps a connection open between requests or tasks (`CONN_MAX_AGE` is
 unset): each opens one when it needs Postgres and closes it after. So the most Pulse
 holds at once is one per process that can work at the same time. The counts below
 are a release host's (`compose.release.yaml`): in development `api` runs
-`runserver`, one thread per request, and `worker` has no `--concurrency`, so Celery
-starts one process per CPU.
+`runserver`, one thread per request.
 
 | Service | At most | From |
 | --- | --- | --- |
@@ -3552,8 +3580,9 @@ A crash, an out-of-memory kill or a lost machine gives no grace period. Celery
 acknowledges a message when a worker takes it, before running it, so the broker
 considers a killed task done and never delivers it again:
 
-- a `run_check` that was running is lost. The next interval's check replaces it,
-  after the dead check's lock has expired (up to 90 s);
+- a `run_check` that was running saves nothing. Its monitor is queued again once the
+  dead check's lock and slot have expired (up to 90 s); one still queued stays due and
+  is queued again too;
 - a `send_delivery` that was running leaves its delivery `sending` until its
   lease runs out; within a minute the sweep queues it again and its claim takes
   it over (ADR 0062).
@@ -3561,7 +3590,7 @@ considers a killed task done and never delivers it again:
 `task_acks_late` would acknowledge after the task returns instead. A killed
 worker's message then stays unacknowledged, and Redis hands it out again once the
 visibility timeout has passed, one hour by default. For `run_check` that changes
-nothing: its message expires after `interval_s` and is dropped. For
+nothing: its message expires after 10 minutes and is dropped. For
 `send_delivery` the delivery would go out, an hour late.
 
 Late acknowledgement means a task can run twice: once before the kill and once
@@ -4162,8 +4191,9 @@ good, with its history.
 
 [docs/DEPLOY.md](docs/DEPLOY.md#first-install-or-upgrading-from-v010), _First install, or upgrading from v0.1.0_.
 
-Upgrading from v0.2.0: [docs/upgrade/from-v0.2.0.md](docs/upgrade/from-v0.2.0.md),
-the next release's notes (_Releases_, _When to release_).
+Upgrading from v0.3.0: [docs/upgrade/from-v0.3.0.md](docs/upgrade/from-v0.3.0.md),
+the next release's notes (_Releases_, _When to release_). From v0.2.0:
+[docs/upgrade/from-v0.2.0.md](docs/upgrade/from-v0.2.0.md), those of v0.3.0.
 
 ## Development
 

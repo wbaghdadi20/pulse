@@ -193,7 +193,7 @@ jobs:
 
           $image --rm pulse:ci python manage.py migrate_all --no-input
           $image --detach --name api pulse:ci
-          $image --detach --name worker pulse:ci celery -A config --quiet worker --concurrency 1
+          $image --detach --name worker --env PULSE_WORKER_CONCURRENCY=1 pulse:ci celery -A config --quiet worker
 
           $request --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8000/ready
           # Sign-up is closed by default: the operator's command creates the
@@ -415,7 +415,7 @@ jobs:
           python3 .github/database_log_smoke.py --url http://localhost:8100
           --api "$($COMPOSE ps --quiet api)" --postgres "$($COMPOSE ps --quiet postgres)"
 
-      # Beat ticks every 10 s; the tick's log line must come from scheduler, never worker.
+      # Beat ticks every 5 s; the tick's log line must come from scheduler, never worker.
       - name: The tick runs in the scheduler
         run: |
           for attempt in $(seq 1 30); do

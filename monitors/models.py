@@ -136,8 +136,13 @@ class Monitor(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
     # The scheduler's cursor: due when this has passed. Moved one interval ahead
-    # when the monitor is claimed, not when its check finishes.
+    # when a check starts, not when it is claimed or finishes.
     next_check_at = models.DateTimeField(default=timezone.now, db_index=True)
+    # Until when a check, queued or running, holds one of the organization's slots
+    # (claims.py). No index: without one, freeing the slot is a HOT update.
+    check_held_until = models.DateTimeField(null=True, blank=True)
+    # How long after its due time the last check started.
+    check_lateness = models.DurationField(null=True, blank=True)
     # While set and in the future: checks run and are saved, marked as run during
     # maintenance, and no incident opens (a planned deploy is not an outage).
     maintenance_until = models.DateTimeField(null=True, blank=True)

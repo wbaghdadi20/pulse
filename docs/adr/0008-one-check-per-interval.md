@@ -1,7 +1,8 @@
 # 8. One check per interval: claim in Postgres, lock in Redis
 
 - Status: accepted, amended 2026-11-20 (Tenancy, "Organizations and their schemas"), 2026-11-22
-  (`timeout_s` below `interval_s`) and 2026-12-25 ("check now" records nothing). Supersedes the due-detection part of
+  (`timeout_s` below `interval_s`), 2026-12-25 ("check now" records nothing) and
+  2026-12-26 (the claim holds a monitor, its check moves `next_check_at`, and a killed check is made again once its lock and slot ran out: [ADR 0069](0069-fairness-between-organizations.md)). Supersedes the due-detection part of
   [0005](0005-scheduling.md)
 - Date: 2026-11-11 (D7)
 
@@ -65,6 +66,10 @@ milliseconds late does not push the monitor past the next tick. If a whole slot
 was missed, the grid restarts from now; missed checks are not replayed. A queued
 `run_check` expires after `interval_s`.
 
+> Replaced on 2026-12-26 by [ADR 0069](0069-fairness-between-organizations.md): the claim is
+> `monitors.claims.claim_due`. It holds a monitor for 90 s, and the check moves `next_check_at` as it
+> starts, so a crash in between delays the check and loses none. The message expires after 10 minutes.
+
 **Lock.** `run_check` takes `lock:monitor:<id>` before checking and skips if it
 is held.
 
@@ -103,7 +108,9 @@ Two independent faults, two fixes:
   after the last. Stopping the workers for 38 s and restarting them produces one
   check, not six. A healthy 10 s monitor is checked every 10.0 s; with D6's
   scheduling it was every 20 s.
-- Checks are at-most-once per interval. A crash between the claim's commit and
+- (Changed by [ADR 0069](0069-fairness-between-organizations.md): a monitor stays due until its check
+  starts, so what is lost before that is only late.) Checks are at-most-once per
+  interval. A crash between the claim's commit and
   queueing loses that interval's check; the next interval is unaffected. The
   previous design was at-least-once. For a monitor a missed sample is the
   cheaper error: duplicates distort uptime and can alert twice.
@@ -150,7 +157,8 @@ lowered: a check that passes goes on passing, less often.
 It is not enough alone, so **the lock stays**. A check can still be running when its
 monitor is queued again:
 
-- A slot waits for the next 10 s tick, so two slots in a row can be queued up to 10 s
+- (Since [ADR 0069](0069-fairness-between-organizations.md) the tick comes every 5 s,
+  so read 5 s for each 10 s here.) A slot waits for the next 10 s tick, so two slots in a row can be queued up to 10 s
   closer together than `interval_s`: a 15 s monitor is queued 20 s and 10 s apart in
   turn. A multiple of 10 s keeps its distance, except while its slots fall within
   milliseconds of a tick, as after downtime. A check that takes longer than the

@@ -15,7 +15,7 @@ from django.db import connection, transaction
 from django.utils.crypto import salted_hmac
 
 from core import ratelimit
-from core.db import database_clock, delete_at_once
+from core.db import database_clock, delete_in_parts
 from core.mail import link, mail_on
 from core.models import MailKind
 from orgs import tenancy
@@ -302,7 +302,7 @@ def delete_expired(now: datetime | None = None) -> int:
     """Links that ended over a day ago, unused: a use deletes its own. Until then the
     row tells a copy of its message that it ran; after that the copy is too old."""
     now = now or database_clock()
-    deleted = delete_at_once(
+    deleted = delete_in_parts(
         PasswordReset.objects.filter(expires_at__lt=now - EXPIRED_RESET_KEPT)
     )
     log.info("deleted %d expired password resets", deleted)

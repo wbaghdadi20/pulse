@@ -1,6 +1,8 @@
 # 21. Tasks are acknowledged when taken; stopping waits for them instead
 
 - Status: accepted, amended 2026-12-14 (deliveries, [ADR 0054](0054-delivery-per-destination.md))
+  and 2026-12-26 (a lost check is made again, a queued one's message expires after
+  10 minutes, not `interval_s`: [ADR 0069](0069-fairness-between-organizations.md))
 - Date: 2026-11-12 (D9)
 
 ## Context
@@ -37,6 +39,9 @@ for a different reason: the lock and the expiry stop the second run.
 
 > Replaced on 2026-12-14 by [ADR 0054](0054-delivery-per-destination.md): `send_alert` became `send_delivery`, which
 > claims its delivery under a lease, and a receiver drops a repeat by its `webhook-id`.
+
+> Replaced on 2026-12-26 by [ADR 0069](0069-fairness-between-organizations.md): a lost `run_check` is made again
+> once its slot has run out, within about 95 s, and its message expires after 10 minutes.
 
 ## Decision
 
@@ -94,3 +99,10 @@ claim sends, takes over, skips or expires it. Acknowledgement stays early. A mes
 lost with Redis, or never queued because the broker was down at the commit, now
 delays its delivery by about 3 minutes; it no longer loses it. Late acknowledgement
 is still not used.
+
+## Amended 2026-12-26: checks ([ADR 0069](0069-fairness-between-organizations.md))
+
+A check killed mid-run no longer waits for its next interval, up to a day away: its slot
+runs out 90 s after its start, and the next tick queues its monitor again. The message of
+`run_check` expires after 10 minutes, not after `interval_s`. Both make the first table's
+`run_check` row history. Acknowledgement stays early.

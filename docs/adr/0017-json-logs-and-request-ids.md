@@ -258,4 +258,5 @@ Known limits:
   30 s. That is an outage of Pulse's own network, and the limit above bounds it.
 
 When to revisit: a question about healthy checks that the `checks` table could not answer; or the scheduler's log, now
-the largest at rest (9 MB a day, 9 days kept), proves too short.
+the largest at rest (9 MB a day, 9 days kept; since [ADR 0069](0069-fairness-between-organizations.md)'s tick every 5 s
+18 MB, 4 days, computed), proves too short.

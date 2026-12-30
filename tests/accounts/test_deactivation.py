@@ -17,7 +17,7 @@ from accounts.errors import (
 from accounts.models import PasswordReset, Session, User
 from audit.models import AuditEvent
 from core.db import database_clock
-from monitors import services as monitors
+from monitors.claims import claim_due
 from monitors.models import Monitor
 from orgs import departures, invites
 from orgs.errors import (
@@ -110,7 +110,7 @@ def test_the_person_leaves_every_organization(carol, owners, acme, globex):
         with org:
             assert Monitor.objects.get().contact_id is None
             assert not TeamMember.objects.exists()
-            assert [pk for pk, _ in monitors.claim_due_monitors()] == [
+            assert [slot.monitor_id for slot in claim_due().slots] == [
                 monitor_ids[org.slug]
             ]
             assert set(AuditEvent.objects.values_list("action", "actor_email")) == {
