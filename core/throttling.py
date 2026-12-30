@@ -7,7 +7,7 @@ from django.conf import settings
 from rest_framework.request import Request
 from rest_framework.throttling import BaseThrottle
 
-from .ratelimit import Limiter, fail_closed, fixed_window
+from .ratelimit import Limiter, fail_closed, fixed_window, or_in_process
 
 if TYPE_CHECKING:
     # rest_framework.views imports this module (DEFAULT_THROTTLE_CLASSES) while it
@@ -16,12 +16,13 @@ if TYPE_CHECKING:
 
 
 class RateLimitThrottle(BaseThrottle):
-    """PULSE_RATE_LIMIT_PER_MINUTE requests a minute for each client address."""
+    """PULSE_RATE_LIMIT_PER_MINUTE requests a minute for each client address; for
+    each process too while Redis fails."""
 
     scope = "api"
     limit_setting = "PULSE_RATE_LIMIT_PER_MINUTE"
     # The strategy. staticmethod: a plain function here would be bound as a method.
-    limiter: Limiter = staticmethod(fixed_window)
+    limiter: Limiter = staticmethod(or_in_process)
 
     def allow_request(self, request: Request, view: APIView) -> bool:
         # get_ident is DRF's: the connection's address, or the one a trusted proxy
@@ -37,32 +38,30 @@ class RateLimitThrottle(BaseThrottle):
 
 class AuthRateThrottle(RateLimitThrottle):
     """The stricter limit on /login, /reauth and /signup: each request there costs a
-    password hash, and passwords are guessed there. Counted apart from the rest."""
+    password hash, and passwords are guessed there. Counted apart from the rest, and
+    refused with 503 when it cannot be counted: a count per process would allow more
+    guesses."""
 
     scope = "auth"
     limit_setting = "PULSE_AUTH_RATE_LIMIT_PER_MINUTE"
+    limiter: Limiter = staticmethod(fixed_window)
+
+    def allow_request(self, request: Request, view: APIView) -> bool:
+        with fail_closed():
+            return super().allow_request(request, view)
 
 
 class PasswordResetThrottle(AuthRateThrottle):
     """/password-reset/confirm: each valid link costs a password hash. Counted apart
-    from logins, and refused with 503 when it cannot be counted."""
+    from logins."""
 
     scope = "reset"
 
-    def allow_request(self, request: Request, view: APIView) -> bool:
-        with fail_closed():
-            return super().allow_request(request, view)
-
 
 class MfaCodeThrottle(AuthRateThrottle):
-    """Routes that check a second factor's code: counted apart from logins, and
-    refused with 503 when it cannot be counted."""
+    """Routes that check a second factor's code: counted apart from logins."""
 
     scope = "mfa"
-
-    def allow_request(self, request: Request, view: APIView) -> bool:
-        with fail_closed():
-            return super().allow_request(request, view)
 
 
 def client_address(request: Request) -> str:

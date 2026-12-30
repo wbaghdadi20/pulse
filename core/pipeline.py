@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from time import monotonic
 
-import redis
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 from django.db.models import (
@@ -26,6 +25,7 @@ from django.db.models import (
 )
 from django.db.models.functions import Coalesce
 
+from core import redis_guard
 from core.db import (
     database_clock,
     statements_timed_out,
@@ -143,23 +143,12 @@ def redis_answers() -> Verdict:
         ("cache", settings.PULSE_REDIS_URL),
     ):
         try:
-            ping(url)
+            redis_guard.ping(url, settings.PULSE_DEPENDENCY_TIMEOUT_S)
         except Exception:
             # The error names the host: the log has it, the answer never does.
             log.warning("pipeline: the %s's Redis did not answer", which, exc_info=True)
             return Verdict(False, f"the {which}'s Redis did not answer")
     return OK
-
-
-def ping(url: str) -> None:
-    timeout = settings.PULSE_DEPENDENCY_TIMEOUT_S
-    client = redis.Redis.from_url(
-        url, socket_connect_timeout=timeout, socket_timeout=timeout
-    )
-    try:
-        client.ping()
-    finally:
-        client.close()
 
 
 UNREACHED = {

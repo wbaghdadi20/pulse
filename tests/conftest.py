@@ -19,8 +19,9 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -38,7 +39,7 @@ import redis
 from cryptography.fernet import Fernet
 from django.apps import apps
 from django.conf import settings as django_settings
-from django.core.cache import cache, caches
+from django.core.cache import caches
 from django.core.management.color import no_style
 from django.db import connection, models
 from django.db.models.functions import Now
@@ -56,9 +57,9 @@ from accounts import services as accounts
 from accounts.models import MfaFactor, User
 from apikeys import keys
 from apikeys.models import ApiKey
-from core import encryption, own_services, ratelimit, ssrf
+from core import encryption, own_services, ratelimit, redis_guard, ssrf
 from core.middleware import forget_request_id
-from monitors import clients, progress
+from monitors import clients, progress, status_page
 from monitors.models import Check, Monitor
 from monitors.verdict import Observation
 from notifications.models import Destination, DestinationType, Scope
@@ -70,6 +71,7 @@ from orgs.tenancy import PUBLIC_SCHEMA, current_schema, in_organization, in_publ
 from teams.models import Team, TeamMember, TeamRole
 from tests import loopback
 from tests.after_commit_guard import after_commit_guard  # noqa: F401  (autouse)
+from tests.redis_valve import RedisValve
 from tests.written_log import Written
 
 # Property tests: a fast everyday profile, a thorough one for CI.
@@ -920,8 +922,8 @@ def local_cache(settings) -> None:
         }
         for alias, config in settings.CACHES.items()
     }
-    cache.clear()
-    caches["ratelimit"].clear()
+    for each in caches.all(initialized_only=False):
+        each.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1072,6 +1074,92 @@ def redis_db(monkeypatch: pytest.MonkeyPatch, settings) -> Iterator[redis.Redis]
         yield client
         client.flushdb()
     client.close()
+
+
+# Pulse's own, before a fixture replaces it, and without what it keeps for a process.
+REDIS_CLIENT = clients.redis_client.__wrapped__
+
+
+@pytest.fixture
+def guard_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[float], None]]:
+    """No breaker remembers another test's outage; guard_clock(s) lets s seconds of a
+    pause pass."""
+    passed = [0.0]
+    monkeypatch.setattr(redis_guard, "_breakers", {})
+    monkeypatch.setattr(redis_guard, "clock", lambda: time.monotonic() + passed[0])
+
+    def wait(seconds: float) -> None:
+        passed[0] += seconds
+
+    yield wait
+    for fallback in (ratelimit.counted_here, ratelimit.refused, status_page.built_here):
+        fallback.over()
+
+
+@pytest.fixture
+def redis_valve(
+    redis_db: redis.Redis, guard_clock, settings, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[RedisValve]:
+    """The real caches and locks, on a real Redis the test can take away."""
+    valve = RedisValve(redis_db)
+    settings.CACHES = {
+        **settings.CACHES,
+        **{
+            alias: {
+                **settings.CACHES[alias],
+                "BACKEND": "core.redis_guard.GuardedRedisCache",
+                "LOCATION": valve.url,
+            }
+            for alias in ("default", "ratelimit")
+        },
+    }
+    settings.PULSE_REDIS_URL = valve.url
+    for_locks = REDIS_CLIENT()
+    monkeypatch.setattr(clients, "redis_client", lambda: for_locks)
+    yield valve
+    for_locks.close()
+    valve.close()
+
+
+@pytest.fixture
+def spend_the_half_second(
+    redis_valve: RedisValve, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[], None]:
+    """Called inside a request: 20 answers of 19 ms, then one given up on when the half
+    second ends. The guard reads this fixture's clock, so no load changes which rule
+    applies."""
+
+    def spend() -> None:
+        asked = caches["default"]
+        asked.get("connected")
+        # Not the signal itself, which closes the test's database connection.
+        redis_guard._a_request_starts()
+        now, wait_s = 0.0, 0.019
+
+        def monotonic() -> float:
+            nonlocal now
+            now += wait_s
+            return now
+
+        with monkeypatch.context() as patched:
+            patched.setattr(redis_guard, "time", SimpleNamespace(monotonic=monotonic))
+            for _ in range(20):
+                asked.get("quick")
+            redis_valve.slow(1)
+            wait_s = redis_guard.TIMEOUT_S - 20 * wait_s
+            with pytest.raises(redis.TimeoutError):
+                asked.get("late")
+        redis_valve.slow(0)
+
+    return spend
+
+
+@pytest.fixture(params=["refuse", "refuse_writes"])
+def redis_fails(request, redis_valve) -> Callable[[], None]:
+    """Called by the test, once its rows are there: from then on Redis is gone, or
+    answers reads and takes no write."""
+    fail: Callable[[], None] = getattr(redis_valve, request.param)
+    return fail
 
 
 class FakeCheck:

@@ -898,28 +898,32 @@ def _queue_after_commit(ids: Iterable[int], *, at: datetime | None = None) -> No
 
 
 def queue(ids: Iterable[int], *, at: datetime | None = None) -> int:
-    """Queue each delivery now, or for `at`. The first failed publish ends the batch,
-    in one line: the rows stay pending, and the sweep queues them (docs/adr/0062).
-    How many were queued."""
+    """Queue each delivery now, or for `at`. The first failed batch ends it, in one
+    line: the rows stay pending, and the sweep queues them (docs/adr/0062). How many
+    were queued."""
+    from config.celery import app
+
     from .tasks import send_delivery  # tasks imports this module: bind at call time
 
     ids = list(ids)
     limits = _time_limits(ids)
-    for n, pk in enumerate(ids):
+    due: dict[str, Any] = {} if at is None else {"eta": at}
+    for n in range(0, len(ids), app.batch_size):
         try:
-            if at is None:
-                send_delivery.apply_async(args=(pk,), time_limit=limits[pk])
-            else:
-                send_delivery.apply_async(args=(pk,), eta=at, time_limit=limits[pk])
+            with app.batch() as together:
+                for pk in ids[n : n + app.batch_size]:
+                    send_delivery.apply_async(
+                        args=(pk,), time_limit=limits[pk], **due, **together
+                    )
         except Exception:
             not_queued = ids[n:]
             log.warning(
                 "delivery_publish_failed: %s, %s not queued",
-                pk,
+                not_queued[0],
                 len(not_queued),
                 exc_info=True,
                 extra={
-                    "delivery": pk,
+                    "delivery": not_queued[0],
                     "not_queued": len(not_queued),
                     "not_queued_ids": not_queued[:50],
                 },

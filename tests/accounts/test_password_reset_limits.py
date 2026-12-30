@@ -105,21 +105,11 @@ def test_reset_requests_do_not_spend_the_login_limit(mail_on, settings, queued, 
     assert login.status_code == 401
 
 
-@pytest.fixture
-def redis_down(settings):
-    settings.CACHES = {
-        **settings.CACHES,
-        "ratelimit": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": "redis://127.0.0.1:1/0",
-        },
-    }
-
-
 UNAVAILABLE = {"detail": "Rate limits cannot be counted right now; try again shortly."}
 
 
-def test_with_redis_down_a_request_answers_503(mail_on, queued, redis_down):
+def test_with_redis_down_a_request_answers_503(mail_on, queued, redis_fails):
+    redis_fails()
     response = ask("bob@acme.example", 1)
 
     assert (response.status_code, response.json()) == (503, UNAVAILABLE)
@@ -127,7 +117,8 @@ def test_with_redis_down_a_request_answers_503(mail_on, queued, redis_down):
     assert queued == []
 
 
-def test_with_redis_down_a_confirm_answers_503(mail_on, redis_down):
+def test_with_redis_down_a_confirm_answers_503(mail_on, redis_fails):
+    redis_fails()
     response = TenantClient().post(
         "/password-reset/confirm",
         {"token": "whatever", "password": "a long new passphrase"},

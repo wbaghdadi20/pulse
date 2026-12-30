@@ -14,7 +14,7 @@ from django.conf import settings
 from django.db import DEFAULT_DB_ALIAS, connection, connections
 
 SHOW = "with connection.cursor() as c: c.execute('SHOW jit'); print(c.fetchone()[0])"
-OPENS_ITS_OWN = re.compile(r"psycopg\.(Async)?(connect|Connection)|ConnectionPool")
+OPENS_ITS_OWN = re.compile(r"psycopg\.(Async)?(connect|Connection)|psycopg_pool")
 
 
 def jit_of(using: object) -> str:

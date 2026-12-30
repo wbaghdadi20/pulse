@@ -7,6 +7,7 @@ test_delivery_races.py."""
 import json
 import logging
 import uuid
+from contextlib import contextmanager
 from datetime import timedelta
 
 import httpx
@@ -183,6 +184,33 @@ def test_a_failed_publish_ends_the_batch_with_one_line_and_the_deliveries_stay_p
     assert line.getMessage() == f"delivery_publish_failed: {made[0]}, 3 not queued"
     assert (line.not_queued, line.not_queued_ids) == (3, made)
     assert line.exc_info is not None
+
+
+def test_a_request_queues_in_batches_and_a_failed_one_ends_it(
+    general, monkeypatch, caplog
+):
+    batches: list[list[int]] = []
+
+    @contextmanager
+    def the_second_fails():
+        batches.append([])
+        yield {}
+        if len(batches) == 2:
+            raise ConnectionError("redis is down")
+
+    monkeypatch.setattr(type(app), "batch_size", 2)
+    monkeypatch.setattr(app, "batch", the_second_fails)
+    monkeypatch.setattr(
+        tasks.send_delivery,
+        "apply_async",
+        lambda args, **options: batches[-1].extend(args),
+    )
+
+    assert deliveries.queue([1, 2, 3, 4, 5]) == 2
+
+    assert batches == [[1, 2], [3, 4]]
+    (line,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert (line.delivery, line.not_queued_ids) == (3, [3, 4, 5])
 
 
 def test_a_failure_inside_the_producers_transaction_leaves_nothing(general):

@@ -11,7 +11,17 @@ from django.core.cache.backends.redis import RedisCache
 
 from core import throttling
 from core.errors import UnavailableError
-from core.ratelimit import Decision, fail_closed, fixed_window, give_back, peek
+from core.ratelimit import (
+    WINDOW_S,
+    Decision,
+    _count,
+    fail_closed,
+    fixed_window,
+    give_back,
+    local_counters,
+    or_in_process,
+    peek,
+)
 from tests.conftest import client_for, membership_of
 
 MINUTE = 1_800_000_000 // 60 * 60  # a timestamp exactly on a minute boundary
@@ -283,6 +293,41 @@ def test_the_algorithm_can_be_swapped_without_touching_the_throttle(api, monkeyp
 
     assert response.status_code == 429
     assert response.headers["Retry-After"] == "7"
+
+
+def test_no_limit_on_guessing_is_ever_counted_in_a_process():
+    """One that fell back as the general limit does would let each process allow it
+    again while Redis is down."""
+    throttles: list[type[throttling.RateLimitThrottle]] = [
+        throttling.RateLimitThrottle,
+        throttling.AuthRateThrottle,
+        *throttling.AuthRateThrottle.__subclasses__(),
+    ]
+
+    assert {
+        throttling.RateLimitThrottle: or_in_process,
+        throttling.AuthRateThrottle: fixed_window,
+        throttling.PasswordResetThrottle: fixed_window,
+        throttling.MfaCodeThrottle: fixed_window,
+    } == {throttle: throttle.limiter for throttle in throttles}
+
+
+def test_the_processs_counters_are_bounded_and_keep_the_busiest(settings):
+    settings.CACHES = {
+        **settings.CACHES,
+        "ratelimit-local": {
+            **settings.CACHES["ratelimit-local"],
+            "OPTIONS": {"MAX_ENTRIES": 300},
+        },
+    }
+
+    for n in range(1000):
+        _count(local_counters, "busy", 10, HOUR, WINDOW_S, 1)
+        _count(local_counters, f"client-{n}", 10, HOUR, WINDOW_S, 1)
+
+    store: Any = caches["ratelimit-local"]
+    assert len(store._cache) <= 300
+    assert not _count(local_counters, "busy", 10, HOUR, WINDOW_S, 1).allowed
 
 
 # --- hourly windows, and counts that cannot be made ----------------------------------

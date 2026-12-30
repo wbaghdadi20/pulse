@@ -6,9 +6,10 @@ Why this is apart from /health, and what it cannot tell: docs/adr/0018-health-an
 import logging
 from collections.abc import Callable
 
-import redis
 from django.conf import settings
 from django.db import connection
+
+from . import redis_guard
 
 log = logging.getLogger(__name__)
 
@@ -23,16 +24,7 @@ def database() -> None:
 
 def redis_ping() -> None:
     """Raises unless the Redis behind the cache, the locks and the rate limit answers."""
-    timeout = settings.PULSE_DEPENDENCY_TIMEOUT_S
-    client = redis.Redis.from_url(
-        settings.PULSE_REDIS_URL,
-        socket_connect_timeout=timeout,
-        socket_timeout=timeout,
-    )
-    try:
-        client.ping()
-    finally:
-        client.close()
+    redis_guard.ping(settings.PULSE_REDIS_URL, settings.PULSE_DEPENDENCY_TIMEOUT_S)
 
 
 CHECKS: dict[str, Callable[[], None]] = {"database": database, "redis": redis_ping}

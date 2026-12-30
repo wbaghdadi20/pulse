@@ -828,8 +828,25 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   passwords). Over either, the answer is still 202 and no mail goes: a different
   answer would tell whether the email was asked about. `/password-reset/confirm`
   has its own per-address limit of the same number, since each valid link costs a
-  password hash. With Redis down both answer 503 with `Retry-After: 5` instead of
-  the 500 the other routes give ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)).
+  password hash. With Redis down both answer 503 with `Retry-After: 5`
+  ([ADR 0050](docs/adr/0050-mail-that-carries-a-token.md)).
+- **Without Redis no limit stops** ([ADR 0067](docs/adr/0067-without-redis.md)). What a guess
+  gains from is refused before anything is checked, 503 with `Retry-After: 5`: `/login`,
+  `/signup`, `/reauth`, second-factor codes and password resets. So are an invite sent again, a
+  destination's ping and a manual retry, whose limits hold what Pulse sends to others, and saving
+  a URL, whose lookup could hold a process. A report is not refused for it: it takes one of the
+  places for long requests, and the next meanwhile answers 429. The other limits, API keys'
+  and the count of wrong keys included, are counted in each process with the same numbers. A
+  Redis that answers reads and refuses writes is no different: a count that could not be written
+  there is never read there. Each writes one ERROR line, `without_redis: ...`, when it starts
+  (`tests/test_without_redis.py`; `tests/core/test_rate_limit.py` lists which limit does which).
+- **One organization's requests cannot bring this about for the others** by asking Redis for
+  much: a request that has used up its own half second ends its own work only
+  (`tests/core/test_redis_guard.py`). The condition: Redis answers within about 20 ms. Above it,
+  Pulse takes the answers for those of a failing Redis. Measured on 2026-12-29: at 21 ms an answer
+  a request that alerts more than some 2,200 destinations, at 25 ms 1,900, can make its process
+  refuse everyone's logins for 5 s, and from about 50 ms a login alone does. Redis belongs on Pulse's own
+  host or network ([ADR 0067](docs/adr/0067-without-redis.md), _What opens the breaker_).
 - A second factor's codes ([ADR 0056](docs/adr/0056-mfa.md)) are counted per
   account, by every route that checks one together: `PULSE_WRONG_MFA_CODE_LIMIT_PER_HOUR`,
   default 10 an hour, then 429 even for the right code until the hour ends. A right
@@ -837,8 +854,7 @@ increment in Redis (`core/ratelimit.py`), applied by DRF throttles
   guesses a day, about a 4 % chance a day of hitting one of the three codes valid
   at a time; 10 an hour is about 0.07 %. `/me/mfa/confirm` is also limited per
   address in a scope of its own (`PULSE_AUTH_RATE_LIMIT_PER_MINUTE`). Both counts
-  fail closed: 503 with `Retry-After` when Redis cannot count (`/reauth` keeps its
-  address limit's 500 first). A code is accepted once: a TOTP step only after the
+  fail closed: 503 with `Retry-After` when Redis cannot count. A code is accepted once: a TOTP step only after the
   last one accepted, a recovery code until it is used, each by a conditional
   `UPDATE` (`tests/accounts/test_mfa_limits.py`, `test_mfa_reauth.py`).
 
@@ -944,7 +960,7 @@ Pulse a query.
   60 at start-up). This is per address, not per email or per key: there is no
   account to name. Over it, every key from that address answers 429 with
   `Retry-After` before any lookup, until the minute ends; a working key from
-  another address is not touched. The count is read with `peek` before the
+  another address is not touched. The count is read with `peek_or_in_process` before the
   lookup and added to after it, so failures sent at once can pass 10 by the
   requests in flight; each costs one lookup by a unique index.
 - The lookup is by the key's sha256, through a unique index: no secret is
@@ -2005,7 +2021,7 @@ A restore must not hand an organization's data or access to someone else
 | No rotation endpoint, and no scoped keys | rotating a key is four steps a person follows (README); a key holds a whole role, not a list of actions. Both are in ADR 0039's "When to revisit" |
 | Wrong API keys are counted per address | a runner that shares its address with someone sending bad keys gets 429 on its own keys for as long as that goes on; an attacker with many addresses gets 10 lookups a minute from each |
 | A restore brings back API keys revoked since the dump | until they are revoked again; docs/RESTORE.md says how |
-| The rate limiter needs Redis | with Redis down the API answers 500 rather than run unlimited |
+| Without Redis, some limits are counted in each process | the general limit, API keys' and the count of wrong keys allow up to their number once per process, on top of what Redis had counted in that minute (measured with two processes: 180 requests for a limit of 60), and start again when one restarts; nobody can sign in meanwhile, so whoever can stop Redis can keep people out ([ADR 0067](docs/adr/0067-without-redis.md)) |
 | HTTPS is the proxy's job | with `PULSE_HTTPS` on, Pulse believes `X-Forwarded-Proto`, and with `PULSE_NUM_PROXIES` above 0, `X-Forwarded-For`, from whoever reaches the api. Only the proxy should: the api is published on the host's loopback (`127.0.0.1:8100`). A different publish, any container on `pulse_edge` other than the proxy, any container outside Pulse's own on `pulse_default` (or, in development, `pulse-targets`), or a machine on the host's network segment while Docker Engine is older than 28.3.3 (before 28.0.0 by design; 28.2.0 to 28.3.2 after a firewalld reload, CVE-2025-54388) can claim HTTPS and any client address, and so escape the rate limits per address. docs/DEPLOY.md, _TLS in front of Pulse_, gives the engine floor and a firewall rule for older engines ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md)). On a release host api and worker are off `pulse-targets`. Pulse ships no proxy: that the operator's replaces a client's own `X-Forwarded-Proto`, and puts the address it sees after a client's own `X-Forwarded-For`, is theirs to check (docs/DEPLOY.md, _What must stand in front of Pulse_). CI's `compose` job proves Pulse's half through the login limit: the client's entry is not believed ([ADR 0053](docs/adr/0053-deployment-artefact.md)) |
 | HSTS without `includeSubDomains` or `preload` | a first visit over plain HTTP to another subdomain is not covered, and Pulse is not on browsers' preload list. Both wait for Pulse's own host name ([ADR 0042](docs/adr/0042-production-defaults-on-one-compose-host.md), _When to revisit_) |
 | Redis keeps its queue on disk | the `redisdata` volume holds queued and retrying tasks (ids, not data), the locks and the cache, which holds public status pages; whoever reads the host's volumes reads them, as `pgdata` is read |

@@ -7,11 +7,9 @@ from datetime import timedelta
 
 import pytest
 from django.utils import timezone
-from redis.exceptions import ConnectionError as RedisConnectionError
 
 from accounts.models import User
 from audit.models import AuditEvent
-from core import ratelimit
 from orgs import invites
 from orgs.models import Invite, Membership
 from orgs.policy import SecondFactor
@@ -255,24 +253,11 @@ def test_a_refused_caller_spends_no_resend(mail_on, alice, bob):
     assert resend(logged_in(alice), invite.pk).status_code == 200
 
 
-@pytest.fixture
-def redis_down(monkeypatch):
-    """Redis failing for the resend count only: the request's own throttle, which
-    answers 500 when it cannot count (ticket 42), still lets it in."""
-    counted = ratelimit.fixed_window
-
-    def fixed_window(key: str, *args, **kwargs):
-        if key.startswith("invite-resend:"):
-            raise RedisConnectionError("Connection refused.")
-        return counted(key, *args, **kwargs)
-
-    monkeypatch.setattr(ratelimit, "fixed_window", fixed_window)
-
-
 def test_with_redis_down_a_resend_answers_503_and_changes_nothing(
-    mail_on, alice, redis_down
+    mail_on, alice, redis_fails
 ):
     invite = mailed_invite(alice)
+    redis_fails()
 
     response = resend(logged_in(alice), invite.pk)
 

@@ -14,6 +14,7 @@ from django.urls import get_resolver
 from rest_framework.fields import Field
 from rest_framework.views import APIView
 
+from config.celery import PulseApp
 from core.json_bodies import MAX_DEPTH, JSONParser, JSONRenderer
 from monitors.models import Monitor
 from tests.conftest import MONITOR_PAYLOAD, create_api_key, create_monitor
@@ -243,7 +244,9 @@ def test_another_charset_counts_against_the_rate_limit(anon, settings):
         f"{JSON}; charset*=no-such-charset''utf-8",
     ],
 )
-def test_a_query_is_read_whatever_the_content_type_says(content_type):
+def test_a_query_is_read_whatever_the_content_type_says(content_type, monkeypatch):
+    # Importing it bounds the process's Celery app, for every test after this one.
+    monkeypatch.setattr(PulseApp, "bound_publishing", lambda self: None)
     from config.wsgi import application
 
     answered = []

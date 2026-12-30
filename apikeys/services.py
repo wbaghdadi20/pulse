@@ -189,7 +189,7 @@ def usable_key(value: str, address: str) -> tuple[ApiKey, Organization]:
     before any lookup."""
     failures = f"badkey:{address}"
     limit = settings.PULSE_WRONG_KEY_LIMIT_PER_MINUTE
-    decision = ratelimit.peek(failures, limit)
+    decision = ratelimit.peek_or_in_process(failures, limit)
     if not decision.allowed:
         raise TooManyAttemptsError(decision.retry_after)
     # Before the key's row: no table of a deleted organization is read for a
@@ -208,7 +208,7 @@ def usable_key(value: str, address: str) -> tuple[ApiKey, Organization]:
         .first(),
     )
     if key is None:
-        ratelimit.fixed_window(failures, limit)
+        ratelimit.or_in_process(failures, limit)
         raise InvalidKey
     if key.use_is_due:
         ApiKey.objects.filter(pk=key.pk).filter(use_is_due).update(last_used_at=Now())
