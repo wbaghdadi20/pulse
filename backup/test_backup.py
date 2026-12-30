@@ -2860,7 +2860,8 @@ exit $code
     def run(args: list[str], **kwargs: Any) -> Any:
         kwargs["env"]["PATH"] = f"{ssh.parent}:{kwargs['env']['PATH']}"
         with said.open("w") as stderr:
-            result = backup.run_restic(args, **kwargs | {"stderr": stderr})
+            kwargs["stderr"] = stderr
+            result = backup.run_restic(args, **kwargs)
         result.stderr = said.read_text()
         return result
 
