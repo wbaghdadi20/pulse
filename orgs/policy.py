@@ -167,12 +167,13 @@ class Use(StrEnum):
     SWITCH_ON = "switch_on"
     DELETE = "delete"
     RESTORE = "restore"
+    ROTATE = "rotate"
 
 
 # The actions that need a password typed in the last 5 minutes, and for which uses
 # (docs/adr/0035, amended 2026-12-26). What needs none has no Use and is never asked
 # about: revoking an admin's invite, or renaming, pinging or switching off a
-# destination. An action left out needs none either, and tests/orgs/test_policy.py
+# destination, or ending a replaced secret early. An action left out needs none either, and tests/orgs/test_policy.py
 # fails until it is marked so.
 RECENT_PASSWORD: dict[Action, frozenset[Use]] = {
     Action.INVITE_ADMIN: frozenset({Use.CREATE, Use.RESEND}),
@@ -180,9 +181,16 @@ RECENT_PASSWORD: dict[Action, frozenset[Use]] = {
     Action.REMOVE_MEMBER: frozenset({Use.DELETE}),
     Action.REMOVE_ADMIN: frozenset({Use.DELETE}),
     Action.TRANSFER_OWNERSHIP: frozenset({Use.CHANGE}),
-    # Whatever adds a live receiver of alerts, and deleting one.
+    # Whatever adds a live receiver of alerts, deleting one, and a new secret for one.
     Action.MANAGE_DESTINATIONS: frozenset(
-        {Use.CREATE, Use.CHANGE_TARGET, Use.SWITCH_ON, Use.DELETE, Use.RESTORE}
+        {
+            Use.CREATE,
+            Use.CHANGE_TARGET,
+            Use.SWITCH_ON,
+            Use.DELETE,
+            Use.RESTORE,
+            Use.ROTATE,
+        }
     ),
     Action.DELETE_ORGANIZATION: frozenset({Use.DELETE, Use.RESTORE}),
 }

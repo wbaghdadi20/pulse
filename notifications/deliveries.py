@@ -676,6 +676,11 @@ def _record(
 ) -> DeliveryStatus | None:
     with transaction.atomic():
         destination = destination_for_update(claimed.destination.pk)
+        log_if_signed_with_destroyed(
+            claimed.destination,
+            destination,
+            _about(claimed.delivery) | {"attempt": claimed.number},
+        )
         delivery = _still_sending(claimed)
         now = database_clock()
         if delivery is not None and outcome.held_back is not None:
@@ -710,6 +715,19 @@ def _put_back(
     delivery.lease_token = delivery.lease_expires_at = None
     delivery.save(update_fields=["status", "lease_token", "lease_expires_at"])
     _wait_for_a_slot(delivery, at)
+
+
+def log_if_signed_with_destroyed(
+    used: Destination, current: Destination, about: dict[str, Any]
+) -> None:
+    """An attempt or a ping in flight while a rotation destroyed its secret: it may
+    have reached the receiver after the rotation (docs/adr/0068)."""
+    if destination_secrets.signed_with_destroyed(used, current):
+        log.warning(
+            "signed_with_destroyed_secret: destination %s",
+            current.pk,
+            extra=about | {"destination_id": current.pk},
+        )
 
 
 def destination_for_update(pk: int) -> Destination:

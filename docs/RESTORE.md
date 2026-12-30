@@ -339,7 +339,13 @@ After a lost disk, a mistaken change across organizations, or a bad migration.
    (`GET /t/<slug>/api-keys/`) and revoke again any they had revoked
    (`DELETE /t/<slug>/api-keys/<id>/`, as in B7). The `api_key_revoked` lines that
    would name them went with `api`'s container at A1, unless the host keeps its
-   logs elsewhere. Passwords come back as the dump had them: one changed since by a
+   logs elsewhere. Webhook secrets come back too: Pulse signs with the one the dump
+   had, a leaked one included, and a receiver that has the newer one refuses. Tell each
+   organization's owner to replace again any they had replaced
+   (`POST /t/<slug>/destinations/<id>/rotate/`, as in B7). A Slack or webhook URL changed
+   since is the old one again, and a destination switched off or deleted since receives
+   alerts again: tell them to look through `GET /t/<slug>/destinations/` and do each again
+   (B7 has the calls). Passwords come back as the dump had them: one changed since by a
    password reset, often because it was stolen, works again. Tell everyone who reset
    a password since the dump to reset it again (`POST /password-reset`). Second
    factors and recovery codes come back as the dump had them as well: a factor
@@ -494,7 +500,8 @@ dump.
    Undo: B4's undo.
 7. **B6. `make status ORG=<slug>`.** Its status page answers with its monitors.
    Undo: nothing changed.
-8. **B7. Revoke again the API keys revoked since the dump.** The schema came back
+8. **B7. Revoke again the API keys revoked since the dump, and do again what was done
+   to destinations since.** The schema came back
    with its keys as the dump had them: a key revoked since works again. Each
    revocation wrote one `api_key_revoked` line in `api`'s log, with the key's id in
    `api_key_id`. List those of this organization since the dump, with the dump's
@@ -536,11 +543,66 @@ dump.
    next request. `GET /t/acme/api-keys/?revoked=true` shows its `revoked_at`.
    Undo: none, and none needed: the key had been revoked before the restore; a
    key revoked by mistake is replaced with a new one.
+
+   Destinations came back in the same way. Pulse signs with the webhook secret the dump
+   had, a leaked one included, and a receiver that has the newer one refuses. A URL
+   changed since is the old one again, and a destination switched off or deleted since
+   receives alerts again. List what was done since the dump, with the same time and
+   public id as above. On the production host:
+
+   ```bash
+   deploy/release compose logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select((.action // "" | IN("destination_rotated", "destination_updated", "destination_deleted", "destination_restored")) and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, action, destination_id, mode}'
+   ```
+
+   On the development stack:
+
+   ```bash
+   docker compose logs --no-log-prefix --since 2026-12-02T02:00:00Z api | jq -R -c 'fromjson? | select((.action // "" | IN("destination_rotated", "destination_updated", "destination_deleted", "destination_restored")) and .organization_id == "0b9c6f2e-5d1a-4c3e-9f7b-2a8d4e6c1f00") | {time, action, destination_id, mode}'
+   ```
+
+   A destination made after the dump is not in the restored schema: skip it. Do the
+   others now, one line at a time, with its `destination_id` in place of `3`.
+
+   `destination_deleted`: delete it again, unless a `destination_restored` line for it
+   came later. It answers `204`.
+
+   ```bash
+   curl -i -X DELETE "http://localhost:8100/t/acme/destinations/3/?confirm=true" -H "Authorization: Bearer $TOKEN"
+   ```
+
+   `destination_updated`: the line does not say what changed. Ask the owner. Until they
+   answer, switch it off, so nothing reaches a receiver they may have cut off; it answers
+   `200`:
+
+   ```bash
+   curl -i -X PATCH http://localhost:8100/t/acme/destinations/3/ -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"status": "inactive"}'
+   ```
+
+   Alerts raised while it is off are not sent to it later. Then the owner makes their
+   change again (`url`, `to`, `name` or `status`, in the same call), with
+   `"status": "active"` if it was on.
+
+   `destination_rotated`: replace its secret again:
+
+   ```bash
+   curl -i -X POST http://localhost:8100/t/acme/destinations/3/rotate/ -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"mode": "immediate"}'
+   ```
+
+   The last one answers `200` with the new `secret`, shown this once: whoever runs the receiver
+   installs it, and what the receiver refuses until then is retried for a while; what ended `failed` by then, send again,
+   except an incident's opening whose ending was already sent (`409` `superseded`;
+   [README, _Alert destinations_](../README.md#alert-destinations)). A 403 with
+   `reauth_required` means the login is more than 5 minutes old: log in again for a new
+   `TOKEN`. A 409 on a new `url` or secret can mean that `.env` does not hold the key
+   the dump was sealed with: do B8 first. Undo: a destination deleted by mistake is restored
+   (`POST /t/acme/destinations/3/restore/`), one switched off is switched on
+   (`{"status": "active"}`); the new secret needs none, as the receiver no longer held
+   the dump's.
 9. **B8. `make check-secrets`.** Only when B3's plan printed a `second factors`
    line. Opens every secret Pulse keeps with `.env`'s keys, the restored second
    factors among them, and changes nothing. `total: ok <n>, failing 0`: every
    restored factor opens, and B is done. A line `public: failing
-   accounts.MfaFactor <id>` names a restored factor no key of this installation
+   accounts.MfaFactor <id> (secret_ciphertext)` names a restored factor no key of this installation
    opens: a code from its owner's app answers 503 "The second factor cannot be
    checked right now." every time, and their recovery codes still log them in (they
    are kept as hashes, not sealed). Undo: nothing changed.
@@ -574,9 +636,9 @@ dump.
       <n>`. Run it again until its output has no line `a lock wait over <n> ms
       ended re-encryption`: a row a lock kept waiting is still under that key. Each
       secret no configured key opens is named in an ERROR line, `no configured key
-      opens accounts.MfaFactor <id> in organization public` or `no configured key
-      opens notifications.Destination <id> in organization <public id>`, and the
-      command fails; while another key id waits its turn, its factors are among
+      opens accounts.MfaFactor <id> (secret_ciphertext) in organization public` or
+      `no configured key opens notifications.Destination <id> (<column>) in
+      organization <public id>`, and the command fails; while another key id waits its turn, its factors are among
       them. Undo: none needed: every secret it moved now opens with the
       installation's own key, as the rest already did, and its value is unchanged.
    4. **Only when the last id's step 3 printed `remaining under another key: 0`:
@@ -597,7 +659,9 @@ dump.
    because its key was lost (DEBUGGING.md, _A secret does not open_). Nothing
    removes a deleted destination until the purge reaches destinations
    ([ADR 0059](adr/0059-purge.md), part 2), a known limit
-   ([ADR 0056](adr/0056-mfa.md)). A dump made during a key change can hold the
+   ([ADR 0056](adr/0056-mfa.md)). A webhook's replaced secret
+   (`previous_secret_ciphertext`) under such a key is counted too, until the sweep erases
+   it at its end, within 24 hours of the replacement. A dump made during a key change can hold the
    restored organization's destinations under the other key of that time, which
    the plan does not name: the query below names it, and steps 1 to 3 with it
    move them; with no copy of it, they are handled as any destination whose key is
@@ -613,10 +677,11 @@ dump.
 
    ```sql
    SELECT format('SET search_path TO %I', schema_name) FROM organizations WHERE public_id = '<public id>' \gexec
-   SELECT id, type, key_id, deleted_at FROM destinations WHERE key_id <> '' ORDER BY key_id, id;
+   SELECT id, type, key_id, previous_key_id, deleted_at FROM destinations WHERE key_id <> '' ORDER BY key_id, id;
    ```
 
-   Each row's `key_id` names the key that sealed it: compare it with the plan's
+   Each row's `key_id` names the key that sealed it, and `previous_key_id` the one that
+   sealed its replaced secret, blank without one: compare both with the plan's
    ids and with the one-liner's for each key kept apart. `deleted_at` is set on a
    deleted one. `\q` leaves `psql`. Undo: nothing changed.
 

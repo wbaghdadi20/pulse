@@ -1,6 +1,7 @@
 """reencrypt_secrets and check_secrets across public and every organization."""
 
 import logging
+from datetime import timedelta
 from io import StringIO
 
 import pytest
@@ -9,6 +10,7 @@ from django.apps import apps
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import models
+from django.utils import timezone
 
 from core import encryption
 from notifications import secrets as destination_secrets
@@ -98,6 +100,35 @@ def test_every_token_moves_to_the_current_key_in_every_organization(keys, acme, 
         credentials = destination_secrets.credentials_of(row)
         assert credentials is not None
         assert credentials["url"].startswith("https://")
+
+
+def test_a_key_change_moves_a_previous_secret_too(keys, acme):
+    keys(KEY_A)
+    row = destination("webhook", "hook")
+    until = timezone.now() + timedelta(hours=24)
+    destination_secrets.seal_previous(row, "whsec_replaced", until)
+    row.save()
+    keys(KEY_B, previous=KEY_A)
+
+    output, error = run("reencrypt_secrets")
+
+    assert error is None
+    assert f"{acme.public_id}: reencrypted 2" in output
+    assert output.endswith("remaining under another key: 0\n")
+    (event,) = OperatorEvent.objects.filter(action="secrets.reencrypted")
+    assert event.changes["reencrypted"] == 2
+    keys(KEY_B)
+    row.refresh_from_db()
+    current = encryption.key_id_of(KEY_B)
+    assert (row.key_id, row.previous_key_id) == (current, current)
+    credentials = destination_secrets.credentials_of(row)
+    assert credentials is not None
+    assert destination_secrets.signing_secrets(row, credentials, timezone.now()) == [
+        "whsec_x",
+        "whsec_replaced",
+    ]
+    _, unopened = run("check_secrets")
+    assert unopened is None
 
 
 def test_a_second_run_reencrypts_nothing(keys, acme):
@@ -203,14 +234,13 @@ def test_every_model_with_a_ciphertext_column_declares_it():
     """A model that stores a token is covered by both commands only through
     ENCRYPTED: one without it would never be re-encrypted or checked."""
     undeclared = [
-        model._meta.label
+        f"{model._meta.label}.{field.name}"
         for model in apps.get_models()
         for field in model._meta.get_fields()
         if isinstance(field, models.BinaryField)
         and field.name.endswith("_ciphertext")
-        and not isinstance(
-            getattr(model, "ENCRYPTED", None), encryption.EncryptedColumns
-        )
+        and field.name
+        not in {c.ciphertext for c in encryption.encrypted_columns(model)}
     ]
 
     assert undeclared == []

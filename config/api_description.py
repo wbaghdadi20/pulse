@@ -189,6 +189,10 @@ name, the destination's `secret` and the raw body; then check that the body's
 `organization_id` is the one the secret belongs to, and drop a repeat by its `webhook-id`.
 The README, _Receiving alerts_, has the code.
 
+`webhook-signature` is a list separated by spaces. For 24 hours after a planned
+replacement of the secret (`POST /t/{slug}/destinations/{id}/rotate/`) it holds two
+signatures, one with each secret: a library accepts the request with either.
+
 A receiver written for v0.2.0 changes in this order:
 
 1. Before the upgrade: check a request that has `webhook-signature` as above, with the new

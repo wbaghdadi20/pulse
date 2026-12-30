@@ -5,6 +5,8 @@ These know nothing about HTTP. Services raise them; the DRF exception handler
 Celery tasks can catch them as plain Python exceptions.
 """
 
+from datetime import datetime
+
 
 class DomainError(Exception):
     """Base class for errors caused by breaking a business rule."""
@@ -18,7 +20,9 @@ class ConflictError(DomainError):
     """The change clashes with existing data. `code` tells a client which clash it
     is, with the values in `extra`; without one the answer is the detail alone."""
 
-    def __init__(self, message: str, *, code: str | None = None, **extra: int) -> None:
+    def __init__(
+        self, message: str, *, code: str | None = None, **extra: int | datetime
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.extra = extra

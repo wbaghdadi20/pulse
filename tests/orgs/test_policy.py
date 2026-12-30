@@ -138,6 +138,7 @@ RECENT_PASSWORD = {
         Use.SWITCH_ON,
         Use.DELETE,
         Use.RESTORE,
+        Use.ROTATE,
     },
     Action.DELETE_ORGANIZATION: {Use.DELETE, Use.RESTORE},
 }
@@ -168,6 +169,7 @@ NOT_ASKED_BY_THE_ROUTE = {
     "member-detail delete": "the service asks, after the lookup and an admin's role",
     "destination-detail patch": "the service asks, for a new target or switching on",
     "destination-ping post": "sends a test to a destination that exists",
+    "destination-previous-secret delete": "stops a signature, and gives nothing away",
     "delivery-retry post": "sends again to a destination that exists",
 }
 
@@ -543,6 +545,7 @@ def test_every_route_that_asks_for_a_recent_password_checks_an_action_no_key_doe
         "destination-detail delete": {Action.MANAGE_DESTINATIONS},
         "destination-list post": {Action.MANAGE_DESTINATIONS},
         "destination-restore post": {Action.MANAGE_DESTINATIONS},
+        "destination-rotate post": {Action.MANAGE_DESTINATIONS},
         "member-detail patch": {Action.SET_ADMIN},
         "organization delete": {Action.DELETE_ORGANIZATION},
         "ownership post": {Action.TRANSFER_OWNERSHIP},

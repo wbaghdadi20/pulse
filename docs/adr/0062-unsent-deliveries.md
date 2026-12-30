@@ -188,6 +188,9 @@ ends those, and one left waiting is never queued again.
 
 **D2. The sweep queues; the claim decides.** The sweep writes no row.
 
+> Replaced on 2026-12-29 by [ADR 0068](0068-secret-rotation.md): it writes no delivery, but
+> it erases webhook secrets whose overlap ended.
+
 | Option | Gives | Costs |
 |---|---|---|
 | The sweep marks old rows `expired` in place | no message for a row that will not be sent | a second writer of a delivery's state with its own copy of the lock order, the takeover and the window-before-age rule; two paths that can disagree; not earlier in an outage, since the sweep runs only when the broker is up |

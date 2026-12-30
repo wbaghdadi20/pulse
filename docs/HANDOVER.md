@@ -178,7 +178,6 @@ section that names a ticket says what is missing until it is built.
 
 | Plan | Title |
 | --- | --- |
-| 37 | Secret rotation, planned and immediate |
 | 39 | Metrics |
 | 41 | Fair checking between organizations |
 | 42 | Keep answering without Redis |

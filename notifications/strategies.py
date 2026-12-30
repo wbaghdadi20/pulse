@@ -198,7 +198,10 @@ class Webhook:
         headers = {
             "Content-Type": "application/json",
             **signed_headers(
-                [credentials["secret"]], str(delivery.delivery_id), body, delivery.now
+                secrets.signing_secrets(destination, credentials, delivery.now),
+                str(delivery.delivery_id),
+                body,
+                delivery.now,
             ),
         }
         return post(credentials["url"], headers, body, timeout, webhook_answer)

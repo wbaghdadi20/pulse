@@ -1,8 +1,10 @@
+from datetime import datetime
 from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from rest_framework import exceptions, status
+from rest_framework.fields import DateTimeField
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler
 
@@ -68,6 +70,16 @@ def _organization_gone(context: dict[str, Any]) -> bool:
     return request is not None and lookup.no_longer_served(request._request)
 
 
+def _as_answered(values: dict[str, int | datetime]) -> dict[str, Any]:
+    """A time as every serializer writes it, so a client can compare the two."""
+    return {
+        name: DateTimeField().to_representation(value)
+        if isinstance(value, datetime)
+        else value
+        for name, value in values.items()
+    }
+
+
 def _mapped(exc: Exception, context: dict[str, Any]) -> Response | None:
     # Added to the body DRF builds: a value it would turn into a string.
     extra: dict[str, Any] = {}
@@ -80,7 +92,7 @@ def _mapped(exc: Exception, context: dict[str, Any]) -> Response | None:
         exc = exceptions.NotFound(str(exc))
     elif isinstance(exc, ConflictError):
         if exc.code is not None:
-            extra = {"code": exc.code, **exc.extra}
+            extra = {"code": exc.code, **_as_answered(exc.extra)}
         exc = Conflict(str(exc))
     elif isinstance(exc, AuthenticationError):
         if exc.code is not None:
