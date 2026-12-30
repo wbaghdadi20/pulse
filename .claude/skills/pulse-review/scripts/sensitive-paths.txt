@@ -214,6 +214,8 @@ tests/apikeys/
 .claude/skills/pulse-security-review/
 # The risk classes and when a review may be replaced or must still happen (step 6)
 .claude/skills/pulse-workflow/
+# Which decisions agents take without the owner, and what a blind design review is briefed from
+.claude/skills/pulse-decisions/
 AGENTS.md
 CLAUDE.md
 # Secrets sealed at rest, the destinations that hold them, their commands, and what
