@@ -194,17 +194,19 @@ def test_a_reauth_time_between_the_login_and_the_token_is_accepted(settings):
     [
         None,  # present, but null
         "1700000000",
-        1_700_000_000.5,
         True,
+        "not a whole second",
         "before the login",
         "after the token",
     ],
 )
 def test_a_wrong_reauth_time_is_rejected(settings, reauth_time):
     now = int(timezone.now().timestamp())
-    value = {"before the login": now - 601, "after the token": now + 1}.get(
-        reauth_time, reauth_time
-    )
+    value = {
+        "not a whole second": now - 300.5,
+        "before the login": now - 601,
+        "after the token": now + 1,
+    }.get(reauth_time, reauth_time)
 
     with pytest.raises(tokens.InvalidToken):
         tokens.verify(signed_at(now, settings, reauth_time=value))

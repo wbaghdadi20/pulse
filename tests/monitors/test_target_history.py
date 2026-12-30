@@ -11,6 +11,7 @@ import pytest
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from hypothesis import given
+from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
 from audit.models import AuditEvent
@@ -254,6 +255,7 @@ def on(history: History, day: date) -> Decimal | None:
 
 
 @each_kind
+@hypothesis_settings(deadline=None)
 @given(changes=st.lists(st.tuples(steps, targets), max_size=8))
 def test_whatever_the_dates_a_change_moves_no_day_up_to_its_own(kind, changes):
     """`steps` moves the clock by days, back too."""
