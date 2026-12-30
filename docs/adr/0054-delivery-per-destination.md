@@ -486,6 +486,13 @@ ended, which is not known yet; (c) `notifications` imports `monitors`: breaks AD
 line and the text ("Sent 7 minutes after the event."); a webhook body is left as it
 is.
 
+Added 2026-12-29: a late opening's mail had the subject of the ending ("is up again"),
+and a late ending said "is up again" of a monitor that could be down again. A message
+about an incident that is over, an opening at any time or an ending more than 2 minutes
+late, now gives its times and says nothing of the present: "was down from 10:00 to
+10:05 UTC", "recovered at 10:05 UTC", with the dates when they are not all today's. An
+ending sent in time still says "is up again after 5 min". Both events are still sent.
+
 ### Pacing, the queue and the container
 
 One attempt at a time per destination, `concurrent_deliveries` (2) per

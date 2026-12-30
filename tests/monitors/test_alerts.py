@@ -367,10 +367,101 @@ def test_an_opening_first_sent_after_its_incident_ended_says_how_it_ended(
     assert body["opened_at"] == START.isoformat()
     (line,) = [json.loads(r.content)["text"] for r in receiver.to("hooks.slack.com")]
     assert line == (
-        f"[acme] {incident.monitor.name} was down from 10:00 to 10:05 UTC, recovered "
-        f"at 10:05. Incident {incident.pk}. Sent 15 minutes after the event."
+        f"[acme] {incident.monitor.name} was down from 10:00 to 10:05 UTC (5 min). "
+        f"Incident {incident.pk} is over. Sent 15 minutes after the event."
     )
     assert Delivery.objects.filter(destination=slack).count() == 2
+
+
+def test_a_late_opening_and_its_late_ending_each_say_which_one_they_are(
+    acme, incident, receiver, send, clock, mail_on
+):
+    """Opened 10:00, recovered 10:05, both first sent at 10:15."""
+    slack_destination()
+    email_destination()
+    opened(incident)
+    incident_rules.resolve_incident(incident, now=START + timedelta(minutes=5))
+    clock.to(START + timedelta(minutes=15))
+
+    for delivery in Delivery.objects.order_by("sequence", "pk"):
+        send(delivery)
+
+    name, number = incident.monitor.name, incident.pk
+    down, up = django_mail.outbox
+    assert down.subject == f"[Pulse] acme: {name} was down from 10:00 to 10:05 UTC"
+    assert up.subject == f"[Pulse] acme: {name} recovered at 10:05 UTC"
+    assert "Lasted: 5 min" in up.body
+    lines = [json.loads(r.content)["text"] for r in receiver.to("hooks.slack.com")]
+    assert lines == [
+        f"[acme] {name} was down from 10:00 to 10:05 UTC (5 min). Incident {number} "
+        "is over. Sent 15 minutes after the event.",
+        f"[acme] {name} recovered at 10:05 UTC. It was down from 10:00 to 10:05 UTC "
+        f"(5 min). Incident {number}. Sent 10 minutes after the event.",
+    ]
+
+
+def test_a_late_ending_does_not_say_up_while_the_monitor_is_down_again(
+    acme, incident, receiver, send, clock
+):
+    slack_destination()
+    opened(incident)
+    send(Delivery.objects.get())
+    incident_rules.resolve_incident(incident, now=START + timedelta(minutes=5))
+    opened(
+        Incident.objects.create(
+            monitor=incident.monitor,
+            cause="timeout",
+            opened_at=START + timedelta(minutes=9),
+        )
+    )
+    clock.to(START + timedelta(minutes=15))
+
+    send(Delivery.objects.get(sequence=2))
+
+    late = json.loads(receiver.to("hooks.slack.com")[-1].content)["text"]
+    assert "recovered at 10:05 UTC" in late
+    assert "is up" not in late
+
+
+def test_a_late_message_about_another_day_gives_the_dates(
+    acme, incident, receiver, send, clock, mail_on
+):
+    """Down from 10:00 to 10:05 the next day, sent an hour later."""
+    email_destination()
+    opened(incident)
+    ended = START + timedelta(days=1, minutes=5)
+    incident_rules.resolve_incident(incident, now=ended)
+    clock.to(ended + timedelta(hours=1))
+
+    for delivery in Delivery.objects.order_by("sequence"):
+        send(delivery)
+
+    span = "from 2026-12-14 10:00 to 2026-12-15 10:05 UTC"
+    down, up = django_mail.outbox
+    name = incident.monitor.name
+    assert down.subject == f"[Pulse] acme: {name} was down {span}"
+    assert f"It was down {span} (1445 min)." in up.body
+
+
+def test_a_late_message_about_slow_answers_says_slow(
+    acme, monitor, receiver, send, clock, mail_on
+):
+    email_destination()
+    incident = Incident.objects.create(
+        monitor=monitor, kind="latency", cause="slow", opened_at=START
+    )
+    opened(incident)
+    incident_rules.resolve_incident(incident, now=START + timedelta(minutes=5))
+    clock.to(START + timedelta(minutes=15))
+
+    for delivery in Delivery.objects.order_by("sequence"):
+        send(delivery)
+
+    slow, normal = (
+        m.subject.removeprefix("[Pulse] acme: ") for m in django_mail.outbox
+    )
+    assert slow == f"{monitor.name} was slow from 10:00 to 10:05 UTC"
+    assert normal == f"{monitor.name} was back to normal at 10:05 UTC"
 
 
 def test_mail_shows_only_the_origin_of_the_monitors_url(
