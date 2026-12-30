@@ -2653,7 +2653,9 @@ destination's secret (_Sending to a destination_). Slack, one line:
 A mailbox, a mail with the subject `[Pulse] acme: flaky is down`, that line and
 the incident's facts; the ending answers the opening, so mail clients thread
 them. Each attempt words them from the incident as it is
-then: an opening retried after the incident ended says how it ended.
+then: an opening sent after the incident ended says `flaky was down from 03:18 to
+03:24 UTC`, and an ending sent more than 2 minutes late says `flaky recovered at
+03:24 UTC`, not that it is up: it may be down again.
 
 Webhook body, for example:
 

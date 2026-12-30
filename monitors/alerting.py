@@ -19,7 +19,7 @@ from core.mail import one_line
 from core.shown_urls import shown_url
 from notifications import services as notifications
 from notifications.deliveries import skip_pending
-from notifications.messages import Message, from_payload
+from notifications.messages import LATE_AFTER, Message, from_payload
 from notifications.models import Delivery, Notification, Reason
 from orgs import schemas, tenancy
 from orgs.models import Membership, Organization
@@ -200,12 +200,17 @@ def render(notification: Notification, now: datetime) -> Message:
     event = notification.kind.removeprefix("incident.")
     slug = one_line(body["organization"])
     name = one_line(incident.monitor.name)
-    line = _line(event, state, slug, name, incident, notification.payload)
+    late = now - notification.occurred_at > LATE_AFTER
+    if state == "resolved" and (late or event != "resolved"):
+        headline, line = _past(event, slug, name, incident, now)
+    else:
+        headline = _headline(event, state, incident)
+        line = _line(event, state, slug, name, incident, notification.payload)
     return Message(
         # No fallback destination exists yet (docs/adr/0054).
         body=body | {"incident_state": state, "fallback": False},
         line=line,
-        subject=f"[Pulse] {slug}: {name} {_headline(event, state, incident)}",
+        subject=f"[Pulse] {slug}: {name} {headline}",
         text="\n".join([line, "", *_facts(slug, incident)]),
     )
 
@@ -233,6 +238,23 @@ def _headline(event: str, state: str, incident: Incident) -> str:
     return _bad(incident)
 
 
+def _past(
+    event: str, slug: str, name: str, incident: Incident, now: datetime
+) -> tuple[str, str]:
+    """The headline and the line of a late message about an incident that is over: its
+    times and nothing of the present, since the monitor may be down again by now."""
+    assert incident.resolved_at is not None
+    began, ended = incident.opened_at, incident.resolved_at
+    said = _hhmm if began.date() == ended.date() == now.date() else _day_hhmm
+    slow = incident.kind == IncidentKind.LATENCY
+    was = f"was {'slow' if slow else 'down'} from {said(began)} to {said(ended)} UTC"
+    lasted = f"({_minutes(ended - began)} min)"
+    if event != "resolved":
+        return was, f"[{slug}] {name} {was} {lasted}. Incident {incident.pk} is over."
+    back = f"{'was back to normal' if slow else 'recovered'} at {said(ended)} UTC"
+    return back, (f"[{slug}] {name} {back}. It {was} {lasted}. Incident {incident.pk}.")
+
+
 def _line(
     event: str,
     state: str,
@@ -251,14 +273,7 @@ def _line(
     if state == "resolved":
         assert incident.resolved_at is not None
         minutes = _minutes(incident.resolved_at - incident.opened_at)
-        if event == "resolved":
-            return f"[{slug}] {name} {_headline(event, state, incident)} after {minutes} min. {number}"
-        was = "was slow" if incident.kind == IncidentKind.LATENCY else "was down"
-        return (
-            f"[{slug}] {name} {was} from {_hhmm(incident.opened_at)} to "
-            f"{_hhmm(incident.resolved_at)} UTC, recovered at "
-            f"{_hhmm(incident.resolved_at)}. {number}"
-        )
+        return f"[{slug}] {name} {_headline(event, state, incident)} after {minutes} min. {number}"
     cause = f": {one_line(incident.cause)}" if incident.cause else ""
     return (
         f"[{slug}] {name} {_bad(incident)}{cause}. Incident {incident.pk}, since "
@@ -289,8 +304,12 @@ def _hhmm(when: datetime) -> str:
     return when.strftime("%H:%M")
 
 
+def _day_hhmm(when: datetime) -> str:
+    return when.strftime("%Y-%m-%d %H:%M")
+
+
 def _when(when: datetime) -> str:
-    return when.strftime("%Y-%m-%d %H:%M UTC")
+    return f"{_day_hhmm(when)} UTC"
 
 
 def _minutes(delta: timedelta) -> int:
