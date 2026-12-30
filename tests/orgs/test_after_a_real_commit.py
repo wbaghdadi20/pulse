@@ -183,7 +183,7 @@ def test_work_that_raises_at_commit_is_logged_and_the_work_after_it_still_runs(
     (line,) = failures(caplog)
     assert line.levelno == logging.ERROR
     assert line.getMessage() == f"after_commit_failed: {__name__}.boom Boom"
-    assert line.exc_info is not None and line.exc_info[0] is Boom
+    assert line.exc_info and line.exc_info[0] is Boom
     assert getattr(line, "organization", None) == "globex"
 
 
