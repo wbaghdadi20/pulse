@@ -30,8 +30,6 @@ The authority for each kind of fact. Open the named section, not the whole file 
 
 ## Code conventions
 
-- The code documents itself. Comment only what can't be understood without it, or a real quirk (a library bug, a
-  Postgres behaviour, a non-obvious order). Section banners are fine. Rationale goes in ADRs, not comments.
 - Tests first where behaviour changes: see each new test fail for the right reason, then pass.
 - Every change to an endpoint, field, status or error updates its `extend_schema` and `docs/openapi.yaml`
   (regenerated in the checkout you are changing, then committed).
@@ -103,12 +101,10 @@ Never commit with `--no-verify`. If a hook can't run, stop and say so.
 
 ## Git and pull requests
 
-- Linear history: rebase, never merge commits. PRs merge with "Rebase and merge".
 - `main` changes only through a PR, merged only when `ci`, `compat`, `compose`, `backup` and `catcher` are green at its
   head and its required reviews passed for that head. A GitHub ruleset enforces the PR and the checks, not the reviews
   (docs/DEVELOPMENT.md, "Continuous integration"). From the third review round on, low-severity findings only:
   `pulse-workflow` step 6 says how the reviews stand for the new head.
-- Small Conventional Commits, each one working on its own; stage files by name, never `git add -A` or `git add .`.
 - Mark a change that breaks a client or needs an operator's action with `!` (`feat!:`) and a `BREAKING CHANGE:` footer
   saying what to do: CI's `compat` job reads the mark to let a breaking API change through (ADR 0041).
 - Branches: `feat/ fix/ chore/ docs/ refactor/ test/ build/` plus a short plain name; `experiment/` is never merged
